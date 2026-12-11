@@ -1,0 +1,8 @@
+# QNX SDP 8.0 targets: aarch64-unknown-qnx (e.g. Raspberry Pi) / x86_64-pc-qnx (e.g. QEMU).
+# Linking uses `qcc`, so source the SDP env first:  source ~/qnx800/qnxsdp-env.sh
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[alias]
+qnx-arm = "build --target aarch64-unknown-qnx"
+qnx-x86 = "build --target x86_64-pc-qnx"
