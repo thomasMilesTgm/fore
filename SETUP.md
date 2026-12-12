@@ -110,7 +110,33 @@ scripts/vm ssh node2 "/data/net_smoke send $(scripts/vm ip node1):9000"
 
 It should print `tcp ok` and `udp ok`.
 
-## 7. Open the viewer
+## 7. Run the robots
+
+Each node runs a twin daemon (`fored`) and a stand-in robot (`fore-robot`) for every robot it
+hosts.
+
+```bash
+scripts/fetch-models      # once: the robots' URDFs go to the nodes
+scripts/demo build        # fored and fore-robot for QNX
+scripts/demo push
+scripts/demo start        # one arm on each node (or: scripts/demo start five)
+scripts/demo status       # threads with their priorities, and each log's last line
+scripts/demo logs node1
+scripts/demo stop
+```
+
+`scripts/demo start` stops any robots already running first, and checks that each robot it
+starts is still running a second later. `FORE_ROBOT_ARGS` passes more options to every
+`fore-robot`: `FORE_ROBOT_ARGS=--ignore-twin scripts/demo start five` shows what the twin
+prevents. The logs in `/data/log` grow by about 40 MB a day for each robot.
+
+To see every message the robots send, decoded, for two seconds on the host:
+
+```bash
+cargo run --example fore_dump -- 172.31.1.1 2
+```
+
+## 8. Open the viewer
 
 The viewer is a web page. It needs the robot models, which are downloaded from their own projects
 and are not part of this repository. `scripts/viewer` fetches them itself on its first run (about
