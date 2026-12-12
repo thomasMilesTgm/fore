@@ -7,6 +7,7 @@
 pub mod clock;
 pub mod cone;
 pub mod kinematics;
+pub mod local;
 pub mod net;
 pub mod os;
 #[cfg(target_os = "qnx")]
