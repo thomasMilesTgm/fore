@@ -5,27 +5,15 @@
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
 
+use crate::bounds;
 use crate::clock;
 use crate::clock::ClockError;
 use crate::clock::ClockEstimate;
 use crate::clock::Exchange;
-use crate::cone;
-use crate::cone::ConeError;
-use crate::cone::Cones;
-use crate::cone::Limits;
-use crate::cone::Sizes;
-use crate::kinematics;
-use crate::kinematics::KinematicsError;
-use crate::kinematics::Tree;
 use crate::local::Answer;
 use crate::wire;
 use crate::wire::Capsule;
-use crate::wire::Message;
-use crate::wire::Model;
-use crate::wire::Pose;
-use crate::wire::State;
 use crate::wire::ViewEntry;
 
 /// How far below the last `seq` heard from a neighbour a state can be and still count as late.
@@ -48,17 +36,8 @@ const MAX_OUTSTANDING_PINGS: usize = 4 * MAX_NEIGHBOURS;
 const MAX_HELD: usize = MAX_NEIGHBOURS + MAX_OUTSTANDING_PINGS;
 const NS_PER_MS: u64 = 1_000_000;
 
-#[derive(Debug, thiserror::Error)]
-pub enum TwinError {
-    #[error("the message is not a state")]
-    NotAState,
-    #[error("the joint state is for a {got:?}, and this robot is a {expected:?}")]
-    WrongModel { expected: Model, got: Model },
-    #[error(transparent)]
-    Kinematics(#[from] KinematicsError),
-    #[error(transparent)]
-    Cone(#[from] ConeError),
-}
+pub use crate::bounds::Shape;
+pub use crate::bounds::TwinError;
 
 /// Whether joint positions sampled at `sent_ns` are unusable at `now_ns`: older than
 /// [`MAX_JOINT_AGE_NS`], or stamped later than `now_ns`.
@@ -66,91 +45,6 @@ pub fn joints_are_stale(sent_ns: u64, now_ns: u64) -> bool {
     now_ns
         .checked_sub(sent_ns)
         .is_none_or(|age_ns| age_ns > MAX_JOINT_AGE_NS)
-}
-
-/// A robot's shape: what turns its joint positions into capsules.
-#[derive(Clone, Debug)]
-pub struct Shape {
-    model: Model,
-    tree: Tree,
-    cones: Cones,
-    base_height: f64,
-}
-
-impl Shape {
-    pub fn new(
-        model: Model,
-        tree: Tree,
-        sizes: &Sizes,
-        limits: &Limits,
-    ) -> Result<Self, TwinError> {
-        Ok(Self {
-            model,
-            cones: Cones::new(&tree, sizes, limits)?,
-            tree,
-            base_height: f64::from(sizes.base_height),
-        })
-    }
-
-    /// The shape of `model`, whose links and joints `urdf` lists.
-    pub fn from_urdf(model: Model, urdf: &str) -> Result<Self, TwinError> {
-        let tree = Tree::from_urdf(urdf)?;
-        Self::new(model, tree, Sizes::of(model), &Limits::of(model))
-    }
-
-    pub fn reach(&self) -> f64 {
-        self.cones.reach(&self.tree)
-    }
-
-    pub fn tree(&self) -> &Tree {
-        &self.tree
-    }
-
-    /// One capsule per link, holding the robot with its base at `pose` and its joints at
-    /// `joints`. Joints outside their limits are refused.
-    pub fn capsules(&self, pose: Pose, joints: &[f32]) -> Result<Vec<Capsule>, TwinError> {
-        let base = kinematics::base_frame(pose, self.base_height);
-        let frames = self.tree.link_frames(joints, base)?;
-        Ok(self.cones.capsules(&frames, Duration::ZERO)?)
-    }
-
-    /// The state in a joint state from the robot's bus, if it is of this robot's model with its
-    /// joints within their limits. The plan is not checked.
-    pub fn checked<'a>(&self, joint_state: &'a Message) -> Result<&'a State, TwinError> {
-        let wire::Body::State(state) = &joint_state.body else {
-            return Err(TwinError::NotAState);
-        };
-        if state.model != self.model {
-            return Err(TwinError::WrongModel {
-                expected: self.model,
-                got: state.model,
-            });
-        }
-        self.tree.check_positions(&state.joints)?;
-        Ok(state)
-    }
-
-    /// The message to publish to `cell` as number `seq` for a joint state from the robot's bus:
-    /// the same robot, joints, plan and `sent_ns`, with the capsules that hold the robot at
-    /// those joints. The capsules have not grown, so they are true only at that `sent_ns`.
-    pub fn published(
-        &self,
-        joint_state: &Message,
-        cell: u8,
-        seq: u32,
-    ) -> Result<Message, TwinError> {
-        let state = self.checked(joint_state)?;
-        Ok(Message {
-            robot: joint_state.robot,
-            seq,
-            sent_ns: joint_state.sent_ns,
-            body: wire::Body::State(State {
-                cell,
-                capsules: self.capsules(state.pose, &state.joints)?,
-                ..state.clone()
-            }),
-        })
-    }
 }
 
 /// A state received from a cell's group.
@@ -477,7 +371,7 @@ impl Snapshot {
                 let (Some((_, capsules)), Some(age_ns)) = (&seen.state, seen.age_ns) else {
                     return Err(untrusted);
                 };
-                cone::gap(own, capsules, clock::seconds_up(age_ns))
+                bounds::gap(own, capsules, clock::seconds_up(age_ns))
                     .filter(|gap| gap.distance.is_finite())
                     .map(|gap| (gap.distance, seen.robot, age_ns))
                     .ok_or(untrusted)
@@ -518,8 +412,21 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::cone::ConeError;
+    use crate::cone::Cones;
+    use crate::cone::Limits;
     use crate::cone::LinkSize;
+    use crate::cone::Sizes;
+    use crate::kinematics;
+    use crate::kinematics::KinematicsError;
+    use crate::kinematics::Tree;
+    use crate::wire::Message;
+    use crate::wire::Model;
+    use crate::wire::Pose;
+    use crate::wire::State;
 
     const OWN: u32 = 1;
     const OTHER: u32 = 2;

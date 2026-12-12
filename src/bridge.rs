@@ -6,12 +6,11 @@
 
 use std::net::SocketAddrV4;
 
+pub use crate::bounds::check;
 use crate::wire::Body;
 use crate::wire::Message;
 use crate::wire::State;
 use crate::wire::ViewEntry;
-
-pub mod check;
 pub mod frame;
 pub mod live;
 pub mod recording;
