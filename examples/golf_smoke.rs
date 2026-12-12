@@ -3,10 +3,17 @@
 use std::error::Error;
 use std::time::Instant;
 
-use golf::clearance::{MeshedFaces, distance};
-use golf::modelling_api::{Location, Part, ReadOptions, export_step, import_step};
-use golf::ops::{self, BooleanOp};
-use golf::spaces::{Isometry3, Vector3};
+use golf::clearance::MeshedFaces;
+use golf::clearance::distance;
+use golf::modelling_api::Location;
+use golf::modelling_api::Part;
+use golf::modelling_api::ReadOptions;
+use golf::modelling_api::export_step;
+use golf::modelling_api::import_step;
+use golf::ops::BooleanOp;
+use golf::ops::{self};
+use golf::spaces::Isometry3;
+use golf::spaces::Vector3;
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Modelling API: plate with a hole, round-tripped through STEP.
@@ -31,7 +38,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut pin, _) = ops::cylinder(1., 20.)?;
     pin.edit(|op| op.move_by(&Isometry3::from_translation(Vector3::new(5., 5., -5.))))?;
     ops::boolean(&mut block, &pin, BooleanOp::Cut)?;
-    println!("boolean ok faces={}  {:?}", block.faces().count(), t.elapsed());
+    println!(
+        "boolean ok faces={}  {:?}",
+        block.faces().count(),
+        t.elapsed()
+    );
 
     let (rod, _) = ops::cylinder(4., 50.)?;
     let fixed = MeshedFaces::borrowed(&block, None)?;

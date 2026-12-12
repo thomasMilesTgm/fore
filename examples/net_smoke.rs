@@ -1,9 +1,13 @@
 //! Smoke test for std::net on QNX: TCP and UDP echo between two nodes.
 //!   net_smoke listen <port>
 //!   net_smoke send <host:port>
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::time::{Duration, Instant};
+use std::io::Read;
+use std::io::Write;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::net::UdpSocket;
+use std::time::Duration;
+use std::time::Instant;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
