@@ -4,43 +4,43 @@
     "text": "Five robots in a recorded QNX run. Each owns its twin; no central coordinator."
   },
   {
-    "t": 3.4,
+    "t": 13.25,
     "text": "Hand-over: the humanoid joins cell B while still sharing with cell A."
   },
   {
-    "t": 7.2,
+    "t": 16.95,
     "text": "The humanoid crosses into B; both cells already hear it."
   },
   {
-    "t": 11.4,
+    "t": 21.15,
     "text": "Hand-over complete: the humanoid leaves A and keeps publishing in B."
   },
   {
-    "t": 25,
+    "t": 28,
     "text": "Select a robot: older news makes wider cones. Unheard robots are fog."
   },
   {
-    "t": 42.1,
+    "t": 41.75,
     "text": "arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow."
   },
   {
-    "t": 58.1,
+    "t": 52.75,
     "text": "Delay is still on: arm-a1 holds older states as the humanoid joins both cells."
   },
   {
-    "t": 66,
+    "t": 73.8,
     "text": "The humanoid leaves A again. Its hand-over continues while delay is injected."
   },
   {
-    "t": 84.5,
+    "t": 84.3,
     "text": "Delay removed: arm-a1’s cones shrink as fresh states arrive."
   },
   {
-    "t": 89.7,
+    "t": 95.9,
     "text": "Back in cell B, with both cells listening through the hand-over."
   },
   {
-    "t": 107.6,
-    "text": "Hand-over back to A is complete. The legacy capsule recording still reports zero cap violations."
+    "t": 113.25,
+    "text": "Zero certificate failures in 2,598,850 claim checks in this recording."
   }
 ]
