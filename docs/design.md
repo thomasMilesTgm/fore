@@ -55,7 +55,7 @@ All robot traffic is UDP on the nodes' shared network.
 | Injected delay | unicast to a robot's ping port | `fore-bridge` | set-delay | on change |
 | Joint states | `127.0.0.1:7401` | `fore-robot` | state with no capsules | 100 Hz |
 | Ground truth | `239.70.82.250:7402` multicast | `fore-robot` | state with no capsules | 100 Hz |
-| Views | `239.70.82.251:7403` multicast | `fored` | view | 20 Hz |
+| Views | `239.70.82.251:7403` multicast | `fored` | view | 50 Hz |
 
 Every message is in [`wire.md`](wire.md). Cell A is 0 and cell B is 1.
 
@@ -70,6 +70,8 @@ them by id.
 Joint states stand in for the robot's bus. The same message goes to the ground-truth group, which is
 demo instrumentation: the viewer and the claim check read it, and no robot does. Views are
 instrumentation too: each lists the neighbor states the robot holds and the age it takes each to be.
+Each view is one datagram: at most 16 entries, 412 bytes including the header, below the
+1,400-byte limit. Five robots send 250 view datagrams/s at 50 Hz (150 more than at 20 Hz).
 
 `fore-robot` and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
 the joint state it was computed from. Age then counts from when the joints were sampled.
@@ -346,7 +348,11 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
   the model's joint order.
 - `twins` is what each robot last published, left out once that is 0.5 s old.
 - `views` is what each robot holds of its neighbors, from its latest view if that is under 1 s
-  old. `age_ms` is the age the view reported plus the time since the view arrived with 200 ppm drift allowance. `capsules`
+  old. `age_ms` includes the daemon’s sample-to-view age bound (including any injected hold),
+  plus elapsed bridge time since that view arrived, with 200 ppm drift allowance. It does not
+  add view network transit or browser rendering time. At 50 Hz the normal wait for a newer view
+  is up to about 20 ms, plus scheduling and network variation. Daemon and simulated views are
+  produced every 20 ms. WebSocket frames remain 20 Hz. `capsules`
   are those of the held state (`seq`) as the bridge heard them, grown to that age, with no
   radius above 4 m; empty where the bridge never heard that state. `bounded` is false and
   `age_ms` null where the robot has no bound on the age or the age exceeds 10 s. `delay_ms` is null before the first
@@ -390,13 +396,15 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
 limit decoded files to 256 MiB. The committed demo should stay below about 5 MB gzip.
+The committed demo has 20 ms daemon views and recording frames retained at 10 Hz
+with `--record-hz 10`.
 Without meshes, robots are solid published capsules in world coordinates: the latest published
 twins. The claim results still come from the recorded bridge checks.
 
 ## The claim check
 
 The bridge makes two checks when ground truth arrives. Both cover only a published state
-named in another robot's latest view. A state held for less than the 50 ms between views can
+named in another robot's latest view. A state held for less than the 20 ms between views can
 escape checking altogether. The checks cover sampled poses, not continuous motion between
 samples. Missing states and truth sampled before a held state are counted as unchecked.
 A restart more than 50 sequence numbers behind clears that robot's state history. Smaller

@@ -17,7 +17,7 @@
 //! | states  | 10              | a state on port 7400 when   | `receive`       | UDP multicast  |
 //! |         |                 | its ping port is another    |                 |                |
 //! | ping    | 10              | a timer pulse every second  | `ping`          | timer pulse    |
-//! | view    | 10              | a timer pulse every 50 ms   | `publish_views` | timer pulse    |
+//! | view    | 10              | a timer pulse every 20 ms   | `publish_views` | timer pulse    |
 //! | main    | 10              | every second                | `log_counters`  | sleep          |
 
 use std::collections::BTreeMap;
@@ -85,7 +85,7 @@ Two daemons on one machine need different --port, --bus-port and --name.
 ";
 
 const PUBLISH_PERIOD: Duration = cells::UPDATE_BUDGET;
-const VIEW_PERIOD: Duration = Duration::from_millis(50);
+const VIEW_PERIOD: Duration = Duration::from_millis(20);
 const PING_PERIOD: Duration = Duration::from_secs(1);
 const LOG_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: u64 = 1_000;

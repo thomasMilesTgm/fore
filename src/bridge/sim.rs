@@ -32,8 +32,8 @@ use crate::wire::State;
 pub const TICK_NS: u64 = 10_000_000;
 /// A twin is published every second tick: 50 times a second.
 const TICKS_PER_STATE: u64 = 2;
-/// A view is produced every fifth tick: 20 times a second.
-const TICKS_PER_VIEW: u64 = 5;
+/// A view is produced every second tick: 50 times a second.
+const TICKS_PER_VIEW: u64 = 2;
 /// Each pair of robots measures its delay once a second.
 const TICKS_PER_PING: u64 = 100;
 /// One way, between two robots on the cell's wired network.
@@ -769,21 +769,21 @@ mod tests {
     }
 
     #[test]
-    fn each_tick_has_truth_and_every_second_a_twin_and_every_fifth_a_view() {
+    fn each_tick_has_truth_and_every_second_a_twin_and_a_view() {
         let events = events(&mut simulation(1, 1.), SECOND - 1);
         let count =
             |wanted: fn(&Event) -> bool| events.iter().filter(|(event, _)| wanted(event)).count();
         assert_eq!(count(|event| matches!(event, Event::Truth { .. })), 200);
         assert_eq!(count(|event| matches!(event, Event::Published { .. })), 100);
-        assert_eq!(count(|event| matches!(event, Event::View { .. })), 40);
+        assert_eq!(count(|event| matches!(event, Event::View { .. })), 100);
     }
 
     #[test]
     fn robots_within_their_caps_never_leave_their_cones() {
         let frame = run(simulation(1, 1.), 60 * SECOND);
-        // The first view that holds a state is at tick 5, so the truths of ticks 6 to 6000 are
+        // The first view that holds a state is at tick 2, so the truths of ticks 3 to 6000 are
         // checked: two robots of two links each.
-        assert_eq!(frame.metrics.checked, 5995 * 2 * 2);
+        assert_eq!(frame.metrics.checked, 5998 * 2 * 2);
         assert_eq!(frame.metrics.violations, 0);
         assert_eq!(frame.metrics.centre_line_violations, 0);
         assert_eq!(frame.metrics.unchecked, 0);
@@ -794,8 +794,8 @@ mod tests {
     #[test]
     fn robot_breaking_its_cap_leaves_its_cone_and_is_named() {
         let frame = run(simulation(1, FAULT_SPEED_UP), 60 * SECOND);
-        assert_eq!(frame.metrics.checked, 5995 * 2 * 2);
-        assert_eq!(frame.metrics.violations, 5389);
+        assert_eq!(frame.metrics.checked, 5998 * 2 * 2);
+        assert_eq!(frame.metrics.violations, 5397);
         let named = frame
             .violations
             .iter()
@@ -878,14 +878,14 @@ mod tests {
     fn arrived_states_are_untrusted_during_the_first_hold() {
         let mut simulation = simulation(1, 1.);
         simulation.set_delay(1, 200);
-        let events = events(&mut simulation, 50_000_000);
+        let events = events(&mut simulation, 40_000_000);
         let entries = events
             .iter()
             .find_map(|(event, at)| match event {
-                Event::View { viewer: 1, entries } if *at == 50_000_000 => Some(entries),
+                Event::View { viewer: 1, entries } if *at == 40_000_000 => Some(entries),
                 _ => None,
             })
-            .expect("view at 50 ms");
+            .expect("view at 40 ms");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].robot, 2);
         assert_eq!(entries[0].age_ns, crate::wire::AGE_UNBOUNDED);
