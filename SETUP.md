@@ -17,6 +17,9 @@ Linux host.
   install the SDP. The steps below assume the default location, `~/qnx800`.
 - **QEMU** (`qemu-system-x86_64`) with KVM access, plus `brctl` (`bridge-utils`), `ifconfig`
   (`net-tools`) and `dnsmasq`, which the SDP's VM scripts call.
+- **bash**, **OpenSSH** (`ssh`, `scp`, `ssh-keygen`), **git** and **python3**, which the scripts in
+  `scripts/` call: `scripts/vm` uses OpenSSH, `scripts/fetch-models` uses git and `scripts/viewer`
+  uses python3 to serve the page. Nothing else has to be installed.
 
 ## 2. Build
 
@@ -30,8 +33,10 @@ source ~/qnx800/qnxsdp-env.sh
 cargo qnx-x86          # alias for: cargo build --target x86_64-pc-qnx
 ```
 
-The binary is written to `target/x86_64-pc-qnx/debug/fore`. `cargo qnx-arm` builds for
-`aarch64-unknown-qnx` in the same way.
+Output goes to `target/x86_64-pc-qnx/`. Add `--release` for optimized, stripped binaries.
+`cargo qnx-arm` builds for `aarch64-unknown-qnx` in the same way.
+
+The tests run on the host: `cargo test`.
 
 ## 3. Set up the VM network (once per host boot)
 
@@ -59,35 +64,34 @@ None of this persists across a reboot.
 
 ## 4. Create and start the VMs
 
-Each node is one VM in its own directory. `vms/` is ignored by git.
+Each node is one VM in its own directory under `vms/`, which is ignored by git. `scripts/vm` wraps
+the SDP's `mkqnximage`:
 
 ```bash
-mkdir -p vms
-ssh-keygen -q -t ed25519 -N '' -f vms/id_ed25519      # key used to log in to the VMs
-
 for node in node1 node2; do
-    mkdir -p vms/$node
-    (cd vms/$node &&
-        mkqnximage --type=qemu --arch=x86_64 --hostname=$node --ssh-ident=$PWD/../id_ed25519.pub &&
-        mkqnximage --run=-h > run.log 2>&1 < /dev/null)
+    scripts/vm create $node     # 4 cores, 2 GB RAM, 768 MB data disk
+    scripts/vm start $node      # boots in the background
+    scripts/vm wait $node       # until it answers on the SSH port; prints its address
 done
+
+scripts/vm ip node1             # its address
+scripts/vm ssh node1 uname -a
+scripts/vm stop node1
 ```
 
-`--run=-h` starts the VM in the background, with its console written to `output/qemu.out`. Redirect
-its output as shown; piping it makes the command hang. Stop a VM with `mkqnximage --stop` from its
-directory.
-
-Find the VMs' addresses once they have booted:
-
-```bash
-cat /var/lib/misc/dnsmasq.leases
-```
+The first `create` also makes `vms/id_ed25519`, the key used to log in to the nodes. A node's
+console is written to `vms/<node>/output/qemu.out`. If `start` or `wait` fails, check that the
+network from step 3 is still up. `scripts/vm -h` lists the commands and the environment variables
+for an SDP or a dnsmasq lease file in another place.
 
 ## 5. Deploy and run
 
+`scripts/vm push` copies files to `/data` on a node. For example, the `golf` smoke test:
+
 ```bash
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/fore root@<node-ip>:/data/
-ssh -i vms/id_ed25519 root@<node-ip> /data/fore
+cargo qnx-x86 --release --example golf_smoke
+scripts/vm push node1 target/x86_64-pc-qnx/release/examples/golf_smoke
+scripts/vm ssh node1 /data/golf_smoke
 ```
 
 ## 6. Check that the nodes can talk
@@ -95,12 +99,114 @@ ssh -i vms/id_ed25519 root@<node-ip> /data/fore
 `examples/net_smoke.rs` is a TCP and UDP echo test:
 
 ```bash
-cargo qnx-x86 --example net_smoke
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/examples/net_smoke root@<node1-ip>:/data/
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/examples/net_smoke root@<node2-ip>:/data/
+cargo qnx-x86 --release --example net_smoke
+for node in node1 node2; do
+    scripts/vm push $node target/x86_64-pc-qnx/release/examples/net_smoke
+done
 
-ssh -i vms/id_ed25519 root@<node1-ip> '/data/net_smoke listen 9000' &
-ssh -i vms/id_ed25519 root@<node2-ip> '/data/net_smoke send <node1-ip>:9000'
+scripts/vm ssh node1 '/data/net_smoke listen 9000' </dev/null &
+scripts/vm ssh node2 "/data/net_smoke send $(scripts/vm ip node1):9000"
 ```
 
 It should print `tcp ok` and `udp ok`.
+
+## 7. Run the robots
+
+Each node runs a twin daemon (`fored`) and a stand-in robot (`fore-robot`) for every robot it
+hosts.
+
+```bash
+scripts/fetch-models      # once: the robots' URDFs go to the nodes
+scripts/demo build        # fored and fore-robot for QNX
+scripts/demo push
+scripts/demo start        # one arm on each node (or: scripts/demo start five)
+scripts/demo status       # threads with their priorities, and each log's last line
+scripts/demo logs node1
+scripts/demo stop
+```
+
+`scripts/demo start` stops any robots already running first, and checks that each robot it
+starts is still running a second later. `FORE_ROBOT_ARGS` passes more options to every
+`fore-robot`: `FORE_ROBOT_ARGS=--ignore-twin scripts/demo start five` shows what the twin
+prevents. The logs in `/data/log` grow by about 40 MB a day for each robot.
+
+In layout `five`, robots compute membership from reach. The middle arms span both cells;
+the outer arms use their home cell. The humanoid automatically joins and
+leaves both cells from its sampled base pose. Its daemon's one-second log lists cumulative
+`joins`, `leaves`, and current `cells`. All daemons must use the demo's configured geometry.
+
+To see every message the robots send, decoded, for two seconds on the host:
+
+```bash
+cargo run --example fore_dump -- 172.31.1.1 2
+```
+
+## 8. Open the viewer
+
+The viewer is a web page fed by `fore-bridge`, a program on the host that listens to the robots,
+checks the claim and serves what it hears over a WebSocket. One command builds and starts the
+bridge and serves the page:
+
+```bash
+scripts/viewer --simulate     # robots simulated inside the bridge: no nodes needed
+scripts/viewer                # the robots on the QNX nodes, heard on 172.31.1.1
+```
+
+Open the address it prints (`http://localhost:8123/`). Ctrl-C stops both. The page does not work
+when opened as a file.
+
+- Live mode fetches the robot models, which are downloaded from their own projects and are not part of
+  this repository. `scripts/viewer` fetches them on its first run (about 74 MB into `models/`,
+  with `scripts/fetch-models`).
+- The first run also builds the bridge, which takes a few minutes.
+- The page includes its 3D libraries locally and uses system fonts; replay needs no CDN.
+- `--port` and `--ws-port` move the page and the WebSocket off 8123 and 8124, `--interface` names
+  another host address on the robots' network, and `--fault 2` with `--simulate` makes robot 2
+  break its speed cap, so that the claim check can be seen to fail. `scripts/viewer --help` lists
+  everything.
+
+In the page, click a robot (or press `1` to `5`) to see the world as that robot does: its
+neighbors as cones coloured by age, the robots it has not heard as fog. The slider sets that
+robot's injected delay. `0` returns to ground truth. The address takes `?select=arm-a1`,
+`&delay=120`, `&twins`, `&follow` and `&cam=x,y,z,tx,ty,tz` to start in a given view.
+
+The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- --help`.
+
+
+### Record and replay
+
+Record on the host while the robots run on the two QNX VMs:
+
+```bash
+cargo run --features bridge --bin fore-bridge -- --record /tmp/demo.jsonl.gz --record-hz 10
+```
+
+Ctrl-C finishes the gzip file. For testing add `--simulate`; do not commit that as the live demo.
+`--record-hz` accepts 1 through 20, defaults to 20, and only decimates the file. It contains the
+hello and exact served frame text for each retained timestamp. Display rounding is described in
+[design.md](docs/design.md#recording-and-replay). Keep the committed recording below about 5 MB.
+
+Play without building a bridge, fetching models or contacting the VMs (Python 3 only):
+
+```bash
+scripts/viewer --replay /tmp/demo.jsonl.gz
+```
+
+Open the printed address. The launcher serves that one file without copying it into the repository.
+The page has play/pause, scrubbing and speed controls; the delay slider is disabled.
+To replay over the normal WebSocket instead:
+
+```bash
+cargo run --features bridge --bin fore-bridge -- --replay /tmp/demo.jsonl.gz
+python3 scripts/viewer-server.py 8123 viewer ""
+```
+
+Open `http://localhost:8123/`. Bridge replay loops in real time and needs no models. The page uses
+meshes when available, otherwise solid published capsules. These show the latest published twin,
+not a reconstructed ground-truth mesh. Cones, fog and recorded claim counts remain.
+
+The Pages workflow deploys `viewer/`, including `vendor/` and `recordings/`, excluding the models
+symlink. Once Pages is enabled, a push to main publishes it. Hosted pages default to
+`recordings/demo.jsonl.gz`; local pages default to the bridge. Asset paths work under `/fore/`.
+An explicit `?replay=recordings/other.jsonl.gz` selects another recording. Hosted model fetching
+uses one switch, `HOSTED_MESHES` in `viewer/robots.js`, off by default. No upstream URL is configured.

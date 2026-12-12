@@ -1,0 +1,345 @@
+// The viewer: ground truth from fore-bridge, and any one robot's view of its neighbors.
+//
+// Page parameters, all optional:
+//   ws=ws://host:port   the bridge's WebSocket (default: port 8124 on the page's host)
+//   select=arm-a1       start in that robot's view, by name or id
+//   delay=120           set the selected robot's injected delay, in milliseconds, on connecting
+//   twins, follow       start with "Published capsules" or "Follow selected" on
+//   cam=x,y,z,tx,ty,tz  camera position and target, in three.js coordinates (Y up)
+//
+// For scripts that drive the page: <html data-state> is loading, connecting, waiting, live,
+// disconnected or failed, and <html data-drawn> appears once robots are on screen.
+
+import * as THREE from "three";
+import { Capsules, Fog, TWIN_COLOR, ageColor } from "./cones.js";
+import { playRecording } from "./replay.js";
+import { connect } from "./connection.js";
+import { Robots, loadModels } from "./robots.js";
+import { createStage } from "./scene.js";
+import { Labels, createUi } from "./ui.js";
+
+const DEFAULT_PORT = 8124;
+// Readouts change a few times a second: fast enough to follow, slow enough to read.
+const FRAMES_PER_READOUT = 4;
+const CONE_ALPHA = 0.9;
+const TWIN_ALPHA = 0.55;
+// Capsules wider than this radius, in metres, fade toward WIDE_ALPHA of their strength.
+const WIDE_RADIUS = 0.3;
+const WIDE_ALPHA = 0.4;
+// The most capsules on screen: five robots of up to 30 each, with room to spare.
+const MAX_CAPSULES = 256;
+// A pointer that moves less than this between press and release, in pixels, is a click.
+const CLICK_SLOP = 5;
+
+const root = document.documentElement;
+root.dataset.state = "connecting";
+const params = new URLSearchParams(location.search);
+const url = params.get("ws") ?? `ws://${location.hostname || "localhost"}:${DEFAULT_PORT}`;
+
+const scratchColor = new THREE.Color();
+const ui = createUi(
+  { onSelect: select, onDelay: sendDelay, onFollow: (on) => { following = on; }, onTwins: (on) => { showTwins = on; }, onReset: () => stage.resetView() },
+  (ms) => `#${ageColor(ms, scratchColor).getHexString()}`,
+);
+
+let stage;
+try {
+  stage = createStage(document.getElementById("scene"));
+} catch (error) {
+  ui.setLink("failed", "No 3D");
+  ui.setNotice({ title: "This browser could not start WebGL", lines: [String(error.message ?? error), "The viewer needs WebGL 2. Try a current Chrome, Firefox or Safari with hardware acceleration on."] });
+  throw error;
+}
+if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) stage.controls.enableDamping = false;
+if (params.has("cam")) {
+  const c = params.get("cam").split(",").map(Number);
+  if (c.length === 6 && c.every(Number.isFinite)) stage.resetView({ position: c.slice(0, 3), target: c.slice(3) });
+}
+
+const robots = new Robots(stage.world);
+const capsules = new Capsules(stage.world, MAX_CAPSULES);
+const fog = new Fog(stage.world, 8);
+const labels = new Labels();
+const templates = new Map();
+const tags = new Map();
+const litCells = new Set();
+
+let hello = null;
+// Whether the robots of `hello` are built and can be posed.
+let built = false;
+let from = null, to = null;
+let framesSeen = 0;
+let selected = null;
+let everClosed = false;
+let following = params.has("follow");
+let showTwins = params.has("twins");
+let delayPending = params.has("delay") ? Number(params.get("delay")) : null;
+document.getElementById("follow").checked = following;
+document.getElementById("twins").checked = showTwins;
+
+let recorded = false;
+let replayAlpha = 0;
+let replayControl = null;
+let replayFailed = false;
+let link = { send: () => false };
+function replayError(error) {
+  replayFailed = true;
+  from = to = null;
+  ui.setLink("failed", "Replay failed");
+  ui.setNotice({ title: "Could not play recording", lines: [error.message] });
+}
+function prepareFrame(frame) {
+    frame.truthById = new Map(frame.truth.map((robot) => [robot.id, robot]));
+    frame.twinsById = new Map(frame.twins.map((twin) => [twin.id, twin]));
+    frame.viewsByViewer = new Map(frame.views.map((view) => {
+      view.byId = new Map(view.neighbors.map((neighbor) => [neighbor.id, neighbor]));
+      return [view.viewer, view];
+    }));
+}
+const handlers = {
+  onPosition(alpha) { replayAlpha = alpha; },
+  onReplayError: replayError,
+  onSeek() { from = to = null; framesSeen = 0; },
+  onState(state) {
+    if (state === "closed") {
+      everClosed = true;
+      from = to = null;
+      for (const robot of robots.list) { robots.dress(robot, "faint", true); labels.place(robot.id, null); }
+      for (const tag of document.querySelectorAll("#robot-list .where")) tag.textContent = "stale";
+      delayPending = params.has("delay") ? Number(params.get("delay")) : null;
+      ui.setLink("disconnected", "Not connected · retrying");
+      ui.setNotice({
+        title: "Not connected to fore-bridge",
+        lines: [`Connection to ${url} failed or closed. The browser cannot distinguish a stopped bridge from an Origin refusal (403). Open this page through localhost or 127.0.0.1. Last poses are stale. Start locally with:`],
+        commands: ["scripts/viewer --simulate    # simulated robots, no other setup", "scripts/viewer               # the robots on the QNX nodes"],
+        after: ["This page reconnects by itself."],
+      });
+    } else if (state === "connecting" && !everClosed) {
+      ui.setLink("connecting", "Connecting");
+    } else if (state === "silent") {
+      ui.setLink("waiting", "Connected · the bridge has gone quiet");
+    }
+  },
+  onError(message) { ui.setNotice({ title: "Command refused", lines: [message] }); },
+  onHello(scene) {
+    hello = scene;
+    recorded = Boolean(scene.recorded);
+    if (recorded) delayPending = null;
+    document.getElementById("delay").disabled = recorded;
+    document.getElementById("recorded-note").hidden = !recorded;
+    built = false;
+    from = to = null;
+    ui.setLink("waiting", "Connected");
+    ui.setScene(scene);
+    labels.reset(scene.robots);
+    stage.setCells(scene.cells ?? []);
+    const wanted = params.get("select");
+    const start = scene.robots.find((robot) => robot.name === wanted || String(robot.id) === wanted);
+    if (start && selected === null) select(start.id);
+    build(scene);
+  },
+  onFrame(frame, next) {
+    prepareFrame(frame);
+    if (next) {
+      prepareFrame(next);
+      from = frame;
+      to = next;
+      readouts(frame);
+      return;
+    }
+    frame.at = performance.now();
+    if (to && frame.t > to.t) {
+      const t = Math.min(1, Math.max(0, (frame.at - to.at) * hello.rate_hz / 1000));
+      const blend = (current, previous) => ({ ...current, capsules: current.capsules.map((c, i) => {
+        const a = previous?.capsules.length === current.capsules.length ? previous.capsules[i] : c;
+        const lerp = (x, y) => x + (y - x) * t;
+        return { ...c, a: c.a.map((x, j) => lerp(a.a[j], x)),
+          b: c.b.map((x, j) => lerp(a.b[j], x)), radius: lerp(a.radius, c.radius) };
+      }) });
+      const snapshot = robots.snapshot(to);
+      snapshot.twinsById = new Map([...to.twinsById].map(([id, c]) => [id, blend(c, from.twinsById.get(id))]));
+      snapshot.viewsByViewer = new Map([...to.viewsByViewer].map(([id, view]) => [id, {
+        ...view, byId: new Map([...view.byId].map(([robot, c]) =>
+          [robot, blend(c, from.viewsByViewer.get(id)?.byId.get(robot))])),
+      }]));
+      from = snapshot;
+    } else from = frame;
+    to = frame;
+    if (recorded || framesSeen++ % FRAMES_PER_READOUT === 0) readouts(frame);
+    if (delayPending !== null && selected !== null && Number.isFinite(delayPending)) {
+      sendDelay(selected, delayPending);
+      ui.presetDelay(selected, delayPending);
+      delayPending = null;
+    }
+  },
+};
+const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const replayUrl = params.get("replay") ?? (!local && !params.has("live") && !params.has("ws")
+  ? "recordings/demo.jsonl.gz" : null);
+if (replayUrl) {
+  playRecording(replayUrl, handlers).then(control => { replayControl = control; }).catch(replayError);
+} else link = connect(url, handlers);
+
+// Loads the meshes a scene needs and builds its robots. Only the models can fail here.
+async function build(scene) {
+  // Published capsules can be drawn while the optional meshes are still loading.
+  robots.reset(scene.robots, templates);
+  built = true;
+  ui.setNotice({ title: "Loading the robot models…" });
+  const missing = Object.keys(scene.models ?? {}).filter((name) => !templates.has(name));
+  for (const [name, template] of await loadModels(missing)) templates.set(name, template);
+  if (scene !== hello || replayFailed) return;
+  robots.reset(scene.robots, templates);
+  document.getElementById("mesh-note").hidden = !robots.list.some(r => r.capsuleOnly);
+  built = true;
+  ui.setNotice(null);
+}
+
+function select(id) {
+  selected = id;
+  ui.select(id);
+  if (to) readouts(to);
+}
+
+function sendDelay(id, ms) {
+  if (recorded) return;
+  link.send({ delay: { robot: id, ms } });
+}
+
+// What changes a few times a second: the panels, the name tags, the link's state.
+function readouts(frame) {
+  ui.update(frame);
+  if (built) {
+    const quiet = frame.truth.length === 0;
+    ui.setLink(quiet ? "waiting" : "live", recorded ? "Recorded run" : quiet ? "Connected · no robot heard yet" : hello.simulated ? "Live · simulated robots" : "Live · QNX nodes");
+    ui.setNotice(quiet ? {
+      title: "Connected, but no robot has been heard",
+      lines: ["The bridge is listening on the nodes' network and nothing is publishing ground truth. Start the robots on the QNX nodes (SETUP.md), or see the whole thing with simulated robots:"],
+      commands: ["scripts/viewer --simulate"],
+    } : null);
+  }
+  const view = selected === null ? null : frame.viewsByViewer.get(selected);
+  for (const robot of hello.robots) {
+    const truth = frame.truthById.get(robot.id);
+    let text = robot.name, style = "";
+    const failing = frame.violations.some((v) => v.robot === robot.id && frame.t - v.last_t < 1);
+    if (truth?.status === "stale") text += " · stale";
+    if (failing) {
+      text += " · outside its cone";
+      style = "bad";
+    } else if (robot.id === selected) {
+      style = "self";
+    } else if (selected !== null) {
+      const held = view?.byId.get(robot.id);
+      if (held?.bounded && held.capsules.length > 0) {
+        text += ` · ${held.age_ms.toFixed(0)} ms`;
+      } else {
+        text += held?.bounded ? " · state not heard by the bridge" : held ? " · no age bound" : " · not heard";
+        style = "fog";
+      }
+    }
+    tags.set(robot.id, { text, style });
+  }
+}
+
+// Draws one robot's capsules, each eased from where the frame before had it.
+function drawCapsules(now, before, t, color, alpha) {
+  const same = before && before.capsules.length === now.capsules.length;
+  for (let i = 0; i < now.capsules.length; i++) {
+    // A wide cone is drawn thinner, so that what stands inside it can still be seen.
+    const thin = Math.max(WIDE_ALPHA, Math.min(1, Math.sqrt(WIDE_RADIUS / now.capsules[i].radius)));
+    capsules.add(same ? before.capsules[i] : now.capsules[i], now.capsules[i], t, color, alpha * thin);
+  }
+}
+
+const point = new THREE.Vector3();
+const coneColor = new THREE.Color();
+
+function draw(now, dt) {
+  capsules.begin();
+  fog.begin();
+  if (built && to) {
+    const t = replayUrl ? replayAlpha : Math.min(1, Math.max(0, (now - to.at) * (hello.rate_hz ?? 20) / 1000));
+    robots.pose(from, to, t);
+    const view = selected === null ? undefined : to.viewsByViewer.get(selected);
+    const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
+    litCells.clear();
+    for (const robot of robots.list) {
+      if (!robot.heard) continue;
+      if (selected === null || robot.id === selected) {
+        robots.dress(robot, selected === null ? "solid" : "self");
+        if (robot.id === selected) {
+          for (const cell of to.truthById.get(robot.id)?.members ?? []) litCells.add(cell);
+          stage.mark(robot.x, robot.y);
+        }
+        const twin = showTwins && to.twinsById.get(robot.id);
+        if (twin) drawCapsules(twin, from.twinsById.get(robot.id), t, TWIN_COLOR, TWIN_ALPHA);
+        continue;
+      }
+      const held = view?.byId.get(robot.id);
+      if (held?.bounded && held.capsules.length > 0) {
+        robots.dress(robot, "ghost");
+        drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
+      } else {
+        robots.dress(robot, "faint");
+        fog.add(robot.x, robot.y, robot.height);
+      }
+    }
+    stage.lightCells(selected === null ? null : litCells);
+    if (selected === null || !robots.byId.get(selected)?.heard) stage.mark(null);
+
+    const w = window.innerWidth, h = window.innerHeight;
+    for (const robot of robots.list) {
+      const tag = tags.get(robot.id);
+      point.set(robot.x, robot.height + 0.1, -robot.y).project(stage.camera);
+      const shown = robot.heard && tag && point.z < 1 && Math.abs(point.x) < 1.1 && Math.abs(point.y) < 1.1;
+      if (shown) labels.place(robot.id, (point.x + 1) * w / 2, (1 - point.y) * h / 2, tag.text, tag.style);
+      else labels.place(robot.id, null);
+    }
+    const followed = following && selected !== null && robots.byId.get(selected);
+    if (followed && followed.heard) stage.follow(point.set(followed.x, 0.45, -followed.y), dt);
+    if (!root.dataset.drawn && robots.list.some((robot) => robot.heard)) root.dataset.drawn = "true";
+  }
+  capsules.end();
+  fog.end();
+  stage.controls.update();
+  stage.renderer.render(stage.scene, stage.camera);
+}
+
+// Clicking a robot selects it.
+const canvas = stage.renderer.domElement;
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let pressedAt = null;
+function robotUnder(event) {
+  pointer.set((event.clientX / window.innerWidth) * 2 - 1, 1 - (event.clientY / window.innerHeight) * 2);
+  raycaster.setFromCamera(pointer, stage.camera);
+  return robots.pick(raycaster);
+}
+canvas.addEventListener("pointerdown", (event) => { pressedAt = [event.clientX, event.clientY]; });
+canvas.addEventListener("pointerup", (event) => {
+  if (!pressedAt || Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > CLICK_SLOP) return;
+  const id = robotUnder(event);
+  if (id !== null) select(id);
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (event.buttons === 0) canvas.classList.toggle("pick", robotUnder(event) !== null);
+});
+
+let last = performance.now();
+let failed = false;
+stage.renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  try {
+    draw(now, (now - last) / 1000);
+  } catch (error) {
+    // One bad frame must not stop the picture; say so once.
+    if (replayUrl) {
+      if (replayControl) replayControl.stop(error);
+      else replayError(error);
+    }
+    if (!failed) console.error("fore viewer: could not draw a frame", error);
+    failed = true;
+  }
+  last = now;
+});

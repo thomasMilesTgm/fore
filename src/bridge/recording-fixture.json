@@ -1,0 +1,247 @@
+{
+  "hello": {
+    "models": {
+      "rebot_arm": {
+        "joints": [
+          "joint1",
+          "joint2",
+          "joint3",
+          "joint4",
+          "joint5",
+          "joint6",
+          "finger_left",
+          "finger_right"
+        ],
+        "links": [
+          "base_link",
+          "link1",
+          "link2",
+          "link3",
+          "link4",
+          "link5",
+          "link6",
+          "end_link",
+          "finger_left_link",
+          "finger_right_link"
+        ]
+      },
+      "rpo": {
+        "joints": [
+          "left_thigh_yaw_joint",
+          "left_thigh_roll_joint",
+          "left_thigh_pitch_joint",
+          "left_knee_joint",
+          "left_ankle_pitch_joint",
+          "left_ankle_roll_joint",
+          "right_thigh_yaw_joint",
+          "right_thigh_roll_joint",
+          "right_thigh_pitch_joint",
+          "right_knee_joint",
+          "right_ankle_pitch_joint",
+          "right_ankle_roll_joint",
+          "torso_joint",
+          "left_arm_pitch_joint",
+          "left_arm_roll_joint",
+          "left_arm_yaw_joint",
+          "left_elbow_pitch_joint",
+          "left_elbow_yaw_joint",
+          "right_arm_pitch_joint",
+          "right_arm_roll_joint",
+          "right_arm_yaw_joint",
+          "right_elbow_pitch_joint",
+          "right_elbow_yaw_joint"
+        ],
+        "links": [
+          "base_link",
+          "left_thigh_yaw_link",
+          "left_thigh_roll_link",
+          "left_thigh_pitch_link",
+          "left_knee_link",
+          "left_ankle_pitch_link",
+          "left_ankle_roll_link",
+          "right_thigh_yaw_link",
+          "right_thigh_roll_link",
+          "right_thigh_pitch_link",
+          "right_knee_link",
+          "right_ankle_pitch_link",
+          "right_ankle_roll_link",
+          "torso_link",
+          "left_arm_pitch_link",
+          "left_arm_roll_link",
+          "left_arm_yaw_link",
+          "left_elbow_pitch_link",
+          "left_elbow_yaw_link",
+          "right_arm_pitch_link",
+          "right_arm_roll_link",
+          "right_arm_yaw_link",
+          "right_elbow_pitch_link",
+          "right_elbow_yaw_link"
+        ]
+      }
+    },
+    "robots": [
+      {
+        "id": 1,
+        "name": "arm-a1",
+        "model": "rebot_arm",
+        "cell": 0
+      },
+      {
+        "id": 2,
+        "name": "arm-a2",
+        "model": "rebot_arm",
+        "cell": 0
+      },
+      {
+        "id": 3,
+        "name": "arm-b1",
+        "model": "rebot_arm",
+        "cell": 1
+      },
+      {
+        "id": 4,
+        "name": "arm-b2",
+        "model": "rebot_arm",
+        "cell": 1
+      },
+      {
+        "id": 10,
+        "name": "humanoid-1",
+        "model": "rpo",
+        "cell": 0
+      }
+    ],
+    "cells": [
+      {
+        "id": 0,
+        "name": "CELL A",
+        "x": -1.300000011920929,
+        "y": 0.0,
+        "w": 3.1891281823573614,
+        "d": 2.3891281108317877
+      },
+      {
+        "id": 1,
+        "name": "CELL B",
+        "x": 1.300000011920929,
+        "y": 0.0,
+        "w": 3.1891281823573614,
+        "d": 2.3891281108317877
+      }
+    ],
+    "rate_hz": 20,
+    "max_delay_ms": 200,
+    "simulated": false,
+    "fault": null
+  },
+  "frame": {
+    "metrics": {
+      "belief_passed": 1222,
+      "belief_uncertain": 0,
+      "belief_violations": 0,
+      "cap_passed": 1222,
+      "cap_uncertain": 0,
+      "centre_line_violations": 0,
+      "checked": 1222,
+      "dropped": 0,
+      "invalid": 0,
+      "leaves": 0,
+      "messages_per_s": 0,
+      "unchecked": 35,
+      "violations": 0,
+      "worst_margin_mm": 0.8
+    },
+    "t": 0.1,
+    "truth": [
+      {
+        "cell": 0,
+        "id": 1,
+        "joints": {
+          "finger_left": 0.04,
+          "finger_right": -0.04,
+          "joint1": 1.905,
+          "joint2": -1.191,
+          "joint3": -0.888,
+          "joint4": 0.286,
+          "joint5": 0.0,
+          "joint6": 0.047
+        },
+        "members": [
+          0
+        ],
+        "model": "rebot_arm",
+        "name": "arm-a1",
+        "pose": {
+          "x": -1.7,
+          "y": 0.0,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "status": "live"
+      }
+    ],
+    "twins": [
+      {
+        "capsules": [
+          {
+            "a": [
+              -1.7,
+              0.0,
+              0.0
+            ],
+            "b": [
+              -1.7,
+              0.0,
+              0.085
+            ],
+            "radius": 0.118,
+            "speed": 0.0
+          }
+        ],
+        "id": 1,
+        "seq": 50043
+      }
+    ],
+    "views": [
+      {
+        "neighbors": [
+          {
+            "age_ms": 45.9,
+            "bounded": true,
+            "capsules": [
+              {
+                "a": [
+                  -0.9,
+                  0.0,
+                  0.0
+                ],
+                "b": [
+                  -0.9,
+                  0.0,
+                  0.085
+                ],
+                "radius": 0.118
+              }
+            ],
+            "delay_ms": 0.0,
+            "gap_mm": 30.1,
+            "id": 2,
+            "injected_ms": 0.0,
+            "seq": 49982
+          }
+        ],
+        "viewer": 1
+      }
+    ],
+    "violations": [
+      {
+        "viewer": 1,
+        "robot": 2,
+        "link": "base",
+        "count": 1,
+        "worst_mm": -1,
+        "last_t": 0
+      }
+    ]
+  }
+}

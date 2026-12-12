@@ -58,24 +58,39 @@ Each one ends with something that runs, committed.
 
 ### M0: foundations (Saturday)
 
-- Rebuild the VMs with 4 cores and a larger data disk; strip release binaries.
-- Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
-- Script that fetches the arm and humanoid meshes from their upstream repos.
-- Viewer skeleton: both robots rendered and moving from a mock stream.
+- [x] Rebuild the VMs with 4 cores and a larger data disk; strip release binaries
+  (`scripts/vm`).
+- [x] Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
+- [x] Script that fetches the arm and humanoid meshes from their upstream repos
+  (`scripts/fetch-models`). Uses the DM arm: the RS arm's original model has no upstream licence.
+- [x] Viewer: five robots from the bridge, live or simulated (`viewer/`, `scripts/viewer`).
+  Ground truth, neighbor views and cap and belief checks share the same stream.
 
 ### M1: two arms, live (Sunday)
 
-- Wire format, `fored` publishing and receiving, capsule cones, `dt` estimation.
-- `fore-robot` driving one arm per VM.
-- `fore-bridge` feeding the viewer.
+- [x] Wire format (`src/wire.rs`, `docs/wire.md`).
+- [x] Library under the twin: kinematics from the URDF, capsule cones with a top speed per link, an
+  upper bound on message age from ping and pong (`src/kinematics.rs`, `src/cone.rs`,
+  `src/clock.rs`). Each reviewed by a clean reviewer; see `docs/design.md`.
+- [x] QNX pieces: a publish ticker on a timer pulse, the query channel over native message passing
+  by name, shared UDP sockets (`src/rt.rs`, `src/local.rs`, `src/net.rs`), proven on the VMs by
+  `examples/qnx_ipc.rs`. Reviewed; the controller always gets control back within its timeout.
+- [x] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM
+  (`scripts/demo start`). Arms slow and stop as the gap closes; a robot whose daemon dies holds
+  position. Reviewed; all review fixes folded in.
+- [x] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view
+  (`src/bridge/`, `viewer/`). Reviewed; the cap check runs on each robot's own clock.
 - **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
 
 ### M2: the full story (Monday)
 
-- Path queries over message passing; arms slow or stop on a conflict.
-- Humanoid, second cell, subscription hand-over between cells.
-- Latency control, claim checker, recording and replay.
-- Thread-scaling benchmark and the sizing table (2, 4, 8 threads; arm and humanoid).
+- [x] Path queries over message passing; arms slow or stop on a conflict.
+- [x] Humanoid, second cell, subscription hand-over between cells (LEAVE message, cell regions
+  from each robot's reach). Live on the VMs: hand-overs with 0 violations in 2 million link
+  checks. Review in progress.
+- [x] Latency control and claim checker. [ ] Recording and replay.
+- [x] Thread-scaling benchmark (`examples/sizing.rs`). On a QNX node: about 144 arms or 28
+  humanoids per CPU, compute only. [ ] Sizing table in the README.
 - If time allows: exact `golf` clearance layer.
 - **Done when:** the whole demo runs start to finish without intervention.
 
@@ -105,8 +120,6 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 | Risk | Plan |
 | --- | --- |
-| 1 kHz wake-ups land about 0.5 ms late in the first test, probably timer resolution | Resolve in M0. Fallback: publish at a lower rate and report it. |
-| Multicast may not cross the VM bridge | Test in M0. Fallback: static peer lists. |
 | Clearance on real arm geometry may be too slow | Capsules first; exact clearance only where capsules already overlap. |
 | Timing measured in a VM is not a guarantee | Say so in the README and video; show the mechanism and the contrast. |
 | VMs above 4 cores are untested | Benchmark at 2 and 4 in a VM; try a larger VM for 8, otherwise report 8 from the host and label it. |
@@ -121,6 +134,11 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 - `golf_simulation`'s robot arm example on QNX, about 1.4 times faster than real time.
 - QNX priorities, core pinning, timer pulses and message passing with priority inheritance, called
   from Rust (`examples/qnx_rt.rs`).
+- A 1 kHz loop at priority 50 holds its 1 ms spacing to about 2 µs on average (99th percentile
+  under 20 µs) with every core loaded; at the load's priority it is off by 6.5 ms. QNX 8.0's clock
+  tick is fixed at 1 ms, so loop rates are whole milliseconds.
+- Multicast between nodes and to the host, with groups kept separate
+  (`examples/mcast_smoke.rs`). The host has to join on the VM bridge's address.
 
 ## Decisions needed
 

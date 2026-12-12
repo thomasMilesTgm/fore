@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import * as THREE from '../vendor/three/build/three.module.js';
+import { capsuleRobot } from '../capsule-robot.js';
+const material = new THREE.MeshStandardMaterial({ color: 0xc9d2cc });
+const robot = capsuleRobot(material);
+robot.updateCapsules([{ a: [1, 2, 3], b: [1, 2, 5], radius: 0.2 }]);
+assert.equal(robot.children.length, 3);
+assert.deepEqual(robot.position.toArray(), [0, 0, 0]);
+assert.deepEqual(robot.children[0].position.toArray(), [1, 2, 3]);
+assert.deepEqual(robot.children[2].position.toArray(), [1, 2, 4]);
+assert.deepEqual(robot.children[2].scale.toArray(), [0.2, 2, 0.2]);
+assert.ok(robot.children.every(m => m.material === material));
+assert.equal(material.opacity, 1);
+robot.updateCapsules([{ a: [0, 0, 0], b: [0, 0, 0], radius: 1 }]);
+assert.equal(robot.children[2].visible, false);
+robot.updateCapsules([]);
+assert.ok(robot.children.every(m => !m.visible));
+console.log('capsule robot: 9 assertions passed');

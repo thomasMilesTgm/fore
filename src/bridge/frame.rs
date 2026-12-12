@@ -1,0 +1,246 @@
+//! The JSON the bridge and the viewer exchange. `docs/design.md` describes each message.
+//!
+//! Units are metres, radians and milliseconds, in the world frame, Z up. Every number sent is
+//! finite: JSON has no infinity.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde::Serializer;
+
+use crate::bridge::DelayCommand;
+use crate::bridge::scene::Cell;
+
+pub const MAX_DELAY_MS: u32 = 200;
+
+const NS_PER_US: u64 = 1_000;
+const US_PER_MS: f64 = 1e3;
+const MM_PER_M: f64 = 1e3;
+const UM_PER_M: f64 = 1e6;
+
+pub fn milliseconds(ns: u64) -> f64 {
+    (ns / NS_PER_US) as f64 / US_PER_MS
+}
+
+pub fn millimetres(metres: f64) -> Option<f64> {
+    let millimetres = (metres * UM_PER_M).round() / (UM_PER_M / MM_PER_M);
+    millimetres.is_finite().then_some(millimetres)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hello {
+    pub hello: Scene,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Scene {
+    pub models: BTreeMap<&'static str, Model>,
+    pub robots: Vec<Robot>,
+    pub cells: Vec<Cell>,
+    pub rate_hz: u32,
+    pub max_delay_ms: u32,
+    pub simulated: bool,
+    pub fault: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Model {
+    pub joints: Vec<String>,
+    pub links: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Robot {
+    pub id: u32,
+    pub name: String,
+    pub model: &'static str,
+    pub cell: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Frame {
+    pub t: f64,
+    pub truth: Vec<Truth>,
+    pub twins: Vec<Twin>,
+    pub views: Vec<View>,
+    pub metrics: Metrics,
+    pub violations: Vec<Violation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Truth {
+    pub members: Vec<u8>,
+    pub id: u32,
+    pub name: String,
+    pub model: &'static str,
+    pub cell: u8,
+    pub status: Status,
+    pub pose: Pose,
+    pub joints: Joints,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Live,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joints(pub Vec<(String, f32)>);
+
+impl Serialize for Joints {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(name, position)| (name, position)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Twin {
+    pub id: u32,
+    pub seq: u32,
+    pub capsules: Vec<Capsule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Capsule {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct View {
+    pub viewer: u32,
+    pub neighbors: Vec<Neighbor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Neighbor {
+    pub id: u32,
+    pub seq: u32,
+    pub bounded: bool,
+    pub age_ms: Option<f64>,
+    pub delay_ms: Option<f64>,
+    pub injected_ms: f64,
+    pub gap_mm: Option<f64>,
+    pub capsules: Vec<Capsule>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Metrics {
+    pub cap_passed: u64,
+    pub cap_uncertain: u64,
+    pub leaves: u64,
+    pub belief_violations: u64,
+    pub belief_uncertain: u64,
+    pub belief_passed: u64,
+    pub dropped: u64,
+    pub checked: u64,
+    pub violations: u64,
+    pub centre_line_violations: u64,
+    pub unchecked: u64,
+    pub worst_margin_mm: Option<f64>,
+    pub messages_per_s: u32,
+    pub invalid: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Violation {
+    pub viewer: u32,
+    pub robot: u32,
+    pub link: String,
+    pub count: u64,
+    pub worst_mm: f64,
+    pub last_t: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Command {
+    Delay { robot: u32, ms: f64 },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommandError {
+    #[error("not a command the bridge knows: {0}")]
+    Unknown(#[from] serde_json::Error),
+}
+
+pub fn parse_command(text: &str) -> Result<DelayCommand, CommandError> {
+    let Command::Delay { robot, ms } = serde_json::from_str(text)?;
+    Ok(DelayCommand {
+        robot,
+        // A float to integer cast saturates, and the rounded value is whole.
+        hold_ms: (ms.round().clamp(0., f64::from(MAX_DELAY_MS))) as u32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_command_is_read_and_rounded() {
+        let command = parse_command(r#"{ "delay": { "robot": 3, "ms": 79.6 } }"#)
+            .expect("the command is well formed");
+        assert_eq!(
+            command,
+            DelayCommand {
+                robot: 3,
+                hold_ms: 80
+            }
+        );
+    }
+
+    #[test]
+    fn delay_is_held_within_its_range() {
+        let hold = |ms: &str| {
+            parse_command(&format!(r#"{{"delay":{{"robot":1,"ms":{ms}}}}}"#))
+                .expect("the command is well formed")
+                .hold_ms
+        };
+        assert_eq!(hold("200"), 200);
+        assert_eq!(hold("200.6"), 200);
+        assert_eq!(hold("1e300"), 200);
+        assert_eq!(hold("-5"), 0);
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        let refused = [
+            "",
+            "delay",
+            r#"{"delay":{"robot":1}}"#,
+            r#"{"delay":{"robot":-1,"ms":5}}"#,
+            r#"{"delay":{"robot":"arm","ms":5}}"#,
+            r#"{"reboot":{"robot":1}}"#,
+        ];
+        refused.iter().for_each(|text| {
+            assert!(
+                matches!(parse_command(text), Err(CommandError::Unknown(_))),
+                "{text}"
+            );
+        });
+    }
+
+    #[test]
+    fn times_and_lengths_keep_microseconds_and_micrometres() {
+        assert_eq!(milliseconds(3_123_999), 3.123);
+        assert_eq!(millimetres(0.012_345_678), Some(12.346));
+        assert_eq!(millimetres(-0.5), Some(-500.));
+        assert_eq!(millimetres(f64::INFINITY), None);
+        assert_eq!(millimetres(f64::NAN), None);
+    }
+}

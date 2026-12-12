@@ -1,0 +1,6 @@
+# The same settings as golf.
+group_imports = "StdExternalCrate"
+style_edition = "2024"
+# One import per line: fewer merge conflicts.
+imports_granularity = "Item"
+use_field_init_shorthand = true
