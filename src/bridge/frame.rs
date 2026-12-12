@@ -70,6 +70,7 @@ pub struct Frame {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Truth {
+    pub members: Vec<u8>,
     pub id: u32,
     pub name: String,
     pub model: &'static str,
@@ -141,6 +142,7 @@ pub struct Neighbor {
 pub struct Metrics {
     pub cap_passed: u64,
     pub cap_uncertain: u64,
+    pub leaves: u64,
     pub belief_violations: u64,
     pub belief_uncertain: u64,
     pub belief_passed: u64,

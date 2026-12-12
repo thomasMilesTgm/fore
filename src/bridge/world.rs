@@ -67,6 +67,8 @@ pub struct World {
 
 #[derive(Default)]
 struct Heard {
+    members: std::collections::BTreeMap<u8, u32>,
+    departed: std::collections::BTreeMap<u8, u32>,
     truth: Option<Arrived<State>>,
     /// The last [`KEPT_STATES`], oldest first.
     published: VecDeque<Published>,
@@ -90,6 +92,7 @@ struct Published {
 struct Tally {
     cap_passed: u64,
     cap_uncertain: u64,
+    leaves: u64,
     checked: u64,
     violations: u64,
     centre_line_violations: u64,
@@ -185,6 +188,21 @@ impl World {
                     at_ns: now_ns,
                     what: entries,
                 });
+            }),
+            Event::Leave { robot, cell, seq } => self.scene.robot_index(robot).map(|index| {
+                self.tally.leaves += 1;
+                let heard = &mut self.heard[index];
+                heard
+                    .departed
+                    .entry(cell)
+                    .and_modify(|last| *last = (*last).max(seq))
+                    .or_insert(seq);
+                let members = &mut heard.members;
+                if members.get(&cell).is_some_and(|last| seq >= *last) {
+                    members.remove(&cell);
+                }
+                // A view reports what its daemon actually received. Only that daemon's next
+                // view can establish whether it received this LEAVE too.
             }),
             Event::Invalid => None,
         };
@@ -355,7 +373,28 @@ impl World {
         if state.model != self.scene.robots[index].model {
             return None;
         }
-        let published = &mut self.heard[index].published;
+        let heard = &mut self.heard[index];
+        if heard
+            .published
+            .back()
+            .is_some_and(|last| last.seq.saturating_sub(seq) > RESTART_DISTANCE)
+        {
+            heard.members.clear();
+            heard.departed.clear();
+        }
+        if heard
+            .departed
+            .get(&state.cell)
+            .is_some_and(|last| seq <= *last)
+        {
+            return Some(());
+        }
+        heard
+            .members
+            .entry(state.cell)
+            .and_modify(|last| *last = (*last).max(seq))
+            .or_insert(seq);
+        let published = &mut heard.published;
         if let Some(latest) = published.back()
             && seq <= latest.seq
         {
@@ -422,7 +461,8 @@ impl World {
                 id: robot.id,
                 name: robot.name.clone(),
                 model: model_name(robot.model),
-                cell: state.cell,
+                cell: crate::cells::cell_at(&self.scene.cells, state.pose).unwrap_or(state.cell),
+                members: heard.members.keys().copied().collect(),
                 status: match fresh(truth.at_ns, STALE_AFTER_NS) {
                     true => frame::Status::Live,
                     false => frame::Status::Stale,
@@ -534,6 +574,7 @@ impl World {
             metrics: frame::Metrics {
                 cap_passed: self.tally.cap_passed,
                 cap_uncertain: self.tally.cap_uncertain,
+                leaves: self.tally.leaves,
                 belief_violations: self.tally.belief_violations,
                 belief_uncertain: self.tally.belief_uncertain,
                 belief_passed: self.tally.belief_passed,
@@ -642,6 +683,78 @@ mod tests {
     }
 
     #[test]
+    fn departure_watermark_blocks_delayed_and_pre_discovery_states() {
+        for hear_first in [false, true] {
+            let mut world = World::new(two_spinners(), 0);
+            world.apply(truth(2, 0, 0.), 0);
+            if hear_first {
+                world.apply(published(2, 10, 0), 1);
+            }
+            world.apply(
+                Event::Leave {
+                    robot: 2,
+                    cell: 0,
+                    seq: 11,
+                },
+                2,
+            );
+            for seq in [10, 11] {
+                world.apply(published(2, seq, 0), 3);
+                assert!(world.frame(3).truth[0].members.is_empty());
+            }
+            world.apply(published(2, 12, 0), 4);
+            assert_eq!(world.frame(4).truth[0].members, [0]);
+            world.apply(published(2, 100, 0), 5);
+            world.apply(
+                Event::Leave {
+                    robot: 2,
+                    cell: 0,
+                    seq: 101,
+                },
+                6,
+            );
+            world.apply(published(2, 0, 0), 7);
+            assert_eq!(world.frame(7).truth[0].members, [0]);
+        }
+    }
+
+    #[test]
+    fn leave_decodes_and_removes_only_the_named_membership_in_order() {
+        let mut world = world();
+        world.apply(truth(2, 29 * MS, 0.), 30 * MS);
+        let mut second_cell = state(3., 0., Vec::new());
+        second_cell.cell = 1;
+        world.apply(
+            Event::Published {
+                robot: 2,
+                seq: 7,
+                sent_ns: 9 * MS,
+                state: second_cell,
+            },
+            31 * MS,
+        );
+        let leave = |cell, seq| {
+            Event::heard(
+                crate::bridge::Channel::States,
+                crate::wire::Message {
+                    robot: 2,
+                    seq,
+                    sent_ns: 32 * MS,
+                    body: crate::wire::Body::Leave { cell },
+                },
+            )
+        };
+        world.apply(leave(0, 8), 32 * MS);
+        world.apply(leave(1, 6), 33 * MS);
+        assert_eq!(world.frame(33 * MS).truth[0].members, [1]);
+        world.apply(leave(1, 8), 34 * MS);
+        let frame = world.frame(34 * MS);
+        assert_eq!(frame.truth[0].members, Vec::<u8>::new());
+        assert_eq!(frame.metrics.invalid, 0);
+        assert_eq!(frame.metrics.leaves, 3);
+    }
+
+    #[test]
     fn frame_is_the_json_the_viewer_reads() {
         let mut world = world();
         world.apply(truth(2, 29 * MS, 0.), 30 * MS);
@@ -651,7 +764,8 @@ mod tests {
 
     const FRAME: &str = concat!(
         r#"{"t":0.046,"#,
-        r#""truth":[{"id":2,"name":"right","model":"rebot_arm","cell":0,"status":"live","#,
+        r#""truth":[{"members":[0],"id":2,"name":"right","#,
+        r#""model":"rebot_arm","cell":0,"status":"live","#,
         r#""pose":{"x":3.0,"y":0.0,"z":0.0,"yaw":0.0},"joints":{"turn":0.0}}],"#,
         r#""twins":["#,
         r#"{"id":1,"seq":3,"capsules":["#,
@@ -664,7 +778,8 @@ mod tests {
         r#""age_ms":31.255,"delay_ms":0.5,"injected_ms":0.0,"gap_mm":1437.49,"capsules":["#,
         r#"{"a":[3.0,0.0,0.0],"b":[3.0,0.0,0.0],"radius":0.25},"#,
         r#"{"a":[3.0,0.0,0.0],"b":[4.0,0.0,0.0],"radius":0.31251028}]}]}],"#,
-        r#""metrics":{"cap_passed":2,"cap_uncertain":0,"belief_violations":0,"belief_uncertain":0,"belief_passed":2,"dropped":0,"#,
+        r#""metrics":{"cap_passed":2,"cap_uncertain":0,"leaves":0,"#,
+        r#""belief_violations":0,"belief_uncertain":0,"belief_passed":2,"dropped":0,"#,
         r#""checked":2,"violations":0,"centre_line_violations":0,"unchecked":0,"#,
         r#""worst_margin_mm":165.008,"messages_per_s":0,"invalid":0},"#,
         r#""violations":[]}"#,
@@ -696,6 +811,7 @@ mod tests {
             frame::Metrics {
                 cap_passed: 0,
                 cap_uncertain: 0,
+                leaves: 0,
                 belief_violations: 2,
                 belief_uncertain: 0,
                 belief_passed: 0,

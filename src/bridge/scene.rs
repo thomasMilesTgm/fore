@@ -10,6 +10,8 @@ use crate::wire::Model;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
+    #[error(transparent)]
+    Cells(#[from] crate::twin::TwinError),
     #[error("could not read the URDF of the {}", model_name(*.model))]
     Urdf {
         model: Model,
@@ -66,19 +68,7 @@ pub struct Robot {
     pub cell: u8,
 }
 
-/// A cell's outline on the floor, for the viewer to draw. Metres, in the world frame.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub struct Cell {
-    pub id: u8,
-    pub name: String,
-    /// The centre.
-    pub x: f32,
-    pub y: f32,
-    /// The size along X.
-    pub w: f32,
-    /// The size along Y.
-    pub d: f32,
-}
+pub use crate::cells::Cell;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
@@ -103,14 +93,6 @@ impl Scene {
             model,
             cell,
         };
-        let cell = |id, name: &str, x| Cell {
-            id,
-            name: name.to_owned(),
-            x,
-            y: 0.,
-            w: 1.9,
-            d: 1.5,
-        };
         Ok(Self {
             models,
             robots: vec![
@@ -120,7 +102,7 @@ impl Scene {
                 robot(4, "arm-b2", Model::RebotArm, 1),
                 robot(10, "humanoid-1", Model::Rpo, 0),
             ],
-            cells: vec![cell(0, "CELL A", -1.3), cell(1, "CELL B", 1.3)],
+            cells: crate::cells::demo()?,
         })
     }
 

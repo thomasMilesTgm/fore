@@ -22,6 +22,11 @@ pub mod world;
 /// One thing the bridge heard.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Leave {
+        robot: u32,
+        cell: u8,
+        seq: u32,
+    },
     /// What a robot is really doing, from its controller.
     Truth {
         robot: u32,
@@ -63,6 +68,7 @@ impl Event {
             body,
         } = message;
         match (channel, body) {
+            (Channel::States, Body::Leave { cell }) => Self::Leave { robot, cell, seq },
             (Channel::Truth, Body::State(state)) => Self::Truth {
                 robot,
                 sent_ns,

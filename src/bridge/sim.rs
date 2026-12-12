@@ -5,23 +5,28 @@
 //! neighbors, after a made-up network delay and the injected delay. Time is the caller's: the
 //! same seed and the same calls give the same events.
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::f64::consts::TAU;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::bridge::Event;
 use crate::bridge::scene::Scene;
+use crate::cells;
+use crate::cells::Membership;
+use crate::clock::Exchange;
 use crate::cone::ConeError;
 use crate::kinematics::KinematicsError;
 use crate::kinematics::Tree;
 use crate::kinematics::base_frame;
-use crate::wire::DELAY_UNKNOWN;
+use crate::twin::Neighbours;
+use crate::twin::Received;
+use crate::wire::Capsule;
 use crate::wire::Model;
 use crate::wire::Pose;
 use crate::wire::State;
-use crate::wire::ViewEntry;
 
 /// Ground truth is produced this often: 100 times a second.
 pub const TICK_NS: u64 = 10_000_000;
@@ -31,19 +36,15 @@ const TICKS_PER_STATE: u64 = 2;
 const TICKS_PER_VIEW: u64 = 5;
 /// Each pair of robots measures its delay once a second.
 const TICKS_PER_PING: u64 = 100;
-/// A robot forgets a neighbor's state when nothing newer has arrived for this long.
-const FORGOTTEN_AFTER_NS: u64 = 200_000_000;
 /// One way, between two robots on the cell's wired network.
 const WIRED_DELAY_NS: RangeInclusive<u64> = 200_000..=600_000;
 /// One way, where either robot is on the slower wireless link.
 const WIRELESS_DELAY_NS: RangeInclusive<u64> = 4_000_000..=12_000_000;
-/// A walking robot also listens to the cell this far ahead of it, in metres.
-const LOOK_AHEAD: f64 = 1.;
 /// How many times too fast a faulty robot's controller runs its motion.
 pub const FAULT_SPEED_UP: f64 = 8.;
 
 use crate::time::NANOSECONDS_PER_SECOND;
-const NS_PER_MS: u64 = 1_000_000;
+const LEAVE_REPEATS: u8 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SimError {
@@ -271,36 +272,39 @@ pub struct Simulation {
 }
 
 struct Simulated {
+    membership: Membership,
     /// The robot's place in the scene's robots.
     scene_index: usize,
     script: Script,
     seq: u32,
-    hold_ns: u64,
-    /// What this robot holds of each simulated robot, in their order. Its own is unused.
-    neighbors: Vec<Neighbor>,
+    neighbours: Neighbours,
+    in_flight: Vec<Arrival>,
+    leaving: BTreeMap<u8, (u32, u8)>,
 }
 
-#[derive(Default)]
-struct Neighbor {
-    /// States on their way, oldest first.
-    in_flight: VecDeque<Sent>,
-    held: Option<Sent>,
-    /// The latest ping's round trip.
-    round_trip_ns: u64,
+struct Arrival {
+    at_ns: u64,
+    robot: u32,
+    packet: Packet,
 }
 
-#[derive(Clone, Copy)]
-struct Sent {
-    seq: u32,
-    sent_ns: u64,
-    arrives_ns: u64,
+enum Packet {
+    State {
+        cell: u8,
+        seq: u32,
+        sent_ns: u64,
+        capsules: Arc<[Capsule]>,
+    },
+    Leave {
+        cell: u8,
+        seq: u32,
+    },
+    Pong(Exchange),
 }
 
 /// One robot at one tick.
 struct Moment {
     pose: Pose,
-    /// 1 or −1 along X.
-    heading: f64,
     joints: Vec<f32>,
     cell: u8,
 }
@@ -308,7 +312,6 @@ struct Moment {
 impl Simulation {
     /// A simulation of the scene's robots with these ids, each moving by its script.
     pub fn new(scene: Scene, scripts: Vec<(u32, Script)>, seed: u64) -> Result<Self, SimError> {
-        let count = scripts.len();
         let robots = scripts
             .into_iter()
             .map(|(id, script)| {
@@ -317,11 +320,13 @@ impl Simulation {
                     .geometry(scene.robots[scene_index].model)
                     .ok_or(SimError::NoGeometry(id))?;
                 Ok(Simulated {
+                    membership: Membership::default(),
                     scene_index,
                     script,
                     seq: 0,
-                    hold_ns: 0,
-                    neighbors: (0..count).map(|_| Neighbor::default()).collect(),
+                    neighbours: Neighbours::new(id),
+                    in_flight: Vec::new(),
+                    leaving: BTreeMap::new(),
                 })
             })
             .collect::<Result<_, SimError>>()?;
@@ -393,7 +398,7 @@ impl Simulation {
             .iter_mut()
             .find(|simulated| scene.robots[simulated.scene_index].id == robot);
         found.is_some_and(|simulated| {
-            simulated.hold_ns = u64::from(hold_ms) * NS_PER_MS;
+            simulated.neighbours.set_hold(hold_ms);
             true
         })
     }
@@ -428,17 +433,12 @@ impl Simulation {
                 let joint_count = scene
                     .geometry(robot.model)
                     .map_or(0, |geometry| geometry.tree.joint_count());
-                let (pose, heading, joints) = simulated.script.at(seconds, joint_count);
+                let (pose, _, joints) = simulated.script.at(seconds, joint_count);
                 let cell = match simulated.script.base {
                     Base::Fixed(_) => robot.cell,
-                    Base::Patrol { .. } => cell_at(scene, f64::from(pose.x)).unwrap_or(robot.cell),
+                    Base::Patrol { .. } => cells::cell_at(&scene.cells, pose).unwrap_or(robot.cell),
                 };
-                Moment {
-                    pose,
-                    heading,
-                    joints,
-                    cell,
-                }
+                Moment { pose, joints, cell }
             })
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
@@ -464,6 +464,76 @@ impl Simulation {
             });
 
         if self.tick.is_multiple_of(TICKS_PER_STATE) {
+            for (simulated, moment) in self.robots.iter_mut().zip(&moments) {
+                let robot = &scene.robots[simulated.scene_index];
+                let previous = simulated.membership.cells.clone();
+                match simulated.script.base {
+                    Base::Fixed(_) => {
+                        let geometry = scene
+                            .geometry(robot.model)
+                            .ok_or(SimError::NoGeometry(robot.id))?;
+                        simulated.membership.update(
+                            &scene.cells,
+                            moment.pose,
+                            geometry.cones.reach(&geometry.tree),
+                            0.,
+                            Duration::ZERO,
+                        );
+                    }
+                    Base::Patrol { speed, .. } => {
+                        let geometry = scene
+                            .geometry(robot.model)
+                            .ok_or(SimError::NoGeometry(robot.id))?;
+                        simulated.membership.update(
+                            &scene.cells,
+                            moment.pose,
+                            geometry.cones.reach(&geometry.tree),
+                            speed,
+                            Duration::ZERO,
+                        );
+                    }
+                }
+                for cell in previous.difference(&simulated.membership.cells) {
+                    simulated.neighbours.leave_cell(*cell);
+                    simulated
+                        .leaving
+                        .insert(*cell, (simulated.seq, LEAVE_REPEATS));
+                }
+                simulated
+                    .leaving
+                    .retain(|cell, _| !simulated.membership.cells.contains(cell));
+            }
+            for sender in 0..self.robots.len() {
+                let id = scene.robots[self.robots[sender].scene_index].id;
+                let wireless = self.robots[sender].script.wireless;
+                let leaves = self.robots[sender].leaving.clone();
+                for (cell, (seq, _)) in leaves {
+                    emit(
+                        Event::Leave {
+                            robot: id,
+                            cell,
+                            seq,
+                        },
+                        now_ns,
+                    );
+                    for (receiver, simulated) in self.robots.iter_mut().enumerate() {
+                        if receiver != sender && simulated.membership.cells.contains(&cell) {
+                            simulated.in_flight.push(Arrival {
+                                at_ns: now_ns
+                                    + self
+                                        .random
+                                        .within(&delay(wireless || simulated.script.wireless)),
+                                robot: id,
+                                packet: Packet::Leave { cell, seq },
+                            });
+                        }
+                    }
+                }
+                self.robots[sender].leaving.retain(|_, (_, remaining)| {
+                    *remaining -= 1;
+                    *remaining > 0
+                });
+            }
             for (sender, moment) in moments.iter().enumerate() {
                 let robot = &scene.robots[self.robots[sender].scene_index];
                 let id = robot.id;
@@ -481,105 +551,145 @@ impl Simulation {
                     .map_err(|source| SimError::Capsules { robot: id, source })?;
                 let seq = self.robots[sender].seq;
                 self.robots[sender].seq = seq.wrapping_add(1);
-                let published = Event::Published {
-                    robot: id,
-                    seq,
-                    sent_ns: now_ns,
-                    state: State {
-                        capsules,
-                        ..state(&self.robots[sender], moment)
-                    },
-                };
-                emit(published, now_ns);
-
-                let wireless = self.robots[sender].script.wireless;
-                let random = &mut self.random;
-                let receivers = self.robots.iter_mut().zip(&moments).enumerate();
-                receivers
-                    .filter(|(receiver, _)| *receiver != sender)
-                    .filter(|(_, (simulated, at))| listens_to(scene, simulated, at, moment.cell))
-                    .for_each(|(_, (simulated, _))| {
-                        let delay_ns = random.within(&delay(wireless || simulated.script.wireless));
-                        simulated.neighbors[sender].in_flight.push_back(Sent {
+                for cell in &self.robots[sender].membership.cells {
+                    emit(
+                        Event::Published {
+                            robot: id,
                             seq,
                             sent_ns: now_ns,
-                            arrives_ns: now_ns + delay_ns,
+                            state: State {
+                                cell: *cell,
+                                capsules: capsules.clone(),
+                                ..state(&self.robots[sender], moment)
+                            },
+                        },
+                        now_ns,
+                    );
+                }
+                let sender_cells = self.robots[sender].membership.cells.clone();
+
+                let wireless = self.robots[sender].script.wireless;
+                let capsules: Arc<[Capsule]> = capsules.into();
+                for (receiver, simulated) in self.robots.iter_mut().enumerate() {
+                    if receiver == sender {
+                        continue;
+                    }
+                    for cell in simulated.membership.cells.intersection(&sender_cells) {
+                        simulated.in_flight.push(Arrival {
+                            at_ns: now_ns
+                                + self
+                                    .random
+                                    .within(&delay(wireless || simulated.script.wireless)),
+                            robot: id,
+                            packet: Packet::State {
+                                cell: *cell,
+                                seq,
+                                sent_ns: now_ns,
+                                capsules: capsules.clone(),
+                            },
                         });
-                    });
+                    }
+                }
             }
         }
 
-        let ping = self.tick.is_multiple_of(TICKS_PER_PING);
-        if self.tick.is_multiple_of(TICKS_PER_VIEW) {
-            let wireless = self
-                .robots
-                .iter()
-                .map(|simulated| simulated.script.wireless)
-                .collect::<Vec<_>>();
-            let ids = self
-                .robots
-                .iter()
-                .map(|simulated| scene.robots[simulated.scene_index].id)
-                .collect::<Vec<_>>();
-            let random = &mut self.random;
-            self.robots
-                .iter_mut()
-                .enumerate()
-                .for_each(|(viewer, simulated)| {
-                    let hold_ns = simulated.hold_ns;
-                    let neighbors = simulated.neighbors.iter_mut().enumerate();
-                    let entries = neighbors
-                        .filter(|(neighbor, _)| *neighbor != viewer)
-                        .filter_map(|(neighbor, held)| {
-                            if ping || held.round_trip_ns == 0 {
-                                let one_way = delay(wireless[viewer] || wireless[neighbor]);
-                                held.round_trip_ns =
-                                    random.within(&one_way) + random.within(&one_way);
-                            }
-                            held.receive(now_ns, hold_ns);
-                            let state = held.held?;
-                            let delay_ns = held.round_trip_ns;
-                            Some(ViewEntry {
-                                robot: ids[neighbor],
-                                seq: state.seq,
-                                // The round trip stands in for what a robot does not know of its
-                                // neighbor's clock.
-                                age_ns: now_ns - state.sent_ns + delay_ns,
-                                delay_ns: u32::try_from(delay_ns).unwrap_or(DELAY_UNKNOWN),
-                                injected_ns: u32::try_from(hold_ns).unwrap_or(u32::MAX),
-                            })
-                        })
-                        .collect();
-                    let view = Event::View {
-                        viewer: ids[viewer],
-                        entries,
-                    };
-                    emit(view, now_ns);
-                });
+        let links = self
+            .robots
+            .iter()
+            .map(|simulated| {
+                (
+                    scene.robots[simulated.scene_index].id,
+                    simulated.script.wireless,
+                )
+            })
+            .collect::<Vec<_>>();
+        for simulated in &mut self.robots {
+            simulated.receive(now_ns, &links, &mut self.random);
+            if self.tick.is_multiple_of(TICKS_PER_PING) {
+                for &(id, wireless) in &links {
+                    if simulated.neighbours.contains(id) {
+                        simulated.ping(id, now_ns, wireless, &mut self.random);
+                    }
+                }
+            }
+            if self.tick.is_multiple_of(TICKS_PER_VIEW) {
+                emit(
+                    Event::View {
+                        viewer: scene.robots[simulated.scene_index].id,
+                        entries: simulated.neighbours.snapshot(now_ns).view(),
+                    },
+                    now_ns,
+                );
+            }
         }
         Ok(())
     }
 }
 
-impl Neighbor {
-    /// Takes up the newest state that has arrived and been held for `hold_ns` by `now_ns`, and
-    /// forgets a state nothing has replaced for too long.
-    fn receive(&mut self, now_ns: u64, hold_ns: u64) {
-        let usable = |sent: &Sent| sent.arrives_ns + hold_ns <= now_ns;
-        let newest = self
+impl Simulated {
+    fn ping(&mut self, robot: u32, sent_ns: u64, wireless: bool, random: &mut SplitMix64) {
+        let link = delay(wireless || self.script.wireless);
+        let received_ns = sent_ns + random.within(&link);
+        let replied_ns = received_ns + random.within(&link);
+        self.neighbours.ping(robot, sent_ns);
+        self.in_flight.push(Arrival {
+            at_ns: replied_ns,
+            robot,
+            packet: Packet::Pong(Exchange {
+                ping_sent_ns: sent_ns,
+                ping_received_ns: received_ns,
+                pong_sent_ns: received_ns,
+                pong_received_ns: replied_ns,
+            }),
+        });
+    }
+
+    fn receive(&mut self, now_ns: u64, links: &[(u32, bool)], random: &mut SplitMix64) {
+        while let Some(index) = self
             .in_flight
             .iter()
-            .filter(|sent| usable(sent))
-            .max_by_key(|sent| sent.sent_ns);
-        if let Some(newest) = newest
-            && self.held.is_none_or(|held| held.sent_ns < newest.sent_ns)
+            .enumerate()
+            .filter(|(_, arrival)| arrival.at_ns <= now_ns)
+            .min_by_key(|(_, arrival)| arrival.at_ns)
+            .map(|(index, _)| index)
         {
-            self.held = Some(*newest);
+            let Arrival {
+                at_ns,
+                robot,
+                packet,
+            } = self.in_flight.remove(index);
+            match packet {
+                Packet::State {
+                    cell,
+                    seq,
+                    sent_ns,
+                    capsules,
+                } => {
+                    if !self.membership.cells.contains(&cell) {
+                        continue;
+                    }
+                    let known = self.neighbours.contains(robot);
+                    let heard = self.neighbours.state(Received {
+                        cell,
+                        robot,
+                        seq,
+                        sent_ns,
+                        received_ns: at_ns,
+                        capsules,
+                    });
+                    if !known || heard == crate::twin::Heard::Restarted {
+                        let wireless = links.iter().any(|(id, wireless)| *id == robot && *wireless);
+                        self.ping(robot, at_ns, wireless, random);
+                    }
+                }
+                Packet::Leave { cell, seq } => {
+                    self.neighbours.leave(robot, cell, seq);
+                }
+                Packet::Pong(exchange) => {
+                    self.neighbours.pong(robot, exchange);
+                }
+            }
         }
-        self.in_flight.retain(|sent| !usable(sent));
-        self.held = self
-            .held
-            .filter(|held| now_ns - held.sent_ns <= hold_ns + FORGOTTEN_AFTER_NS);
     }
 }
 
@@ -587,30 +697,6 @@ fn delay(wireless: bool) -> RangeInclusive<u64> {
     match wireless {
         true => WIRELESS_DELAY_NS,
         false => WIRED_DELAY_NS,
-    }
-}
-
-/// The cell whose centre is nearest `x` along the line of cells.
-fn cell_at(scene: &Scene, x: f64) -> Option<u8> {
-    scene
-        .cells
-        .iter()
-        .min_by(|a, b| {
-            let off = |cell: &crate::bridge::scene::Cell| (f64::from(cell.x) - x).abs();
-            off(a).total_cmp(&off(b))
-        })
-        .map(|cell| cell.id)
-}
-
-/// Whether a robot, where it is now, hears states published to `cell`: a fixed robot hears its
-/// own cell, and a walking one the cell it is in and the cell ahead.
-fn listens_to(scene: &Scene, simulated: &Simulated, at: &Moment, cell: u8) -> bool {
-    match simulated.script.base {
-        Base::Fixed(_) => scene.robots[simulated.scene_index].cell == cell,
-        Base::Patrol { .. } => {
-            let x = f64::from(at.pose.x);
-            at.cell == cell || cell_at(scene, x + at.heading * LOOK_AHEAD) == Some(cell)
-        }
     }
 }
 
@@ -720,27 +806,18 @@ mod tests {
 
     #[test]
     fn injected_delay_makes_every_held_state_that_much_older() {
-        let ages = |hold_ms| {
+        let held = |hold_ms| {
             let mut simulation = simulation(1, 1.);
-            assert!(simulation.set_delay(1, hold_ms));
-            let events = events(&mut simulation, SECOND);
-            let latest = events.iter().rev().find_map(|(event, _)| match event {
-                Event::View { viewer: 1, entries } => Some(entries.clone()),
-                _ => None,
-            });
-            let entries = latest.expect("robot 1 produces a view every fifth tick");
-            entries
-                .iter()
-                .map(|entry| {
-                    let since_sent = entry.age_ns - u64::from(entry.delay_ns);
-                    (entry.robot, since_sent, entry.injected_ns)
-                })
-                .collect::<Vec<_>>()
+            simulation.set_delay(1, hold_ms);
+            events(&mut simulation, SECOND);
+            let snapshot = simulation.robots[0].neighbours.snapshot(SECOND);
+            let seen = &snapshot.seen[0];
+            (seen.state.as_ref().map(|state| state.0), snapshot.hold_ns)
         };
-        // Twins leave every 20 ms and take under 1 ms: at 1 s the newest is from 980 ms, and
-        // the newest that has also been held 100 ms is from 880 ms.
-        assert_eq!(ages(0), [(2, 20_000_000, 0)]);
-        assert_eq!(ages(100), [(2, 120_000_000, 100_000_000)]);
+        // At 1 s the latest arrival is sequence 49, sampled at 980 ms.
+        // A 100 ms hold instead releases sequence 44, sampled at 880 ms.
+        assert_eq!(held(0), (Some(49), 0));
+        assert_eq!(held(100), (Some(44), 100_000_000));
     }
 
     #[test]
@@ -764,50 +841,112 @@ mod tests {
     }
 
     #[test]
-    fn walking_robot_is_heard_by_the_cell_it_is_in_and_hears_the_cell_ahead() {
-        use crate::bridge::scene::Cell;
-        let mut scene = two_spinners();
-        let cell = |id, x| Cell {
-            id,
-            name: String::new(),
-            x,
-            y: 0.,
-            w: 2.,
-            d: 2.,
-        };
-        scene.cells = vec![cell(0, 0.), cell(1, 3.)];
-        scene.robots[1].cell = 1;
-        // Robot 1 walks from x = 0 toward robot 2's cell, whose nearer half starts at 1.5 m.
-        let walker = Script {
-            base: Base::Patrol {
-                from_x: 0.,
-                to_x: 3.,
-                y: -1.,
-                speed: 0.5,
-                turn_rate: 1.,
-            },
-            waves: Vec::new(),
-            speed_up: 1.,
-            wireless: false,
-        };
-        let scripts = vec![(1, walker), (2, swing(3., 0., 1.))];
-        let mut simulation =
-            Simulation::new(scene, scripts, 1).expect("both robots are in the scene");
-        let events = events(&mut simulation, 4 * SECOND);
-        let first_view_with_a_neighbor = |viewer: u32| {
-            events.iter().find_map(|(event, at_ns)| match event {
-                Event::View {
-                    viewer: by,
-                    entries,
-                } if *by == viewer && !entries.is_empty() => Some(*at_ns),
+    fn demo_hands_over_in_both_directions_without_timeout_forgetting() {
+        let scene = Scene::demo(
+            crate::cells::ARM_URDF,
+            include_str!("../cells/humanoid.urdf"),
+        )
+        .expect("demo geometry matches");
+        let mut world = World::new(scene.clone(), 0);
+        let mut simulation = Simulation::demo(scene, 1, None).expect("demo scripts match");
+        let mut leaves = [0; 2];
+        simulation
+            .advance(60 * SECOND, |event, at| {
+                if let Event::Leave {
+                    robot: 10, cell, ..
+                } = &event
+                {
+                    leaves[*cell as usize] += 1;
+                }
+                world.apply(event, at);
+            })
+            .expect("demo stays within limits");
+        assert_eq!(leaves, [10, 10]);
+        let frame = world.frame(60 * SECOND);
+        assert_eq!(
+            (
+                frame.metrics.violations,
+                frame.metrics.invalid,
+                frame.metrics.unchecked
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(frame.metrics.leaves, 20);
+    }
+
+    #[test]
+    fn arrived_states_are_untrusted_during_the_first_hold() {
+        let mut simulation = simulation(1, 1.);
+        simulation.set_delay(1, 200);
+        let events = events(&mut simulation, 50_000_000);
+        let entries = events
+            .iter()
+            .find_map(|(event, at)| match event {
+                Event::View { viewer: 1, entries } if *at == 50_000_000 => Some(entries),
                 _ => None,
             })
+            .expect("view at 50 ms");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].robot, 2);
+        assert_eq!(entries[0].age_ns, crate::wire::AGE_UNBOUNDED);
+    }
+
+    #[test]
+    fn lost_leave_retains_a_neighbour_and_reordered_leave_preserves_rejoin() {
+        let mut simulation = simulation(1, 1.);
+        let receiver = &mut simulation.robots[0];
+        receiver.membership.cells = [0, 1].into();
+        let state = |at_ns, seq, cell| Arrival {
+            at_ns,
+            robot: 2,
+            packet: Packet::State {
+                cell,
+                seq,
+                sent_ns: at_ns,
+                capsules: Arc::new([]),
+            },
         };
-        // It hears cell 1 once that is the nearest cell 1 m ahead, at x = 0.5 m; the first
-        // twin sent after that has arrived by the view at 1.05 s.
-        assert_eq!(first_view_with_a_neighbor(1), Some(1_050_000_000));
-        // It publishes to cell 1 once it is in it, at x = 1.5 m, 3 s in.
-        assert_eq!(first_view_with_a_neighbor(2), Some(3_050_000_000));
+        receiver.in_flight = vec![state(1, 10, 0), state(2, 10, 1)];
+        receiver.receive(10, &[], &mut simulation.random);
+        // Dropping every LEAVE cannot expire either heard cell.
+        receiver.receive(60 * SECOND, &[], &mut simulation.random);
+        assert!(receiver.neighbours.contains(2));
+        receiver.in_flight = vec![Arrival {
+            at_ns: 60 * SECOND + 1,
+            robot: 2,
+            packet: Packet::Leave { cell: 0, seq: 11 },
+        }];
+        receiver.receive(60 * SECOND + 1, &[], &mut simulation.random);
+        assert!(receiver.neighbours.contains(2));
+        receiver.in_flight = vec![
+            Arrival {
+                at_ns: 60 * SECOND + 3,
+                robot: 2,
+                packet: Packet::Leave { cell: 0, seq: 11 },
+            },
+            state(60 * SECOND + 2, 12, 0),
+            Arrival {
+                at_ns: 60 * SECOND + 4,
+                robot: 2,
+                packet: Packet::Leave { cell: 1, seq: 11 },
+            },
+        ];
+        receiver.receive(60 * SECOND + 4, &[], &mut simulation.random);
+        assert!(receiver.neighbours.contains(2));
+        assert_eq!(
+            receiver.neighbours.snapshot(60 * SECOND + 4).seen[0]
+                .state
+                .as_ref()
+                .map(|state| state.0),
+            Some(12)
+        );
+        receiver.in_flight = vec![Arrival {
+            at_ns: 60 * SECOND + 5,
+            robot: 2,
+            packet: Packet::Leave { cell: 0, seq: 13 },
+        }];
+        receiver.receive(60 * SECOND + 5, &[], &mut simulation.random);
+        assert!(!receiver.neighbours.contains(2));
     }
 
     #[test]
@@ -832,27 +971,35 @@ mod tests {
             (sound.violations, sound.unchecked, sound.invalid),
             (0, 0, 0)
         );
-        assert_eq!(sound.checked, 1_340_820);
+        assert_eq!(
+            (sound.checked, sound.cap_passed, sound.cap_uncertain),
+            (2_660_990, 2_660_990, 0)
+        );
+        // Newly heard neighbours remain unbounded until their first pong arrives.
         assert_eq!(
             (
                 sound.belief_passed,
                 sound.belief_violations,
                 sound.belief_uncertain
             ),
-            (1_340_820, 0, 0)
+            (2_659_460, 0, 0)
         );
-        [(1, 15_004, 7008, 4805), (10, 227_146, 184_951, 10_029)]
-            .into_iter()
-            .for_each(|(fault, cap, belief, uncertain)| {
-                let metrics = run(Some(fault));
-                assert_eq!(
-                    (
-                        metrics.violations,
-                        metrics.belief_violations,
-                        metrics.belief_uncertain
-                    ),
-                    (cap, belief, uncertain)
-                );
-            });
+        [
+            (1, 26_454, 83, 16_631, 11_035),
+            (10, 383_147, 105, 342_820, 19_601),
+        ]
+        .into_iter()
+        .for_each(|(fault, cap, cap_uncertain, belief, uncertain)| {
+            let metrics = run(Some(fault));
+            assert_eq!(
+                (
+                    metrics.violations,
+                    metrics.cap_uncertain,
+                    metrics.belief_violations,
+                    metrics.belief_uncertain
+                ),
+                (cap, cap_uncertain, belief, uncertain)
+            );
+        });
     }
 }
