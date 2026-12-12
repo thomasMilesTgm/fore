@@ -39,10 +39,13 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Context;
+use fore::cells;
+use fore::cells::Membership;
 use fore::cli;
 use fore::cli::Args;
 use fore::cli::Peer;
 use fore::clock::Exchange;
+use fore::cone::Limits;
 use fore::kinematics::KinematicsError;
 use fore::local;
 use fore::local::Answer;
@@ -81,14 +84,17 @@ fored --id <n> --model rebot-arm|rpo --cell <n> --urdf <file>
 Two daemons on one machine need different --port, --bus-port and --name.
 ";
 
-const PUBLISH_PERIOD: Duration = Duration::from_millis(20);
+const PUBLISH_PERIOD: Duration = cells::UPDATE_BUDGET;
 const VIEW_PERIOD: Duration = Duration::from_millis(50);
 const PING_PERIOD: Duration = Duration::from_secs(1);
 const LOG_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: u64 = 1_000;
+const LEAVE_REPEATS: u8 = 5;
 
 #[derive(Default)]
 struct Counters {
+    joined: AtomicU64,
+    left: AtomicU64,
     published: AtomicU64,
     /// Publish periods that went by unserved.
     missed: AtomicU64,
@@ -101,6 +107,7 @@ struct Counters {
     /// Neighbours' states taken in.
     heard: AtomicU64,
     late: AtomicU64,
+    duplicates: AtomicU64,
     backlog: AtomicU64,
     table_full: AtomicU64,
     restarts: AtomicU64,
@@ -116,9 +123,64 @@ struct Counters {
     latest_gap: AtomicU32,
 }
 
+#[derive(Default)]
+struct Handover {
+    leaving: BTreeMap<u8, (Message, u8)>,
+}
+
+impl Handover {
+    fn publish(
+        &mut self,
+        membership: &mut Membership,
+        next: Membership,
+        message: &mut Message,
+        mut subscription: impl FnMut(u8, bool) -> anyhow::Result<()>,
+        mut send: impl FnMut(u8, &Message) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        for cell in next.cells.difference(&membership.cells) {
+            subscription(*cell, true)?;
+        }
+        self.leaving.retain(|cell, _| !next.cells.contains(cell));
+        for cell in membership.cells.difference(&next.cells) {
+            subscription(*cell, false)?;
+            self.leaving.insert(
+                *cell,
+                (
+                    Message {
+                        robot: message.robot,
+                        seq: message.seq,
+                        sent_ns: message.sent_ns,
+                        body: wire::Body::Leave { cell: *cell },
+                    },
+                    LEAVE_REPEATS,
+                ),
+            );
+        }
+        *membership = next;
+        for cell in &membership.cells {
+            if let wire::Body::State(state) = &mut message.body {
+                state.cell = *cell;
+            }
+            send(*cell, message)?;
+        }
+        for (cell, (leave, remaining)) in &mut self.leaving {
+            send(*cell, leave)?;
+            *remaining -= 1;
+        }
+        self.leaving.retain(|_, (_, remaining)| *remaining > 0);
+        Ok(())
+    }
+}
+
 struct Daemon {
     robot: u32,
     cell: u8,
+    model: Model,
+    interface: Ipv4Addr,
+    states: UdpSocket,
+    membership: Mutex<Membership>,
+    regions: Vec<cells::Cell>,
+    listen_cells: BTreeSet<u8>,
     shape: Shape,
     /// Sends everything, and receives what is addressed to this robot alone.
     unicast: UdpSocket,
@@ -218,9 +280,18 @@ fn main() -> anyhow::Result<()> {
          peers {peers:?}, {} joints from {urdf_path}",
         shape.tree().joint_count()
     );
+    let state_socket = states.as_ref().unwrap_or(&unicast).try_clone()?;
     let daemon = Arc::new(Daemon {
         robot,
         cell,
+        model,
+        interface,
+        states: state_socket,
+        membership: Mutex::new(Membership {
+            cells: [cell].into_iter().collect(),
+        }),
+        regions: cells::demo()?,
+        listen_cells: listen_cells.into_iter().collect(),
         shape,
         unicast,
         joints: Mutex::new(None),
@@ -238,9 +309,7 @@ fn main() -> anyhow::Result<()> {
     // The query thread first: on QNX a controller's connection waits until it is serving.
     spawn("queries", &daemon, move |daemon| daemon.serve(queries))?;
     spawn("bus", &daemon, move |daemon| daemon.read_bus(&bus))?;
-    spawn("publish", &daemon, move |daemon| {
-        daemon.publish(SocketAddrV4::new(group, net::STATE_PORT), cpu)
-    })?;
+    spawn("publish", &daemon, move |daemon| daemon.publish(cpu))?;
     spawn("receive", &daemon, |daemon| daemon.receive(&daemon.unicast))?;
     if let Some(states) = states {
         spawn("states", &daemon, move |daemon| daemon.receive(&states))?;
@@ -384,16 +453,16 @@ impl Daemon {
     }
 
     /// The real-time loop: every period, the robot's latest joints as capsules, to the cell.
-    fn publish(&self, to: SocketAddrV4, cpu: usize) -> anyhow::Result<Infallible> {
+    fn publish(&self, cpu: usize) -> anyhow::Result<Infallible> {
         cli::set_priority(PROGRAM, Priority::PUBLISH)?;
         cli::keep_on_cpu(PROGRAM, cpu)?;
         let mut ticker = Ticker::new(PUBLISH_PERIOD, Priority::PUBLISH)?;
-        let to = SockAddr::from(to);
         let socket = SockRef::from(&self.unicast);
         // Each period still allocates the published state's joints, plan and capsules, and
         // the link frames they come from.
         let mut bytes = Vec::with_capacity(wire::MAX_DATAGRAM);
         let mut seq: u32 = 0;
+        let mut handover = Handover::default();
         loop {
             let tick = ticker.wait()?;
             self.counters
@@ -407,26 +476,63 @@ impl Daemon {
             let Some(joints) = joints else {
                 continue;
             };
-            // The state keeps the time its joints were sampled, so its age counts from then.
-            let encoded = self
-                .shape
-                .published(&joints, self.cell, seq)
-                .map_err(anyhow::Error::from)
-                .and_then(|message| Ok(message.encode_into(&mut bytes)?));
-            if encoded.is_err() {
+            let Ok(mut message) = self.shape.published(&joints, self.cell, seq) else {
                 self.counters.unpublishable.fetch_add(1, Ordering::Relaxed);
                 continue;
+            };
+            let wire::Body::State(state) = &mut message.body else {
+                continue;
+            };
+            let mut membership = locked(&self.membership);
+            let mut next = membership.clone();
+            next.update(
+                &self.regions,
+                state.pose,
+                self.shape.reach(),
+                Limits::of(self.model).base_speed,
+                Duration::from_nanos(time::now_ns().saturating_sub(joints.sent_ns)),
+            );
+            if self.model == Model::RebotArm {
+                next.cells.insert(self.cell);
             }
-            // The socket blocks for the receive thread, and this send must not.
-            match socket.send_to_with_flags(&bytes, &to, libc::MSG_DONTWAIT) {
-                Ok(_) => {
-                    seq = seq.wrapping_add(1);
-                    self.counters.published.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => {
-                    self.counters.send_failed.fetch_add(1, Ordering::Relaxed);
-                }
-            }
+            handover.publish(
+                &mut membership,
+                next,
+                &mut message,
+                |cell, joining| {
+                    if !self.listen_cells.contains(&cell) {
+                        let group = net::cell_group(cell)?;
+                        if joining {
+                            self.states.join_multicast_v4(&group, &self.interface)?;
+                        } else {
+                            self.states.leave_multicast_v4(&group, &self.interface)?;
+                            locked(&self.neighbours).leave_cell(cell);
+                        }
+                    }
+                    let counter = if joining {
+                        &self.counters.joined
+                    } else {
+                        &self.counters.left
+                    };
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                },
+                |cell, message| {
+                    message.encode_into(&mut bytes)?;
+                    let to =
+                        SockAddr::from(SocketAddrV4::new(net::cell_group(cell)?, net::STATE_PORT));
+                    if socket
+                        .send_to_with_flags(&bytes, &to, libc::MSG_DONTWAIT)
+                        .is_err()
+                    {
+                        self.counters.send_failed.fetch_add(1, Ordering::Relaxed);
+                    } else if matches!(message.body, wire::Body::State(_)) {
+                        self.counters.published.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(())
+                },
+            )?;
+            seq = seq.wrapping_add(1);
         }
     }
 
@@ -457,6 +563,13 @@ impl Daemon {
         let count = |counter: &AtomicU64| counter.fetch_add(1, Ordering::Relaxed);
         match body {
             wire::Body::State(state) => {
+                let membership = locked(&self.membership);
+                if !membership.cells.contains(&state.cell)
+                    && !self.listen_cells.contains(&state.cell)
+                {
+                    return Ok(());
+                }
+                let newly_heard = !locked(&self.neighbours).contains(robot);
                 let capsules: Arc<[Capsule]> = state.capsules.into();
                 let heard = locked(&self.neighbours).state(Received {
                     cell: state.cell,
@@ -466,6 +579,7 @@ impl Daemon {
                     received_ns,
                     capsules,
                 });
+                drop(membership);
                 match heard {
                     Heard::Kept | Heard::Restarted => {
                         count(&counters.heard);
@@ -477,6 +591,9 @@ impl Daemon {
                         }
                     }
                     Heard::Own => {}
+                    Heard::Duplicate => {
+                        count(&counters.duplicates);
+                    }
                     Heard::Late => {
                         count(&counters.late);
                     }
@@ -492,6 +609,12 @@ impl Daemon {
                             );
                         }
                     }
+                }
+                if robot != self.robot
+                    && (newly_heard || heard == Heard::Restarted)
+                    && matches!(heard, Heard::Kept | Heard::Restarted)
+                {
+                    self.ping_one(robot, from)?;
                 }
                 if heard == Heard::Restarted {
                     count(&counters.restarts);
@@ -531,7 +654,12 @@ impl Daemon {
                 locked(&self.neighbours).set_hold(hold_ms);
                 count(&counters.set_delays);
             }
-            wire::Body::Leave { .. } | wire::Body::View(_) => {
+            wire::Body::Leave { cell } => {
+                if locked(&self.neighbours).leave(robot, cell, seq) {
+                    locked(&self.peers).remove(&robot);
+                }
+            }
+            wire::Body::View(_) => {
                 count(&counters.dropped);
             }
         }
@@ -546,19 +674,24 @@ impl Daemon {
                 .iter()
                 .map(|(robot, (address, _))| (*robot, *address))
                 .collect::<Vec<_>>();
-            peers.into_iter().try_for_each(|(robot, address)| {
-                // Read before the ping is recorded and sent: the bound on age needs it so.
-                let sent_ns = time::now_ns();
-                locked(&self.neighbours).ping(robot, sent_ns);
-                let ping = Message {
-                    robot: self.robot,
-                    seq: self.ping_seq.fetch_add(1, Ordering::Relaxed),
-                    sent_ns,
-                    body: wire::Body::Ping,
-                };
-                self.send(&ping, address)
-            })?;
+            peers
+                .into_iter()
+                .try_for_each(|(robot, address)| self.ping_one(robot, address))?;
         }
+    }
+
+    fn ping_one(&self, robot: u32, address: SocketAddr) -> anyhow::Result<()> {
+        let sent_ns = time::now_ns();
+        locked(&self.neighbours).ping(robot, sent_ns);
+        self.send(
+            &Message {
+                robot: self.robot,
+                seq: self.ping_seq.fetch_add(1, Ordering::Relaxed),
+                sent_ns,
+                body: wire::Body::Ping,
+            },
+            address,
+        )
     }
 
     fn publish_views(&self) -> anyhow::Result<Infallible> {
@@ -619,14 +752,16 @@ impl Daemon {
             .collect::<String>();
         eprintln!(
             "fored: published {} missed {} send_failed {} unpublishable {} heard {} late {} \
-             backlog {} table_full {} restarts {} rejected {} dropped {} pongs {} queries {} \
-             untrusted_plans {} gap_m {:.3} hold_ms {} set_delays {} neighbours {}{neighbours}",
+             duplicates {} backlog {} table_full {} restarts {} rejected {} dropped {} pongs {} queries {} \
+             untrusted_plans {} gap_m {:.3} hold_ms {} set_delays {} neighbours {}{neighbours} \
+             joins {} leaves {} cells {:?}",
             count(&counters.published),
             count(&counters.missed),
             count(&counters.send_failed),
             count(&counters.unpublishable),
             count(&counters.heard),
             count(&counters.late),
+            count(&counters.duplicates),
             count(&counters.backlog),
             count(&counters.table_full),
             count(&counters.restarts),
@@ -639,6 +774,9 @@ impl Daemon {
             Duration::from_nanos(snapshot.hold_ns).as_millis(),
             count(&counters.set_delays),
             snapshot.seen.len(),
+            count(&counters.joined),
+            count(&counters.left),
+            locked(&self.membership).cells,
         );
     }
 
@@ -657,5 +795,148 @@ impl Daemon {
             self.counters.send_failed.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    fn message() -> Message {
+        Message {
+            robot: 1,
+            seq: 10,
+            sent_ns: 100,
+            body: wire::Body::State(wire::State {
+                model: Model::RebotArm,
+                cell: 0,
+                pose: wire::Pose {
+                    x: 0.,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                horizon_ms: 0,
+                joints: vec![],
+                plan: vec![],
+                capsules: vec![],
+            }),
+        }
+    }
+
+    #[test]
+    fn subscriptions_precede_identical_sequence_cell_payloads() {
+        let events = RefCell::new(Vec::new());
+        let mut handover = Handover::default();
+        let mut membership = Membership::default();
+        let original = message();
+        handover
+            .publish(
+                &mut membership,
+                Membership {
+                    cells: [0, 1].into(),
+                },
+                &mut original.clone(),
+                |cell, joining| {
+                    assert!(joining);
+                    events.borrow_mut().push((cell, None));
+                    Ok(())
+                },
+                |cell, message| {
+                    events.borrow_mut().push((cell, Some(message.clone())));
+                    Ok(())
+                },
+            )
+            .expect("subscriptions and sends succeed");
+        let events = events.into_inner();
+        assert_eq!(&events[..2], &[(0, None), (1, None)]);
+        let expected = (0..=1)
+            .map(|cell| {
+                let mut message = original.clone();
+                if let wire::Body::State(state) = &mut message.body {
+                    state.cell = cell;
+                }
+                (cell, Some(message))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(&events[2..], expected);
+    }
+
+    #[test]
+    fn failed_join_aborts_before_sending_or_committing_membership() {
+        let mut membership = Membership { cells: [0].into() };
+        let result = Handover::default().publish(
+            &mut membership,
+            Membership {
+                cells: [0, 1].into(),
+            },
+            &mut message(),
+            |_, _| anyhow::bail!("join failed"),
+            |_, _| panic!("must not send"),
+        );
+        assert!(result.is_err());
+        assert_eq!(membership.cells, [0].into());
+    }
+
+    #[test]
+    fn five_leave_attempts_even_when_datagrams_are_lost() {
+        let mut handover = Handover::default();
+        let mut membership = Membership { cells: [0].into() };
+        let mut attempts = Vec::new();
+        for tick in 0..7 {
+            let mut message = message();
+            message.seq += tick;
+            handover
+                .publish(
+                    &mut membership,
+                    Membership::default(),
+                    &mut message,
+                    |_, _| Ok(()),
+                    |cell, message| {
+                        // A send failure is counted as a lost datagram by the socket adapter.
+                        attempts.push((cell, message.seq, tick));
+                        Ok(())
+                    },
+                )
+                .expect("lost datagrams do not stop retries");
+        }
+        assert_eq!(
+            attempts,
+            [(0, 10, 0), (0, 10, 1), (0, 10, 2), (0, 10, 3), (0, 10, 4)]
+        );
+    }
+
+    #[test]
+    fn rejoin_cancels_pending_leaves() {
+        let mut handover = Handover::default();
+        let mut membership = Membership { cells: [0].into() };
+        handover
+            .publish(
+                &mut membership,
+                Membership::default(),
+                &mut message(),
+                |_, _| Ok(()),
+                |_, _| Ok(()),
+            )
+            .expect("depart");
+        let mut bodies = Vec::new();
+        for seq in 11..18 {
+            let mut message = message();
+            message.seq = seq;
+            handover
+                .publish(
+                    &mut membership,
+                    Membership { cells: [0].into() },
+                    &mut message,
+                    |_, _| Ok(()),
+                    |_, message| {
+                        bodies.push(message.body.clone());
+                        Ok(())
+                    },
+                )
+                .expect("rejoin and publish");
+        }
+        assert_eq!(bodies, vec![message().body; 7]);
     }
 }
