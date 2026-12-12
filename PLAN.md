@@ -58,10 +58,11 @@ Each one ends with something that runs, committed.
 
 ### M0: foundations (Saturday)
 
-- Rebuild the VMs with 4 cores and a larger data disk; strip release binaries.
-- Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
-- Script that fetches the arm and humanoid meshes from their upstream repos.
-- Viewer skeleton: both robots rendered and moving from a mock stream.
+- [x] Rebuild the VMs with 4 cores and a larger data disk; strip release binaries
+  (`scripts/vm`).
+- [x] Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
+- [ ] Script that fetches the arm and humanoid meshes from their upstream repos.
+- [ ] Viewer skeleton: both robots rendered and moving from a mock stream.
 
 ### M1: two arms, live (Sunday)
 
@@ -105,8 +106,6 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 | Risk | Plan |
 | --- | --- |
-| 1 kHz wake-ups land about 0.5 ms late in the first test, probably timer resolution | Resolve in M0. Fallback: publish at a lower rate and report it. |
-| Multicast may not cross the VM bridge | Test in M0. Fallback: static peer lists. |
 | Clearance on real arm geometry may be too slow | Capsules first; exact clearance only where capsules already overlap. |
 | Timing measured in a VM is not a guarantee | Say so in the README and video; show the mechanism and the contrast. |
 | VMs above 4 cores are untested | Benchmark at 2 and 4 in a VM; try a larger VM for 8, otherwise report 8 from the host and label it. |
@@ -121,6 +120,11 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 - `golf_simulation`'s robot arm example on QNX, about 1.4 times faster than real time.
 - QNX priorities, core pinning, timer pulses and message passing with priority inheritance, called
   from Rust (`examples/qnx_rt.rs`).
+- A 1 kHz loop at priority 50 holds its 1 ms spacing to about 2 µs on average (99th percentile
+  under 20 µs) with every core loaded; at the load's priority it is off by 6.5 ms. QNX 8.0's clock
+  tick is fixed at 1 ms, so loop rates are whole milliseconds.
+- Multicast between nodes and to the host, with groups kept separate
+  (`examples/mcast_smoke.rs`). The host has to join on the VM bridge's address.
 
 ## Decisions needed
 
