@@ -7,5 +7,6 @@
 pub mod clock;
 pub mod cone;
 pub mod kinematics;
+pub mod net;
 pub mod time;
 pub mod wire;
