@@ -13,6 +13,7 @@ use golf::spaces::segment_distance;
 use golf::spaces::segments_nearest;
 
 use crate::kinematics::Joint;
+use crate::kinematics::Motion;
 use crate::kinematics::MotionKind;
 use crate::kinematics::Tree;
 use crate::kinematics::f32_at_least;
@@ -188,6 +189,16 @@ impl Limits {
             },
         }
     }
+
+    /// The fastest the controller moves a joint, in radians or metres per second.
+    pub fn joint_rate(&self, motion: &Motion) -> f64 {
+        match motion.kind {
+            MotionKind::Prismatic => motion.velocity_limit,
+            MotionKind::Revolute | MotionKind::Continuous => {
+                motion.velocity_limit.min(self.joint_turn_rate)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -345,7 +356,7 @@ fn top_speed(tree: &Tree, link: usize, far_end: Vector3, size: &LinkSize, limits
                 .motion
                 .as_ref()
                 .map_or(0., |motion| match motion.kind {
-                    MotionKind::Prismatic => motion.velocity_limit,
+                    MotionKind::Prismatic => limits.joint_rate(motion),
                     // A turning joint moves a point by its rate times the point's distance from
                     // its axis.
                     MotionKind::Revolute | MotionKind::Continuous => {
@@ -356,7 +367,7 @@ fn top_speed(tree: &Tree, link: usize, far_end: Vector3, size: &LinkSize, limits
                             // between them, fully stretched.
                             false => chain + reach,
                         };
-                        motion.velocity_limit.min(limits.joint_turn_rate) * from_axis
+                        limits.joint_rate(motion) * from_axis
                     }
                 });
             (speed + added, chain + stretch(joint))
