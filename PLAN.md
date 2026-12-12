@@ -77,16 +77,20 @@ Each one ends with something that runs, committed.
   `examples/qnx_ipc.rs`. Reviewed; the controller always gets control back within its timeout.
 - [x] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM
   (`scripts/demo start`). Arms slow and stop as the gap closes; a robot whose daemon dies holds
-  position. Review in progress.
-- [ ] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view.
+  position. Reviewed; all review fixes folded in.
+- [x] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view
+  (`src/bridge/`, `viewer/`). Reviewed; the cap check runs on each robot's own clock.
 - **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
 
 ### M2: the full story (Monday)
 
-- Path queries over message passing; arms slow or stop on a conflict.
-- Humanoid, second cell, subscription hand-over between cells.
-- Latency control, claim checker, recording and replay.
-- Thread-scaling benchmark and the sizing table (2, 4, 8 threads; arm and humanoid).
+- [x] Path queries over message passing; arms slow or stop on a conflict.
+- [x] Humanoid, second cell, subscription hand-over between cells (LEAVE message, cell regions
+  from each robot's reach). Live on the VMs: hand-overs with 0 violations in 2 million link
+  checks. Review in progress.
+- [x] Latency control and claim checker. [ ] Recording and replay.
+- [x] Thread-scaling benchmark (`examples/sizing.rs`). On a QNX node: about 144 arms or 28
+  humanoids per CPU, compute only. [ ] Sizing table in the README.
 - If time allows: exact `golf` clearance layer.
 - **Done when:** the whole demo runs start to finish without intervention.
 
