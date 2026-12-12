@@ -231,11 +231,7 @@ fn main() -> anyhow::Result<()> {
     let urdf = std::fs::read_to_string(&urdf_path)
         .with_context(|| format!("reading the URDF {urdf_path}"))?;
     let tree = Tree::from_urdf(&urdf).with_context(|| format!("in {urdf_path}"))?;
-    let model_id = fore::bounds::model_id(
-        &urdf,
-        fore::cone::Sizes::of(model),
-        &fore::cone::Limits::of(model),
-    );
+    let model_id = fore::bounds::file_model_id(std::path::Path::new(&urdf_path), model)?;
     let mut motion = Motion::new(model, &tree, base, &script, seed, rate_scale)?;
     let socket = net::sender(interface)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);

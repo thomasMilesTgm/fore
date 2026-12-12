@@ -310,9 +310,8 @@ fn main() -> anyhow::Result<()> {
         cpus - 1
     );
 
-    let urdf = std::fs::read_to_string(&urdf_path)
-        .with_context(|| format!("reading the URDF {urdf_path}"))?;
-    let shape = Shape::from_urdf(model, &urdf).with_context(|| format!("in {urdf_path}"))?;
+    let shape = Shape::load_urdf(model, std::path::Path::new(&urdf_path))
+        .with_context(|| format!("in {urdf_path}"))?;
     let models = [Model::RebotArm, Model::Rpo]
         .into_iter()
         .map(|kind| {
@@ -325,8 +324,7 @@ fn main() -> anyhow::Result<()> {
                     .as_deref()
                     .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
             };
-            let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
-            Shape::from_urdf(kind, &text).with_context(|| format!("in {path}"))
+            Shape::load_urdf(kind, std::path::Path::new(path)).with_context(|| format!("in {path}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let regions = cells::demo()?;
@@ -475,6 +473,7 @@ fn rejection_kind(error: &anyhow::Error) -> &'static str {
         Some(TwinError::Kinematics(KinematicsError::JointCount { .. })) => "joint count",
         Some(TwinError::Kinematics(_)) => "kinematics",
         Some(TwinError::Cone(_) | TwinError::TooManyLinks) => "capsules",
+        Some(_) => "geometry",
         None => "another robot",
     }
 }
@@ -482,7 +481,7 @@ fn rejection_kind(error: &anyhow::Error) -> &'static str {
 impl Daemon {
     fn serve(&self, mut queries: local::Server) -> anyhow::Result<Infallible> {
         cli::set_priority(PROGRAM, Priority::QUERY_SERVER)?;
-        let mut workspace = fore::bounds::Workspace::default();
+        let mut workspace = fore::bounds::Workspace::for_shape(&self.shape)?;
         let mut controller = ControllerSession::default();
         match queries.serve_ready(|request, session| {
             controller.begin(session);
@@ -524,18 +523,28 @@ impl Daemon {
             y: request.pose[1],
             yaw: request.pose[2],
         };
-        let planned = self
-            .shape
-            .tree()
-            .check_positions(&request.joints[..count])
-            .map_err(TwinError::from)
-            .and_then(|()| workspace.capsules(&self.shape, pose, &request.plan[..count]));
-        if planned.is_err() {
+        let valid_sample = self.shape.check_pose(pose, &request.joints[..count]);
+        let planned = if valid_sample.is_ok() && !self.shape.uses_golf() {
+            workspace
+                .capsules(&self.shape, pose, &request.plan[..count])
+                .ok()
+        } else {
+            None
+        };
+        let golf = if valid_sample.is_ok() && self.shape.uses_golf() {
+            workspace
+                .planned(&self.shape, pose, &request.plan[..count])
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if planned.is_none() && golf.is_none() {
             self.counters
                 .untrusted_plans
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // Copy bounded capsule values and ages under the lock; geometry runs outside it.
+        // Clone held state references and ages under the lock; geometry runs outside it.
         // Read the clock under the lock so no state taken in since is newer than it.
         let before_lock = now_ns();
         let (snapshot, waited_ns) = {
@@ -550,7 +559,11 @@ impl Daemon {
         if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
             return Answer::Untrusted { neighbour };
         }
-        snapshot.clearance(self.robot, planned.ok().as_deref())
+        if self.shape.uses_golf() {
+            snapshot.robot_clearance(self.robot, golf)
+        } else {
+            snapshot.clearance(self.robot, planned.as_deref())
+        }
     }
 
     fn read_bus(&self, bus: &UdpSocket) -> anyhow::Result<Infallible> {
@@ -1093,6 +1106,7 @@ mod handover_tests {
         };
         assert_eq!(
             neighbours.state(twin::Received {
+                geometry: None,
                 cell: 0,
                 robot: 2,
                 seq: 1,
@@ -1144,6 +1158,39 @@ mod handover_tests {
             model_id: daemon.shape.id(),
         };
         (daemon, state, obstacle)
+    }
+
+    #[test]
+    fn overlapping_boxes_with_large_yaw_cannot_report_clearance() {
+        const LARGE_YAW: f32 = f32::from_bits(0x60d5d494);
+        let xml = cells::ARM_URDF.replacen(
+            "</link>",
+            concat!(
+                "<collision><origin xyz='0.1 0 0'/><geometry>",
+                "<box size='0.01 0.01 0.01'/></geometry></collision></link>"
+            ),
+            1,
+        );
+        let shape = Shape::from_urdf(Model::RebotArm, &xml).expect("small box geometry");
+        let (daemon, mut state, _) = query_fixture(shape, true);
+        let (sin, cos) = f64::from(LARGE_YAW).sin_cos();
+        // The root boxes have the same centre in the original radian geometry.
+        state.pose.x = (10.1 - 0.1 * cos) as f32;
+        state.pose.y = (-0.1 * sin) as f32;
+        state.pose.yaw = LARGE_YAW;
+        state.plan.fill(0.);
+        let request = local::Request::new(42, NOW, &state).expect("finite wire sample");
+        let mut workspace =
+            fore::bounds::Workspace::for_shape(&daemon.shape).expect("query workspace");
+        assert_eq!(
+            daemon.clearance(
+                &mut workspace,
+                &request,
+                &mut ControllerSession::default(),
+                || NOW
+            ),
+            Answer::Untrusted { neighbour: 1 }
+        );
     }
 
     #[test]
@@ -1373,6 +1420,7 @@ mod handover_tests {
         let mut snapshot = fore::twin::Snapshot {
             at_ns: 0,
             seen: [fore::twin::Seen {
+                geometry: None,
                 robot: 2,
                 seq: 0,
                 state: Some((

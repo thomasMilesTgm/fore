@@ -57,6 +57,7 @@ pub struct Received {
     /// When the state arrived, on this robot's clock.
     pub received_ns: u64,
     pub capsules: Capsules,
+    pub geometry: Option<std::sync::Arc<bounds::OwnedState>>,
 }
 
 /// What became of a state received from the cell's group.
@@ -97,6 +98,7 @@ struct Held {
     sent_ns: u64,
     received_ns: u64,
     capsules: Capsules,
+    geometry: Option<std::sync::Arc<bounds::OwnedState>>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +144,7 @@ pub struct Seen {
     /// The `seq` and capsules of the state in use. `None` until the neighbour's first state has
     /// waited out the injected delay.
     pub state: Option<(u32, Capsules)>,
+    pub geometry: Option<std::sync::Arc<bounds::OwnedState>>,
     /// An upper bound on that state's age. `None` where there is no bound.
     pub age_ns: Option<u64>,
     pub delay_ns: Option<u64>,
@@ -205,6 +208,7 @@ impl Neighbours {
                     .collect();
                     let mut queue = std::iter::repeat_n(
                         Held {
+                            geometry: None,
                             seq: 0,
                             sent_ns: 0,
                             received_ns: 0,
@@ -293,11 +297,26 @@ impl Neighbours {
             });
         }
         self.publisher(robot);
+        if self
+            .neighbour(robot)
+            .is_some_and(|n| n.last_seq.is_some_and(|last| seq < last))
+        {
+            self.invalidate(robot);
+        }
         if let Some(neighbour) = self.neighbour(robot) {
             let last = &mut neighbour.cells[usize::from(cell)];
             *last = Some(last.unwrap_or(seq).max(seq));
         }
         Ok(())
+    }
+
+    fn invalidate(&mut self, robot: u32) {
+        if let Some(neighbour) = self.neighbour(robot) {
+            neighbour.usable = None;
+            neighbour.waiting.clear();
+            neighbour.clock = ClockEstimate::default();
+        }
+        self.pings.retain(|(id, _)| *id != robot);
     }
 
     fn commit(&mut self, received: Received, known: bool) -> Heard {
@@ -323,6 +342,7 @@ impl Neighbours {
     /// Takes in a state published by another robot.
     pub fn state(&mut self, received: Received) -> Heard {
         let Received {
+            geometry,
             cell,
             robot,
             seq,
@@ -346,6 +366,7 @@ impl Neighbours {
         neighbour.cells[usize::from(cell)] = Some(seq);
         neighbour.last_seq = Some(seq);
         neighbour.waiting.push_back(Held {
+            geometry,
             seq,
             sent_ns,
             received_ns,
@@ -500,6 +521,7 @@ impl Neighbours {
                 Seen {
                     robot: *robot,
                     seq: usable.map_or(neighbour.last_seq.unwrap_or_default(), |held| held.seq),
+                    geometry: usable.and_then(|held| held.geometry.clone()),
                     state: usable.map(|held| (held.seq, held.capsules.clone())),
                     age_ns: usable
                         .and_then(|held| neighbour.clock.age_ns(now_ns, held.sent_ns).ok()),
@@ -552,8 +574,35 @@ pub fn ingest(
     {
         return Ok(heard);
     }
-    let capsules = workspace.prepare(models, state)?;
-    let known = capsules.is_some();
+    let shape = models.get(&state.model_id);
+    let geometry = (|| {
+        if shape.is_some_and(|shape| shape.model() != state.model) {
+            return Err(TwinError::ModelMismatch);
+        }
+        shape
+            .map(|shape| workspace.robot_state(shape, state.pose, &state.joints))
+            .transpose()
+            .map(Option::flatten)
+    })();
+    let geometry = match geometry {
+        Ok(geometry) => geometry,
+        Err(error) => {
+            table.with(|table| {
+                table.invalidate(message.robot);
+                if let Some(neighbour) = table.neighbour(message.robot) {
+                    neighbour.last_seq = Some(message.seq);
+                    neighbour.cells[usize::from(state.cell)] = Some(message.seq);
+                }
+            });
+            return Err(error);
+        }
+    };
+    let capsules = if geometry.is_some() {
+        Capsules::new()
+    } else {
+        workspace.prepare(models, state)?.unwrap_or_default()
+    };
+    let known = shape.is_some();
     Ok(table.with(|table| {
         table.commit(
             Received {
@@ -562,7 +611,8 @@ pub fn ingest(
                 seq: message.seq,
                 sent_ns: message.sent_ns,
                 received_ns,
-                capsules: capsules.unwrap_or_default(),
+                capsules,
+                geometry,
             },
             known,
         )
@@ -586,6 +636,23 @@ impl Snapshot {
     /// its age, no capsules, or a cone that reaches everywhere makes it untrusted naming that
     /// neighbour. A measured gap is always finite.
     pub fn clearance(&self, own_robot: u32, own: Option<&[Capsule]>) -> Answer {
+        self.clearance_with(own_robot, own, |own, seen, age| {
+            bounds::gap(own, &seen.state.as_ref()?.1, age).map(|gap| gap.distance)
+        })
+    }
+
+    pub fn robot_clearance(&self, own_robot: u32, own: Option<&bounds::OwnedState>) -> Answer {
+        self.clearance_with(own_robot, own, |own, seen, age| {
+            own.gap(seen.geometry.as_deref()?, age)
+        })
+    }
+
+    fn clearance_with<T: ?Sized>(
+        &self,
+        own_robot: u32,
+        own: Option<&T>,
+        gap: impl Fn(&T, &Seen, f32) -> Option<f32>,
+    ) -> Answer {
         if let Some(neighbour) = self.unlisted {
             return Answer::Untrusted { neighbour };
         }
@@ -601,12 +668,12 @@ impl Snapshot {
                 let untrusted = Answer::Untrusted {
                     neighbour: seen.robot,
                 };
-                let (Some((_, capsules)), Some(age_ns)) = (&seen.state, seen.age_ns) else {
+                let (Some(_), Some(age_ns)) = (&seen.state, seen.age_ns) else {
                     return Err(untrusted);
                 };
-                bounds::gap(own, capsules, clock::seconds_up(age_ns))
-                    .filter(|gap| gap.distance.is_finite())
-                    .map(|gap| (gap.distance, seen.robot, age_ns))
+                gap(own, seen, clock::seconds_up(age_ns))
+                    .filter(|gap| gap.is_finite())
+                    .map(|gap| (gap, seen.robot, age_ns))
                     .ok_or(untrusted)
             })
             .collect::<Result<arrayvec::ArrayVec<_, MAX_NEIGHBOURS>, _>>();
@@ -712,6 +779,7 @@ mod tests {
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
+                geometry: None,
                 seq: 9,
                 cell: 1,
                 ..state
@@ -731,6 +799,7 @@ mod tests {
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
+                geometry: None,
                 cell: 1,
                 ..state.clone()
             }),
@@ -743,7 +812,14 @@ mod tests {
         assert!(table.leave(2, 1, 6));
         assert_eq!(table.snapshot(PING_NS).seen.as_slice(), []);
         assert!(table.pings.is_empty());
-        assert_eq!(table.state(Received { seq: 7, ..state }), Heard::Kept);
+        assert_eq!(
+            table.state(Received {
+                geometry: None,
+                seq: 7,
+                ..state
+            }),
+            Heard::Kept
+        );
         assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
         table.leave_cell(0);
         assert!(!table.contains(2));
@@ -752,6 +828,7 @@ mod tests {
     /// A state from `robot`, sent and received at [`PING_NS`].
     fn received(robot: u32, seq: u32, capsules: Capsules) -> Received {
         Received {
+            geometry: None,
             cell: 0,
             robot,
             seq,
@@ -790,6 +867,7 @@ mod tests {
         let capsules = ball(0., 1., 0.);
         assert_eq!(
             table.state(Received {
+                geometry: None,
                 received_ns: PING_NS + 300,
                 ..received(OTHER, 7, capsules.clone())
             }),
@@ -800,6 +878,7 @@ mod tests {
         assert_eq!(
             table.snapshot(PING_NS + 1_000_000).seen.as_slice(),
             [Seen {
+                geometry: None,
                 robot: OTHER,
                 seq: 7,
                 state: Some((7, capsules)),
@@ -814,6 +893,7 @@ mod tests {
         const US: u64 = 1_000;
         let mut table = synchronised(&[OTHER]);
         table.state(Received {
+            geometry: None,
             sent_ns: PING_NS + 500 * US,
             received_ns: PING_NS + 600 * US,
             ..received(OTHER, 1, ball(0., 1., 0.))
@@ -846,6 +926,7 @@ mod tests {
         table.set_hold(HOLD_MS);
         table.state(received(OTHER, 1, ball(0., 1., 0.)));
         table.state(Received {
+            geometry: None,
             sent_ns: NEWER_NS,
             received_ns: NEWER_NS,
             ..received(OTHER, 2, ball(0., 1., 0.))
@@ -866,6 +947,7 @@ mod tests {
         assert_eq!(seqs(&table.snapshot(PING_NS)), [Some(1)]);
         table.set_hold(HOLD_MS);
         table.state(Received {
+            geometry: None,
             sent_ns: NEWER_NS,
             received_ns: NEWER_NS,
             ..received(OTHER, 2, ball(0., 1., 0.))
@@ -895,11 +977,13 @@ mod tests {
         let mut table = synchronised(&[OTHER]);
         table.set_hold(HOLD_MS);
         table.state(Received {
+            geometry: None,
             sent_ns: FIRST_NS,
             received_ns: FIRST_NS,
             ..received(OTHER, 1, ball(0., 1., 0.))
         });
         table.state(Received {
+            geometry: None,
             sent_ns: SECOND_NS,
             received_ns: SECOND_NS,
             ..received(OTHER, 2, ball(0., 1., 0.))
@@ -921,6 +1005,7 @@ mod tests {
         table.set_hold(80);
         table.state(received(OTHER, 1, ball(0., 1., 0.)));
         table.state(Received {
+            geometry: None,
             sent_ns: PING_NS + 10,
             received_ns: PING_NS + 10,
             ..received(OTHER, 2, ball(0., 1., 0.))
@@ -966,6 +1051,7 @@ mod tests {
 
         assert_eq!(
             table.state(Received {
+                geometry: None,
                 received_ns: PING_NS + 2,
                 ..received(OTHER, RESTART_SEQ, ball(0., 1., 0.))
             }),
@@ -1177,6 +1263,7 @@ mod tests {
     fn clearance_is_untrusted_for_a_state_stamped_ahead_of_the_clock_estimate() {
         let mut table = synchronised(&[OTHER]);
         table.state(Received {
+            geometry: None,
             sent_ns: PING_NS + 10,
             ..received(OTHER, 1, ball(4., 0.25, 2.))
         });
@@ -1240,6 +1327,7 @@ mod tests {
         table.state(received(OTHER, 9, ball(0., 1., 0.)));
         table.state(received(THIRD, 4, ball(0., 1., 0.)));
         table.state(Received {
+            geometry: None,
             received_ns: PING_NS + 1,
             ..received(4, 1, ball(0., 1., 0.))
         });
@@ -1284,6 +1372,7 @@ mod tests {
         };
         assert_eq!(table.pong(OTHER, slow), Ponged::Recorded);
         table.state(Received {
+            geometry: None,
             received_ns: PING_NS + LONG_NS,
             ..received(OTHER, 1, ball(0., 1., 0.))
         });
@@ -1358,6 +1447,93 @@ mod tests {
             received_ns,
         )
         .expect("valid state")
+    }
+
+    #[test]
+    fn reconstruction_failure_drops_geometry_queue_and_clock_but_keeps_membership() {
+        let xml = crate::cells::ARM_URDF.replace(
+            "</link>",
+            "<collision><geometry><box size='0.01 0.01 0.01'/></geometry></collision></link>",
+        );
+        let shape = Shape::from_urdf(Model::RebotArm, &xml).expect("arm with mimic fingers");
+        let models = bounds::Models::new([shape.clone()]);
+        for existing in [false, true] {
+            for restart in [false, true] {
+                let mut table = synchronised(&[OTHER]);
+                let mut message = joint_state(Model::RebotArm, 0.);
+                message.robot = OTHER;
+                message.sent_ns = PING_NS;
+                message.seq = 100;
+                if let wire::Body::State(state) = &mut message.body {
+                    state.model_id = shape.id();
+                    state.joints = vec![0.; shape.tree().joint_count()];
+                    state.pose.x = 3.;
+                }
+                if existing {
+                    assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
+                    assert!(table.snapshot(PING_NS).seen[0].geometry.is_some());
+                    table.set_hold(100);
+                    message.seq = 101;
+                    assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
+                }
+                message.seq = if restart { 1 } else { 102 };
+                if let wire::Body::State(state) = &mut message.body {
+                    state.pose.x = 0.;
+                    state.joints[6] = 0.01;
+                }
+                assert!(matches!(
+                    super::ingest(
+                        &mut table,
+                        &mut bounds::Workspace::default(),
+                        &models,
+                        &message,
+                        PING_NS
+                    ),
+                    Err(TwinError::MimicMismatch)
+                ));
+                assert!(table.contains(OTHER));
+                let snapshot = table.snapshot(PING_NS);
+                assert_eq!(snapshot.seen[0].geometry, None);
+                assert_eq!(snapshot.seen[0].age_ns, None);
+                assert_eq!(table.diagnostics()[0].waiting, 0);
+                assert_eq!(table.diagnostics()[0].exchange, None);
+                let own = bounds::Workspace::default()
+                    .robot_state(
+                        &shape,
+                        Pose {
+                            x: 0.,
+                            y: 0.,
+                            yaw: 0.,
+                        },
+                        &vec![0.; shape.tree().joint_count()],
+                    )
+                    .expect("own state")
+                    .expect("known model");
+                assert_eq!(
+                    snapshot.robot_clearance(OWN, Some(&own)),
+                    Answer::Untrusted { neighbour: OTHER }
+                );
+                message.seq += 1;
+                if let wire::Body::State(state) = &mut message.body {
+                    state.joints[6] = 0.;
+                }
+                table.set_hold(0);
+                assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
+                assert_eq!(
+                    table.snapshot(PING_NS).robot_clearance(OWN, Some(&own)),
+                    Answer::Untrusted { neighbour: OTHER }
+                );
+                table.ping(OTHER, PING_NS);
+                assert_eq!(
+                    table.pong(OTHER, instant_exchange(PING_NS)),
+                    Ponged::Recorded
+                );
+                assert!(matches!(
+                    table.snapshot(PING_NS).robot_clearance(OWN, Some(&own)),
+                    Answer::Measured { .. }
+                ));
+            }
+        }
     }
 
     #[test]

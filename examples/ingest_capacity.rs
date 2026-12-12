@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
         for robot in FIRST_PUBLISHER..FIRST_PUBLISHER + MAX_NEIGHBOURS as u32 {
             for seq in 0..MAX_WAITING as u32 {
                 let received = Received {
+                    geometry: None,
                     cell: 0,
                     robot,
                     seq,

@@ -17,6 +17,7 @@ socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 sha2 = "0.10"
+self_cell = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

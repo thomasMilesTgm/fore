@@ -261,6 +261,15 @@ impl Motion {
         if !(0. ..=1.).contains(&rate_scale) {
             return Err(MotionError::BadRateScale(rate_scale));
         }
+        let base = Pose {
+            yaw: if f64::from(base.yaw).abs() > TAU {
+                let (sin, cos) = f64::from(base.yaw).sin_cos();
+                sin.atan2(cos) as f32
+            } else {
+                base.yaw
+            },
+            ..base
+        };
         let limits = Limits::of(model);
         let moving = tree.moving_joints();
         let rates = moving
@@ -952,6 +961,7 @@ mod tests {
             },
         );
         table.state(Received {
+            geometry: None,
             cell: 0,
             robot: OTHER,
             seq: 1,

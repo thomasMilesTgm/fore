@@ -203,7 +203,14 @@ fn run() -> anyhow::Result<()> {
             )
         })
     };
-    let scene = Scene::demo(&urdf(&options.arm_urdf)?, &urdf(&options.humanoid_urdf)?)?;
+    let mut scene = Scene::demo(&urdf(&options.arm_urdf)?, &urdf(&options.humanoid_urdf)?)?;
+    scene.models = [
+        (fore::wire::Model::RebotArm, &options.arm_urdf),
+        (fore::wire::Model::Rpo, &options.humanoid_urdf),
+    ]
+    .into_iter()
+    .map(|(model, path)| fore::bounds::Shape::load_urdf(model, path))
+    .collect::<Result<_, _>>()?;
     const INPUT_CAPACITY: usize = 4096;
     let (sender, inputs) = mpsc::sync_channel(INPUT_CAPACITY);
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));

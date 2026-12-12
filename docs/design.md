@@ -102,6 +102,11 @@ its age. The bridge resolves these references against its cache of reconstructed
 views small. Missing references are unchecked. Browser frames and recordings retain their existing
 capsule schema.
 
+Golf speed bounds use `Robot::speed_bounds_with` with `Limits::joint_rate` for each independent
+joint, mapped by joint name into golf state order. Revolute rates are the minimum of the URDF
+velocity and fore's turning cap; prismatic rates use the URDF velocity. The controller uses the
+same rule for every joint in both `step` and `plan`. Base rates remain unchanged.
+
 The model id is SHA-256 over this byte sequence, in order:
 
 1. The literal ASCII bytes `fore-model-v1` followed by a zero byte.
