@@ -90,14 +90,15 @@ export function createUi(handlers, colorOf) {
       const cells = ["age", "ping", "injected", "gap", "state"].map((key) => make("td", key));
       row.append(name, ...cells);
       body.append(row);
-      rows.set(robot.id, { row, chip, cells });
+      rows.set(robot.id, { row, chip, cells, heard: undefined, event: "", until: 0 });
     }
   }
 
   function updateNeighbors(frame) {
     const view = frame.viewsByViewer.get(selected);
     let reported = null;
-    for (const [id, { row, chip, cells }] of rows) {
+    for (const [id, record] of rows) {
+      const { row, chip, cells } = record;
       const held = view?.neighbors.find((neighbor) => neighbor.id === id);
       const [age, ping, injected, gap, state] = cells;
       const known = held !== undefined && held.bounded && held.capsules.length > 0;
@@ -110,7 +111,16 @@ export function createUi(handlers, colorOf) {
       write(gap, overlap ? "gap warn" : "gap", "className");
       write(gap, overlap ? "This neighbor's cone reaches this robot" : "", "title");
       const word = held?.bounded && !known ? "state missing" : !known ? "fog" : held.age_ms >= STALE_MS ? "stale" : "fresh";
-      write(state, word);
+      // Missing views indicate an observation gap, not a departure.
+      if (view) {
+        const present = held !== undefined;
+        if (record.heard !== undefined && record.heard !== present) {
+          record.event = present ? "joined" : "left";
+          record.until = frame.t + 2;
+        }
+        record.heard = present;
+      }
+      write(state, frame.t < record.until ? `${record.event} · ${word}` : word);
       write(state, `state ${word}`, "className");
       write(state, known ? "" : held?.bounded ? "State not heard by the bridge" : held ? "A state is held, with no bound on its age" : "Nothing heard from it", "title");
       write(chip.style, known ? colorOf(held.age_ms) : "", "background");
@@ -220,7 +230,7 @@ export function createUi(handlers, colorOf) {
         const where = buttons.get(robot.id)?.lastChild;
         if (!where) continue;
         const status = truth ? truth.status : "offline";
-        write(where, status === "live" ? cellName(truth.cell) : status);
+        write(where, status === "live" ? (truth.members ?? []).map(cellName).join(" + ") || "between cells" : status);
         write(where, `where ${status}`, "className");
       }
       if (selected !== null) updateNeighbors(frame);

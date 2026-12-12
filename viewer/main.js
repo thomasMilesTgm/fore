@@ -240,7 +240,7 @@ function draw(now, dt) {
       if (selected === null || robot.id === selected) {
         robots.dress(robot, selected === null ? "solid" : "self");
         if (robot.id === selected) {
-          litCells.add(robot.cell);
+          for (const cell of to.truthById.get(robot.id)?.members ?? []) litCells.add(cell);
           stage.mark(robot.x, robot.y);
         }
         const twin = showTwins && to.twinsById.get(robot.id);
