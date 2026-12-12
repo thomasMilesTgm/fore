@@ -405,8 +405,7 @@ dependencies = [
 [[package]]
 name = "golf"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e8853e50db025759641f048d62a21d9a9d71ee70b91ab49e304e80332d500b0"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_internal",
 ]
@@ -423,8 +422,7 @@ dependencies = [
 [[package]]
 name = "golf_bvh"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d09e11418fce848b0c28d6c9675c28e8be7d613602483538c87d2c88c339dd3"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_spaces",
  "serde",
@@ -433,8 +431,7 @@ dependencies = [
 [[package]]
 name = "golf_clearance"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0cf03c2d231374c22ba4b9a3431633e9bcb94eaf449fdfb616e4a89d5545e20"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_core",
@@ -447,8 +444,7 @@ dependencies = [
 [[package]]
 name = "golf_core"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68c526028109268bb8838e986640c0e896ab1652061551ebcf648ec829d3a281"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_facets",
@@ -467,8 +463,7 @@ dependencies = [
 [[package]]
 name = "golf_facets"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c91af7d15ab9eb1754c7027905ea567acf8e58177b872340f266e4a02903809"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_boolmesh",
  "golf_bvh",
@@ -480,8 +475,7 @@ dependencies = [
 [[package]]
 name = "golf_features"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ab3aa85693d5a79f9d912be3f21f532a7f5ebb4c763438462f62e7f52b2f474"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_clearance",
@@ -498,8 +492,7 @@ dependencies = [
 [[package]]
 name = "golf_inspect"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2fcc289e84456b815b6746b5792be455a3f0f3f32c12ddbf0c0fe81783f1210"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_spaces",
@@ -509,8 +502,7 @@ dependencies = [
 [[package]]
 name = "golf_internal"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8797e37839f73caa0dbec3ee7223cb05e9ad943142cb30cacfc27994987928e"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_clearance",
@@ -533,8 +525,7 @@ dependencies = [
 [[package]]
 name = "golf_modelling_api"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f8506df4fbb417b9b26c32b5bceab4ac3eae2945ab74fdd6639f3d5539c8a99"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "bitcode",
  "golf_bvh",
@@ -558,8 +549,7 @@ dependencies = [
 [[package]]
 name = "golf_ops"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "677aa13ab4bd7c1e3f94d05c9d03ae7fbb7ee9dbae5e106b0563ca7364dd269a"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_core",
@@ -574,8 +564,7 @@ dependencies = [
 [[package]]
 name = "golf_simulation"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c872b17298bcad1e562232f4754d0d5209de0bd25477e31cf1fc1c57d99686d4"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_simulation_internal",
 ]
@@ -583,8 +572,7 @@ dependencies = [
 [[package]]
 name = "golf_simulation_internal"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ea66c946bffebd73b2af831dd6a787f4a93cee805051e60c0a0ab66b640ae4b"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_simulation_physics",
  "golf_simulation_system",
@@ -593,12 +581,12 @@ dependencies = [
 [[package]]
 name = "golf_simulation_physics"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51551a68db7ad5b3e72f92920b4670962b728f47762bd655f29bcdf9b1d84a3d"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "base64",
  "golf",
  "rapier3d-f64",
+ "roxmltree",
  "serde_json",
  "thiserror",
 ]
@@ -606,8 +594,7 @@ dependencies = [
 [[package]]
 name = "golf_simulation_system"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9b04e244ef4d47a02b77f7bd4e17ed84a8d63e9ac4f86aad0fb41e4106baf65"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "blake3",
  "itertools",
@@ -620,8 +607,7 @@ dependencies = [
 [[package]]
 name = "golf_sketch"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24e96ab334eb7281a65758fac26f3540e24fd369e2330c843d38d47dfc18eab1"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_spaces",
@@ -632,8 +618,7 @@ dependencies = [
 [[package]]
 name = "golf_slotmap"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b906f2f489c4f24e3e3c3f8dd572c60baf6f67b629fbe0e767aeace76a0b0165"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "document-features",
  "serde",
@@ -642,8 +627,7 @@ dependencies = [
 [[package]]
 name = "golf_spaces"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7522a51beeba8b4cf9fe345a15fa087782a4b92ac7612c7573fab4d936d8cb15"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "glam 0.33.12",
  "glamx",
@@ -655,8 +639,7 @@ dependencies = [
 [[package]]
 name = "golf_step"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4c3dfbf40ec84cc135976cf9f1ec8213bc8ae9e138d5ee1799d7eed70886594"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "thiserror",
 ]
@@ -664,8 +647,7 @@ dependencies = [
 [[package]]
 name = "golf_step_io"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23e5d940d1d711409f40caafb938a72ff7adcae23e6ec5826bab4b69469a65c8"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_facets",
@@ -680,8 +662,7 @@ dependencies = [
 [[package]]
 name = "golf_surfacing"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd496bb8eed523d6f22f5f547eb05b8ebc677bce32d981e338a4a759eb213ad9"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_spaces",
@@ -692,8 +673,7 @@ dependencies = [
 [[package]]
 name = "golf_sw_features"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "422a17dad0361c83ee8612f8c469d9159354121dc73268eef7d7babaafa411dc"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_xt",
  "golf_xt_extract",
@@ -703,8 +683,7 @@ dependencies = [
 [[package]]
 name = "golf_transfer"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51b66db07e7ec4d7db2e5047890c3db0286a7677ede1a6833ea9ce3d4acfe6a0"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_facets",
@@ -719,8 +698,7 @@ dependencies = [
 [[package]]
 name = "golf_visibility"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4a662390c2c77ce7d18a2074ce0f95456e49c76ff7c2fff94b377c490186ff"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_bvh",
  "golf_core",
@@ -732,8 +710,7 @@ dependencies = [
 [[package]]
 name = "golf_xt"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5be8de09b84d4b28db31e617eb5ffef24ee0627343d3f3c82f94e6818a42a20f"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "libm",
  "thiserror",
@@ -742,8 +719,7 @@ dependencies = [
 [[package]]
 name = "golf_xt_extract"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69ea7f965a330adf4ae71caeacb3e92aaf1a1916cb49c0a932d5cd4761b3f293"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_xt",
  "miniz_oxide",
@@ -753,8 +729,7 @@ dependencies = [
 [[package]]
 name = "golf_xt_io"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d4e0bd74df0b83d4056d77c1499ce2d220815ad79a1085858af00a6a83142a3"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_step_io",
  "golf_xt_step",
@@ -764,8 +739,7 @@ dependencies = [
 [[package]]
 name = "golf_xt_step"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0acde815dc001b1a030579acb277bb1030d1202b0345b61fc08b15303e6b7d1"
+source = "git+https://github.com/thomasMilesTgm/DesignOnce?rev=9798e36b8a101e2a6dfa9b11adf74aa9f1098850#9798e36b8a101e2a6dfa9b11adf74aa9f1098850"
 dependencies = [
  "golf_core",
  "golf_spaces",
