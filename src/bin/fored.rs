@@ -459,6 +459,7 @@ impl Daemon {
             wire::Body::State(state) => {
                 let capsules: Arc<[Capsule]> = state.capsules.into();
                 let heard = locked(&self.neighbours).state(Received {
+                    cell: state.cell,
                     robot,
                     seq,
                     sent_ns,

@@ -954,6 +954,7 @@ mod tests {
             },
         );
         table.state(Received {
+            cell: 0,
             robot: OTHER,
             seq: 1,
             sent_ns: 0,

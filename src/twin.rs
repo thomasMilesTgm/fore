@@ -98,6 +98,10 @@ impl Shape {
         Self::new(model, tree, Sizes::of(model), &Limits::of(model))
     }
 
+    pub fn reach(&self) -> f64 {
+        self.cones.reach(&self.tree)
+    }
+
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
@@ -152,6 +156,7 @@ impl Shape {
 /// A state received from a cell's group.
 #[derive(Clone, Debug)]
 pub struct Received {
+    pub cell: u8,
     pub robot: u32,
     pub seq: u32,
     /// When the sender sampled the state's joints, on the sender's clock.
@@ -170,7 +175,9 @@ pub enum Heard {
     Restarted,
     /// This robot's own state.
     Own,
-    /// No newer than one already heard.
+    /// Another copy of the latest sequence, possibly on another cell.
+    Duplicate,
+    /// Strictly older, within the reorder window.
     Late,
     /// Dropped: the neighbour has [`MAX_WAITING`] states waiting out the injected delay.
     Backlog,
@@ -200,6 +207,7 @@ struct Held {
 
 #[derive(Clone, Debug, Default)]
 struct Neighbour {
+    cells: BTreeMap<u8, u32>,
     clock: ClockEstimate,
     /// `None` for a robot that has only answered pings.
     last_seq: Option<u32>,
@@ -213,6 +221,8 @@ struct Neighbour {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub robot: u32,
+    /// The state in use, or the last heard sequence while the first state is held.
+    pub seq: u32,
     /// The `seq` and capsules of the state in use. `None` until the neighbour's first state has
     /// waited out the injected delay.
     pub state: Option<(u32, Arc<[Capsule]>)>,
@@ -283,6 +293,7 @@ impl Neighbours {
     /// Takes in a state published by another robot.
     pub fn state(&mut self, received: Received) -> Heard {
         let Received {
+            cell,
             robot,
             seq,
             sent_ns,
@@ -300,7 +311,18 @@ impl Neighbours {
         let neighbour = self.held.entry(robot).or_default();
         let behind = neighbour.last_seq.and_then(|last| last.checked_sub(seq));
         let restarted = match behind {
-            Some(behind) if behind <= REORDER_WINDOW => return Heard::Late,
+            Some(behind) if behind <= REORDER_WINDOW => {
+                neighbour
+                    .cells
+                    .entry(cell)
+                    .and_modify(|last| *last = (*last).max(seq))
+                    .or_insert(seq);
+                return if behind == 0 {
+                    Heard::Duplicate
+                } else {
+                    Heard::Late
+                };
+            }
             Some(_) => true,
             None => false,
         };
@@ -309,6 +331,7 @@ impl Neighbours {
         } else if neighbour.waiting.len() >= MAX_WAITING {
             return Heard::Backlog;
         }
+        neighbour.cells.insert(cell, seq);
         neighbour.last_seq = Some(seq);
         neighbour.waiting.push_back(Held {
             seq,
@@ -322,6 +345,35 @@ impl Neighbours {
             return Heard::Restarted;
         }
         Heard::Kept
+    }
+
+    pub fn contains(&self, robot: u32) -> bool {
+        self.held
+            .get(&robot)
+            .is_some_and(|held| held.last_seq.is_some())
+    }
+
+    pub fn leave(&mut self, robot: u32, cell: u8, seq: u32) -> bool {
+        let Some(neighbour) = self.held.get_mut(&robot) else {
+            return false;
+        };
+        if !neighbour.cells.get(&cell).is_some_and(|last| seq >= *last) {
+            return false;
+        }
+        neighbour.cells.remove(&cell);
+        if !neighbour.cells.is_empty() {
+            return false;
+        }
+        self.held.remove(&robot);
+        self.pings.retain(|(to, _)| *to != robot);
+        true
+    }
+
+    pub fn leave_cell(&mut self, cell: u8) {
+        let robots = self.held.keys().copied().collect::<Vec<_>>();
+        robots.into_iter().for_each(|robot| {
+            self.leave(robot, cell, u32::MAX);
+        });
     }
 
     /// Records a ping about to be sent to `robot`, stamped `sent_ns`. A ping to this robot
@@ -382,6 +434,7 @@ impl Neighbours {
                 let usable = neighbour.usable.as_ref();
                 Seen {
                     robot: *robot,
+                    seq: usable.map_or(neighbour.last_seq.unwrap_or_default(), |held| held.seq),
                     state: usable.map(|held| (held.seq, Arc::clone(&held.capsules))),
                     age_ns: usable
                         .and_then(|held| neighbour.clock.age_ns(now_ns, held.sent_ns).ok()),
@@ -446,21 +499,18 @@ impl Snapshot {
         }
     }
 
-    /// One view entry for each neighbour with a state in use.
+    /// Includes neighbours waiting for their first usable state, with unbounded age.
     pub fn view(&self) -> Vec<ViewEntry> {
         // One below the values that mean "unknown".
         let saturated = |ns: u64| u32::try_from(ns).unwrap_or(u32::MAX - 1);
         self.seen
             .iter()
-            .filter_map(|seen| {
-                let (seq, _) = seen.state.as_ref()?;
-                Some(ViewEntry {
-                    robot: seen.robot,
-                    seq: *seq,
-                    age_ns: seen.age_ns.unwrap_or(wire::AGE_UNBOUNDED),
-                    delay_ns: seen.delay_ns.map_or(wire::DELAY_UNKNOWN, saturated),
-                    injected_ns: saturated(self.hold_ns),
-                })
+            .map(|seen| ViewEntry {
+                robot: seen.robot,
+                seq: seen.seq,
+                age_ns: seen.age_ns.unwrap_or(wire::AGE_UNBOUNDED),
+                delay_ns: seen.delay_ns.map_or(wire::DELAY_UNKNOWN, saturated),
+                injected_ns: saturated(self.hold_ns),
             })
             .collect()
     }
@@ -510,9 +560,64 @@ mod tests {
         table
     }
 
+    #[test]
+    fn leave_before_new_state_starts_untrusted_and_old_leave_cannot_remove_it() {
+        let mut table = Neighbours::new(1);
+        assert_eq!(table.state(received(2, 10, Arc::new([]))), Heard::Kept);
+        assert!(table.leave(2, 0, 11));
+        assert_eq!(table.state(received(2, 12, Arc::new([]))), Heard::Kept);
+        assert!(!table.leave(2, 0, 11));
+        assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
+    }
+
+    #[test]
+    fn later_arrival_on_a_second_cell_keeps_that_membership() {
+        let mut table = Neighbours::new(1);
+        let state = received(2, 10, Arc::new([]));
+        assert_eq!(table.state(state.clone()), Heard::Kept);
+        assert_eq!(
+            table.state(Received {
+                seq: 9,
+                cell: 1,
+                ..state
+            }),
+            Heard::Late
+        );
+        assert!(!table.leave(2, 0, 11));
+        assert!(table.contains(2));
+        assert!(table.leave(2, 1, 11));
+    }
+
+    #[test]
+    fn leaves_preserve_other_cells_and_discard_clock_and_pending_states() {
+        let mut table = Neighbours::new(1);
+        table.set_hold(100);
+        let state = received(2, 5, Arc::new([]));
+        assert_eq!(table.state(state.clone()), Heard::Kept);
+        assert_eq!(
+            table.state(Received {
+                cell: 1,
+                ..state.clone()
+            }),
+            Heard::Duplicate
+        );
+        assert!(!table.leave(2, 0, 4));
+        assert!(!table.leave(2, 0, 6));
+        assert!(table.contains(2));
+        table.ping(2, PING_NS);
+        assert!(table.leave(2, 1, 6));
+        assert_eq!(table.snapshot(PING_NS).seen, []);
+        assert!(table.pings.is_empty());
+        assert_eq!(table.state(Received { seq: 7, ..state }), Heard::Kept);
+        assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
+        table.leave_cell(0);
+        assert!(!table.contains(2));
+    }
+
     /// A state from `robot`, sent and received at [`PING_NS`].
     fn received(robot: u32, seq: u32, capsules: Arc<[Capsule]>) -> Received {
         Received {
+            cell: 0,
             robot,
             seq,
             sent_ns: PING_NS,
@@ -561,6 +666,7 @@ mod tests {
             table.snapshot(PING_NS + 1_000_000).seen,
             [Seen {
                 robot: OTHER,
+                seq: 7,
                 state: Some((7, capsules)),
                 age_ns: Some(1_000_401),
                 delay_ns: Some(0),
@@ -705,7 +811,7 @@ mod tests {
             heard,
             [
                 Heard::Kept,
-                Heard::Late,
+                Heard::Duplicate,
                 Heard::Late,
                 Heard::Late,
                 Heard::Kept
@@ -1017,6 +1123,13 @@ mod tests {
                 ViewEntry {
                     robot: THIRD,
                     seq: 4,
+                    age_ns: wire::AGE_UNBOUNDED,
+                    delay_ns: wire::DELAY_UNKNOWN,
+                    injected_ns: 1_000_000,
+                },
+                ViewEntry {
+                    robot: 4,
+                    seq: 1,
                     age_ns: wire::AGE_UNBOUNDED,
                     delay_ns: wire::DELAY_UNKNOWN,
                     injected_ns: 1_000_000,

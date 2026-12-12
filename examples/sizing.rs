@@ -311,6 +311,7 @@ impl Robot {
                 },
             );
             neighbours.state(Received {
+                cell: 0,
                 robot: other,
                 seq: 1,
                 sent_ns,
