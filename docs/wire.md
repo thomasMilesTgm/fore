@@ -12,7 +12,7 @@ up. The code is in [`src/wire.rs`](../src/wire.rs).
 | --- | --- | --- | --- |
 | 0 | 4 | magic | `FORE` |
 | 4 | 1 | version | `1` |
-| 5 | 1 | kind | `1` state, `2` ping, `3` pong |
+| 5 | 1 | kind | `1` state, `2` ping, `3` pong, `4` view, `5` set-delay |
 | 6 | 2 | reserved | zero; readers ignore it |
 | 8 | 4 | robot | sender's id |
 | 12 | 4 | seq | counts up by one per message of the same kind |
@@ -60,6 +60,40 @@ For measuring delay and clock offset between two robots. A ping has no body. A p
 | 24 | 8 | ping_sent_ns | the ping's `sent_ns`, on the pinger's clock |
 | 32 | 8 | ping_received_ns | when the ping arrived, on the answerer's clock |
 
+## View (kind 4)
+
+What one robot holds about its neighbors right now. It is demo instrumentation: no robot reads it.
+The header's `sent_ns` is when the view was computed.
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 24 | 1 | N | number of entries, at most 16 |
+| 25 | 3 | reserved | zero; readers ignore it |
+| 28 | 24 × N | entries | see below |
+
+### View entry (24 bytes)
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 0 | 4 | robot | the neighbor's id |
+| 4 | 4 | seq | the `seq` of the neighbor's state being held |
+| 8 | 8 | age_ns | the age the sender takes that state to be; all ones means no bound |
+| 16 | 4 | delay_ns | latest ping round trip, saturating at all ones less one; all ones means not measured |
+| 20 | 4 | injected_ns | how long the sender holds a received state before using it, saturating |
+
+An entry with no age bound is a neighbor whose cone covers everything.
+
+## Set-delay (kind 5)
+
+Tells the receiving robot to hold every state it receives for a time before using it. It is the
+demo's latency control. `fore-bridge` sends it with robot `0`, which no robot has, a `seq` that
+counts its set-delay messages, and `sent_ns` on the host's clock. The receiver reads none of the
+three.
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 24 | 4 | hold_ms | how long to hold each state, in milliseconds; a robot takes more than 2000 as 2000 |
+
 ## Rules
 
 - Every float is finite, and a capsule's `radius` and `speed` are not negative. Senders do not send
@@ -67,5 +101,5 @@ For measuring delay and clock offset between two robots. A ping has no body. A p
   with age.
 - The largest state, 48 joints and 30 capsules, is 1388 bytes.
 - Readers drop messages whose magic, version, kind or model they do not know, and states with more
-  joints or capsules than the limits.
+  joints or capsules than the limits, and views with more entries than the limit.
 - Readers ignore bytes after the end of a message: a later revision of version 1 may append fields.
