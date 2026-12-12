@@ -157,6 +157,7 @@ fn line(message: &Message) -> String {
                 .collect::<String>();
             format!("{header} holds {}{listed}", entries.len())
         }
+        Body::Leave { cell } => format!("{header} leave cell {cell}"),
         Body::Ping => format!("{header} ping"),
         Body::Pong { .. } => format!("{header} pong"),
         Body::SetDelay { hold_ms } => format!("{header} set-delay {hold_ms} ms"),

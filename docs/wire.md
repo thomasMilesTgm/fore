@@ -12,7 +12,7 @@ up. The code is in [`src/wire.rs`](../src/wire.rs).
 | --- | --- | --- | --- |
 | 0 | 4 | magic | `FORE` |
 | 4 | 1 | version | `1` |
-| 5 | 1 | kind | `1` state, `2` ping, `3` pong, `4` view, `5` set-delay |
+| 5 | 1 | kind | `1` state, `2` ping, `3` pong, `4` view, `5` set-delay, `6` leave |
 | 6 | 2 | reserved | zero; readers ignore it |
 | 8 | 4 | robot | sender's id |
 | 12 | 4 | seq | counts up by one per message of the same kind |
@@ -103,3 +103,17 @@ three.
 - Readers drop messages whose magic, version, kind or model they do not know, and states with more
   joints or capsules than the limits, and views with more entries than the limit.
 - Readers ignore bytes after the end of a message: a later revision of version 1 may append fields.
+
+## Leave (kind 6)
+
+The sender has left the named cell beyond its join distance plus hysteresis.
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 24 | 1 | cell | the cell being left |
+| 25 | 3 | reserved | zero; readers ignore it |
+
+LEAVE and state share a sequence counter. Copies sent to several cells share a sequence.
+Repeated LEAVEs retain their original sequence and stamp. A receiver ignores a LEAVE older
+than the last state heard on that cell. Leaving the last heard cell discards the neighbour,
+including its clock and delayed states. Silence alone never discards a neighbour.

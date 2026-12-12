@@ -38,6 +38,8 @@ const KIND_PING: u8 = 2;
 const KIND_PONG: u8 = 3;
 const KIND_VIEW: u8 = 4;
 const KIND_SET_DELAY: u8 = 5;
+const KIND_LEAVE: u8 = 6;
+const LEAVE_LEN: usize = 4;
 
 /// What kind of robot sent a message, which fixes the order of its joints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +166,9 @@ pub struct ViewEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Body {
+    Leave {
+        cell: u8,
+    },
     State(State),
     /// Asks the receiver to answer with a [`Body::Pong`], to measure delay and clock offset.
     Ping,
@@ -185,7 +190,7 @@ pub enum Body {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub robot: u32,
-    /// Counts up by one for each message of the same kind from this sender.
+    /// Counts messages of a kind. State and LEAVE share a counter; per-cell copies share a seq.
     pub seq: u32,
     /// When it was sent, in nanoseconds on the sender's monotonic clock.
     pub sent_ns: u64,
@@ -241,6 +246,7 @@ impl Message {
                 let floats = 8 * state.joints.len() + CAPSULE_LEN * state.capsules.len();
                 (KIND_STATE, STATE_FIXED_LEN + floats)
             }
+            Body::Leave { .. } => (KIND_LEAVE, LEAVE_LEN),
             Body::Ping => (KIND_PING, 0),
             Body::Pong { .. } => (KIND_PONG, PONG_LEN),
             Body::View(entries) => {
@@ -284,6 +290,7 @@ impl Message {
                         .flat_map(|v| v.to_le_bytes())
                 }));
             }
+            Body::Leave { cell } => out.extend_from_slice(&[*cell, 0, 0, 0]),
             Body::Ping => {}
             Body::Pong {
                 ping_sent_ns,
@@ -367,6 +374,11 @@ impl Message {
                 state.check()?;
                 Body::State(state)
             }
+            KIND_LEAVE => {
+                let cell = r.u8()?;
+                r.take::<3>()?;
+                Body::Leave { cell }
+            }
             KIND_PING => Body::Ping,
             KIND_PONG => Body::Pong {
                 ping_sent_ns: u64::from_le_bytes(r.take()?),
@@ -435,6 +447,24 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
+
+    #[test]
+    fn leave_bytes_and_truncation() {
+        let message = Message {
+            robot: 1,
+            seq: 2,
+            sent_ns: 3,
+            body: Body::Leave { cell: 4 },
+        };
+        let bytes = [
+            70, 79, 82, 69, 1, 6, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
+        ];
+        assert_eq!(message.encode().expect("LEAVE encodes"), bytes);
+        assert_eq!(Message::decode(&bytes), Ok(message));
+        (0..bytes.len()).for_each(|end| {
+            assert_eq!(Message::decode(&bytes[..end]), Err(WireError::Truncated));
+        });
+    }
 
     fn arm_state() -> State {
         State {

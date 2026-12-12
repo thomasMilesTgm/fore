@@ -530,7 +530,7 @@ impl Daemon {
                 locked(&self.neighbours).set_hold(hold_ms);
                 count(&counters.set_delays);
             }
-            wire::Body::View(_) => {
+            wire::Body::Leave { .. } | wire::Body::View(_) => {
                 count(&counters.dropped);
             }
         }
