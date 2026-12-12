@@ -128,3 +128,8 @@ tr.fog td { color: var(--muted); }
 }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+#replay-controls { position: fixed; bottom: 66px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; }
+#replay-controls[hidden] { display: none; }
+#replay-controls label { display: flex; align-items: center; gap: 6px; }
+#replay-controls input { width: min(25vw, 240px); }

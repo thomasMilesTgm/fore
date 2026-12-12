@@ -12,8 +12,9 @@
 
 import * as THREE from "three";
 import { Capsules, Fog, TWIN_COLOR, ageColor } from "./cones.js";
+import { playRecording } from "./replay.js";
 import { connect } from "./connection.js";
-import { ModelsMissing, Robots, loadModels } from "./robots.js";
+import { Robots, loadModels } from "./robots.js";
 import { createStage } from "./scene.js";
 import { Labels, createUi } from "./ui.js";
 
@@ -76,7 +77,29 @@ let delayPending = params.has("delay") ? Number(params.get("delay")) : null;
 document.getElementById("follow").checked = following;
 document.getElementById("twins").checked = showTwins;
 
-const link = connect(url, {
+let recorded = false;
+let replayAlpha = 0;
+let replayControl = null;
+let replayFailed = false;
+let link = { send: () => false };
+function replayError(error) {
+  replayFailed = true;
+  from = to = null;
+  ui.setLink("failed", "Replay failed");
+  ui.setNotice({ title: "Could not play recording", lines: [error.message] });
+}
+function prepareFrame(frame) {
+    frame.truthById = new Map(frame.truth.map((robot) => [robot.id, robot]));
+    frame.twinsById = new Map(frame.twins.map((twin) => [twin.id, twin]));
+    frame.viewsByViewer = new Map(frame.views.map((view) => {
+      view.byId = new Map(view.neighbors.map((neighbor) => [neighbor.id, neighbor]));
+      return [view.viewer, view];
+    }));
+}
+const handlers = {
+  onPosition(alpha) { replayAlpha = alpha; },
+  onReplayError: replayError,
+  onSeek() { from = to = null; framesSeen = 0; },
   onState(state) {
     if (state === "closed") {
       everClosed = true;
@@ -100,6 +123,10 @@ const link = connect(url, {
   onError(message) { ui.setNotice({ title: "Command refused", lines: [message] }); },
   onHello(scene) {
     hello = scene;
+    recorded = Boolean(scene.recorded);
+    if (recorded) delayPending = null;
+    document.getElementById("delay").disabled = recorded;
+    document.getElementById("recorded-note").hidden = !recorded;
     built = false;
     from = to = null;
     ui.setLink("waiting", "Connected");
@@ -111,15 +138,17 @@ const link = connect(url, {
     if (start && selected === null) select(start.id);
     build(scene);
   },
-  onFrame(frame) {
-    frame.truthById = new Map(frame.truth.map((robot) => [robot.id, robot]));
-    frame.twinsById = new Map(frame.twins.map((twin) => [twin.id, twin]));
-    frame.viewsByViewer = new Map(frame.views.map((view) => {
-      view.byId = new Map(view.neighbors.map((neighbor) => [neighbor.id, neighbor]));
-      return [view.viewer, view];
-    }));
+  onFrame(frame, next) {
+    prepareFrame(frame);
+    if (next) {
+      prepareFrame(next);
+      from = frame;
+      to = next;
+      readouts(frame);
+      return;
+    }
     frame.at = performance.now();
-    if (to) {
+    if (to && frame.t > to.t) {
       const t = Math.min(1, Math.max(0, (frame.at - to.at) * hello.rate_hz / 1000));
       const blend = (current, previous) => ({ ...current, capsules: current.capsules.map((c, i) => {
         const a = previous?.capsules.length === current.capsules.length ? previous.capsules[i] : c;
@@ -136,33 +165,30 @@ const link = connect(url, {
       from = snapshot;
     } else from = frame;
     to = frame;
-    if (framesSeen++ % FRAMES_PER_READOUT === 0) readouts(frame);
+    if (recorded || framesSeen++ % FRAMES_PER_READOUT === 0) readouts(frame);
     if (delayPending !== null && selected !== null && Number.isFinite(delayPending)) {
       sendDelay(selected, delayPending);
       ui.presetDelay(selected, delayPending);
       delayPending = null;
     }
   },
-});
+};
+const replayUrl = params.get("replay");
+if (replayUrl) {
+  playRecording(replayUrl, handlers).then(control => { replayControl = control; }).catch(replayError);
+} else link = connect(url, handlers);
 
 // Loads the meshes a scene needs and builds its robots. Only the models can fail here.
 async function build(scene) {
-  ui.setNotice({ title: "Loading the robot models…" });
-  try {
-    const missing = Object.keys(scene.models ?? {}).filter((name) => !templates.has(name));
-    for (const [name, template] of await loadModels(missing)) templates.set(name, template);
-  } catch (error) {
-    if (!(error instanceof ModelsMissing)) throw error;
-    ui.setNotice({
-      title: "The robot models are missing",
-      lines: [`Could not load ${error.message}. The models are downloaded, not part of the repository. From the repository root:`],
-      commands: ["scripts/fetch-models"],
-      after: ["Then reload this page."],
-    });
-    return;
-  }
-  if (scene !== hello) return;
+  // Published capsules can be drawn while the optional meshes are still loading.
   robots.reset(scene.robots, templates);
+  built = true;
+  ui.setNotice({ title: "Loading the robot models…" });
+  const missing = Object.keys(scene.models ?? {}).filter((name) => !templates.has(name));
+  for (const [name, template] of await loadModels(missing)) templates.set(name, template);
+  if (scene !== hello || replayFailed) return;
+  robots.reset(scene.robots, templates);
+  document.getElementById("mesh-note").hidden = !robots.list.some(r => r.capsuleOnly);
   built = true;
   ui.setNotice(null);
 }
@@ -174,6 +200,7 @@ function select(id) {
 }
 
 function sendDelay(id, ms) {
+  if (recorded) return;
   link.send({ delay: { robot: id, ms } });
 }
 
@@ -182,7 +209,7 @@ function readouts(frame) {
   ui.update(frame);
   if (built) {
     const quiet = frame.truth.length === 0;
-    ui.setLink(quiet ? "waiting" : "live", quiet ? "Connected · no robot heard yet" : hello.simulated ? "Live · simulated robots" : "Live · QNX nodes");
+    ui.setLink(quiet ? "waiting" : "live", recorded ? "Recorded run" : quiet ? "Connected · no robot heard yet" : hello.simulated ? "Live · simulated robots" : "Live · QNX nodes");
     ui.setNotice(quiet ? {
       title: "Connected, but no robot has been heard",
       lines: ["The bridge is listening on the nodes' network and nothing is publishing ground truth. Start the robots on the QNX nodes (SETUP.md), or see the whole thing with simulated robots:"],
@@ -230,7 +257,7 @@ function draw(now, dt) {
   capsules.begin();
   fog.begin();
   if (built && to) {
-    const t = Math.min(1, Math.max(0, (now - to.at) * (hello.rate_hz ?? 20) / 1000));
+    const t = replayUrl ? replayAlpha : Math.min(1, Math.max(0, (now - to.at) * (hello.rate_hz ?? 20) / 1000));
     robots.pose(from, to, t);
     const view = selected === null ? undefined : to.viewsByViewer.get(selected);
     const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
@@ -305,6 +332,10 @@ stage.renderer.setAnimationLoop(() => {
     draw(now, (now - last) / 1000);
   } catch (error) {
     // One bad frame must not stop the picture; say so once.
+    if (replayUrl) {
+      if (replayControl) replayControl.stop(error);
+      else replayError(error);
+    }
     if (!failed) console.error("fore viewer: could not draw a frame", error);
     failed = true;
   }

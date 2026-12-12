@@ -1,6 +1,7 @@
 // The robots as their real meshes, posed from ground truth.
 
 import * as THREE from "three";
+import { capsuleRobot } from "./capsule-robot.js";
 import URDFLoader from "urdf-loader";
 
 // The models are fetched by scripts/fetch-models and served beside the page. Colours and the
@@ -41,10 +42,11 @@ export async function loadModels(names) {
   const templates = new Map();
   for (const name of names) {
     if (!MODELS[name]) {
-      console.warn(`fore viewer: no meshes for model "${name}"; its robots are not drawn`);
+      console.warn(`fore viewer: no meshes for model "${name}"; using published capsules`);
       continue;
     }
-    templates.set(name, await loadModel(name));
+    try { templates.set(name, await loadModel(name)); }
+    catch (error) { if (!(error instanceof ModelsMissing)) throw error; }
   }
   return templates;
 }
@@ -73,10 +75,9 @@ export class Robots {
     this.byId.clear();
     for (const info of robots) {
       const template = templates.get(info.model);
-      if (!template) continue;
-      const { color, height, girth } = MODELS[info.model];
+      const { color, height, girth } = MODELS[info.model] ?? MODELS.rebot_arm;
       const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.15 });
-      const root = template.clone();
+      const root = template ? template.clone() : capsuleRobot(material);
       root.traverse((o) => {
         if (o.isMesh) { o.material = material; o.castShadow = false; o.receiveShadow = true; }
       });
@@ -99,7 +100,7 @@ export class Robots {
       shadowProxy.visible = false;
       this.world.add(root, handle, shadowProxy);
       const robot = {
-        id: info.id, name: info.name, model: info.model, color, height, root, handle, shadowProxy, material,
+        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, handle, shadowProxy, material,
         look: "solid", stale: false, heard: false, cell: info.cell,
         // Where it stands now, in the data's frame.
         x: 0, y: 0,
@@ -121,11 +122,21 @@ export class Robots {
       if (!b) continue;
       robot.x = lerp(a.pose.x, b.pose.x, t);
       robot.y = lerp(a.pose.y, b.pose.y, t);
-      robot.root.position.set(robot.x, robot.y, b.pose.z);
-      robot.root.rotation.z = lerpAngle(a.pose.yaw, b.pose.yaw, t);
+      if (robot.capsuleOnly) {
+        const current = to.twinsById.get(robot.id)?.capsules ?? [];
+        const previous = from.twinsById.get(robot.id)?.capsules ?? [];
+        robot.root.updateCapsules(current.map((c, i) => {
+          const before = previous.length === current.length ? previous[i] : c;
+          return { a: c.a.map((v, j) => lerp(before.a[j], v, t)),
+            b: c.b.map((v, j) => lerp(before.b[j], v, t)), radius: lerp(before.radius, c.radius, t) };
+        }));
+      } else {
+        robot.root.position.set(robot.x, robot.y, b.pose.z);
+        robot.root.rotation.z = lerpAngle(a.pose.yaw, b.pose.yaw, t);
+      }
       robot.handle.position.set(robot.x, robot.y, robot.height / 2);
       robot.shadowProxy.position.copy(robot.handle.position);
-      for (const name in b.joints) {
+      for (const name of robot.capsuleOnly ? [] : Object.keys(b.joints)) {
         const before = a.joints[name];
         robot.root.setJointValue(name, before === undefined ? b.joints[name] : lerp(before, b.joints[name], t));
       }
@@ -138,7 +149,7 @@ export class Robots {
     const truthById = new Map(frame.truthById);
     for (const robot of this.list) {
       const truth = truthById.get(robot.id);
-      if (!truth || !robot.heard) continue;
+      if (!truth || !robot.heard || robot.capsuleOnly) continue;
       truthById.set(robot.id, { ...truth,
         pose: { x: robot.x, y: robot.y, z: robot.root.position.z, yaw: robot.root.rotation.z },
         joints: Object.fromEntries(Object.keys(truth.joints).map(name => [name, robot.root.joints[name].jointValue[0]])),

@@ -37,6 +37,7 @@
   <header class="panel" id="title">
     <h1>Fore!</h1>
     <p>Every robot owns its twin. No central coordinator.</p>
+    <p id="mesh-note" class="hint" hidden>Meshes unavailable · showing published capsules.</p>
     <p id="link"><span class="dot" id="link-dot"></span><span id="link-text">Loading</span></p>
   </header>
 
@@ -83,6 +84,7 @@
   <section class="panel" id="view" aria-label="The selected robot's view" hidden>
     <h2 id="view-title">View</h2>
     <label for="delay">Injected delay <output id="delay-value" class="num" for="delay">0 ms</output></label>
+    <p id="recorded-note" class="hint" hidden>Recorded run · delay is read-only.</p>
     <input id="delay" type="range" min="0" max="200" step="5" value="0" list="delay-ticks">
     <datalist id="delay-ticks"><option value="0"><option value="50"><option value="100"><option value="150"><option value="200"></datalist>
     <div class="ticks" aria-hidden="true"><span>0</span><span>50</span><span>100</span><span>150</span><span>200 ms</span></div>
@@ -109,6 +111,12 @@
   <span class="num" id="stats"></span>
 </div>
 
+<div class="panel" id="replay-controls" hidden aria-label="Recording playback">
+  <button id="replay-play" type="button">Pause</button>
+  <label>Time <input id="replay-time" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <output id="replay-stamp" class="num"></output>
+  <label>Speed <select id="replay-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+</div>
 <div id="announcements" role="status" class="sr-only"></div>
 <div class="panel" id="notice" role="status">Loading the viewer…</div>
 

@@ -5,18 +5,119 @@ const RETRY_MS = 1500;
 // The bridge sends 20 frames a second; this long without one means it has stalled.
 const SILENT_MS = 2000;
 
-const isList = Array.isArray;
-const wellFormed = (frame) =>
-  Number.isFinite(frame.t) && isList(frame.truth) && isList(frame.twins) && isList(frame.views) &&
-  isList(frame.violations) && typeof frame.metrics === "object" && frame.metrics !== null;
-
-const validHello = (s) => s && typeof s === "object" &&
-  s.models && typeof s.models === "object" && !Array.isArray(s.models) &&
-  Object.values(s.models).every(m => m && isList(m.joints) && m.joints.every(x => typeof x === "string") && isList(m.links) && m.links.every(x => typeof x === "string")) &&
-  isList(s.robots) && s.robots.every(r => r && Number.isInteger(r.id) && typeof r.name === "string" && Object.hasOwn(s.models, r.model) && Number.isInteger(r.cell)) &&
-  new Set(s.robots.map(r => r.id)).size === s.robots.length &&
-  isList(s.cells) && s.cells.every(c => c && Number.isInteger(c.id) && typeof c.name === "string" && [c.x,c.y,c.w,c.d].every(Number.isFinite)) &&
-  Number.isFinite(s.rate_hz) && s.rate_hz > 0 && Number.isFinite(s.max_delay_ms) && s.max_delay_ms >= 0;
+const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const number = Number.isFinite;
+const positive = v => number(v) && v >= 0;
+const rate = v => number(v) && v > 0;
+const uint = v => Number.isInteger(v) && v >= 0;
+const string = v => typeof v === "string";
+const bool = v => typeof v === "boolean";
+const nullable = v => v === null || number(v);
+const optional_positive = v => v === undefined || positive(v);
+const vector = v => Array.isArray(v) && v.length === 3 && v.every(number);
+const status = v => v === "live" || v === "stale";
+const numbers = v => object(v) && Object.values(v).every(number);
+const models = v => object(v) && Object.values(v).every(model);
+const strings = v => Array.isArray(v) && v.every(string);
+const uints = v => Array.isArray(v) && v.every(uint);
+const capsules = v => Array.isArray(v) && v.every(capsule);
+const neighbors = v => Array.isArray(v) && v.every(neighbor);
+const truths = v => Array.isArray(v) && v.every(truth);
+const twins = v => Array.isArray(v) && v.every(twin);
+const views = v => Array.isArray(v) && v.every(view);
+const violations = v => Array.isArray(v) && v.every(violation);
+const robots = v => Array.isArray(v) && v.every(robot);
+const cells = v => Array.isArray(v) && v.every(cell);
+const pose = v => object(v) &&
+  number(v.x) &&
+  number(v.y) &&
+  number(v.z) &&
+  number(v.yaw);
+const capsule = v => object(v) &&
+  vector(v.a) &&
+  vector(v.b) &&
+  positive(v.radius) &&
+  optional_positive(v.speed);
+const robot = v => object(v) &&
+  uint(v.id) &&
+  string(v.name) &&
+  string(v.model) &&
+  uint(v.cell);
+const cell = v => object(v) &&
+  uint(v.id) &&
+  string(v.name) &&
+  number(v.x) &&
+  number(v.y) &&
+  number(v.w) &&
+  number(v.d);
+const model = v => object(v) &&
+  strings(v.joints) &&
+  strings(v.links);
+const neighbor = v => object(v) &&
+  uint(v.id) &&
+  uint(v.seq) &&
+  bool(v.bounded) &&
+  nullable(v.age_ms) &&
+  nullable(v.delay_ms) &&
+  positive(v.injected_ms) &&
+  nullable(v.gap_mm) &&
+  capsules(v.capsules);
+const view = v => object(v) &&
+  uint(v.viewer) &&
+  neighbors(v.neighbors);
+const twin = v => object(v) &&
+  uint(v.id) &&
+  uint(v.seq) &&
+  capsules(v.capsules);
+const truth = v => object(v) &&
+  uint(v.id) &&
+  string(v.name) &&
+  string(v.model) &&
+  uint(v.cell) &&
+  uints(v.members) &&
+  status(v.status) &&
+  pose(v.pose) &&
+  numbers(v.joints);
+const violation = v => object(v) &&
+  uint(v.viewer) &&
+  uint(v.robot) &&
+  string(v.link) &&
+  uint(v.count) &&
+  number(v.worst_mm) &&
+  number(v.last_t);
+const metrics = v => object(v) &&
+  uint(v.cap_passed) &&
+  uint(v.cap_uncertain) &&
+  uint(v.leaves) &&
+  uint(v.belief_violations) &&
+  uint(v.belief_uncertain) &&
+  uint(v.belief_passed) &&
+  uint(v.dropped) &&
+  uint(v.checked) &&
+  uint(v.violations) &&
+  uint(v.centre_line_violations) &&
+  uint(v.unchecked) &&
+  uint(v.messages_per_s) &&
+  uint(v.invalid) &&
+  nullable(v.worst_margin_mm);
+const frame = v => object(v) &&
+  positive(v.t) &&
+  truths(v.truth) &&
+  twins(v.twins) &&
+  views(v.views) &&
+  metrics(v.metrics) &&
+  violations(v.violations);
+const hello = v => object(v) &&
+  models(v.models) &&
+  robots(v.robots) &&
+  cells(v.cells) &&
+  rate(v.rate_hz) &&
+  positive(v.max_delay_ms);
+export const wellFormed = v => frame(v) && v.views.every(view =>
+  view.neighbors.every(n => !n.bounded || positive(n.age_ms)));
+export const validHello = v => hello(v) &&
+  v.robots.every(r => Object.hasOwn(v.models, r.model)) &&
+  new Set(v.robots.map(r => r.id)).size === v.robots.length;
 
 // handlers: onState("connecting" | "open" | "silent" | "closed"), onHello(scene), onFrame(frame).
 // Returns { send(command) }, which is true when the command left.
