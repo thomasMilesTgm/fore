@@ -63,8 +63,8 @@ Each one ends with something that runs, committed.
 - [x] Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
 - [x] Script that fetches the arm and humanoid meshes from their upstream repos
   (`scripts/fetch-models`). Uses the DM arm: the RS arm's original model has no upstream licence.
-- [x] Viewer skeleton: both robots rendered and moving from a mock stream (`viewer/`,
-  `scripts/viewer`). The mock humanoid gait is rough; real motion comes from `fore-robot`.
+- [x] Viewer: five robots from the bridge, live or simulated (`viewer/`, `scripts/viewer`).
+  Ground truth, neighbor views and cap and belief checks share the same stream.
 
 ### M1: two arms, live (Sunday)
 
@@ -74,8 +74,10 @@ Each one ends with something that runs, committed.
   `src/clock.rs`). Each reviewed by a clean reviewer; see `docs/design.md`.
 - [x] QNX pieces: a publish ticker on a timer pulse, the query channel over native message passing
   by name, shared UDP sockets (`src/rt.rs`, `src/local.rs`, `src/net.rs`), proven on the VMs by
-  `examples/qnx_ipc.rs`. Review in progress.
-- [ ] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM.
+  `examples/qnx_ipc.rs`. Reviewed; the controller always gets control back within its timeout.
+- [x] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM
+  (`scripts/demo start`). Arms slow and stop as the gap closes; a robot whose daemon dies holds
+  position. Review in progress.
 - [ ] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view.
 - **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
 
