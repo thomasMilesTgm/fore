@@ -220,3 +220,31 @@ Validation commands: `cargo fmt --check`, `cargo clippy --all-targets`,
 Formatting and both Clippy modes pass without warnings. Default tests pass 171 with one ignored;
 bridge tests pass 225 with two ignored. The separate allocation test passes. Node passes six
 checks, including margin formatting, claim wording and the historical recording's captions.
+
+## Hosted golf demo recording (13 December 2026)
+
+The committed `viewer/recordings/demo.jsonl.gz` records five robots on two QNX nodes with
+`golf_simulation` geometry. Its hello identifies `golf_displacement` claim checks. There are
+2,336 frames at 20 Hz, spanning 116.75 seconds, plus one hello line: 2,337 lines total.
+The gzip file is 4,861,786 bytes (4.86 MB), decoding to 56,512,994 bytes.
+
+The frames first show 120 ms of injected receive delay at arm-a1 (robot 1) at 41.75 seconds,
+and zero injected delay again at 84.30 seconds. Caption times follow the recorded humanoid
+membership and cell transitions, including hand-overs while delay is on.
+
+| Final counter | Result |
+| --- | --- |
+| Claim checks | 2,598,850 |
+| Cap passed | 2,597,902 |
+| Certificate failures | 0 |
+| Unchecked | 18 |
+| Cap uncertain | 948 |
+| Belief passed | 2,596,610 |
+| Belief violations | 0 |
+| Belief uncertain | 1,664 |
+| Worst cap margin | 0.00012634111207354692 mm |
+| Invalid or dropped inputs | 0 |
+
+These are the recording's sampled checks under the geometry, speed and clock assumptions,
+not a continuous-motion proof. The closing caption states zero certificate failures in
+2,598,850 claim checks. Earlier measurements above describe separate runs.
