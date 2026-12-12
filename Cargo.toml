@@ -9,6 +9,7 @@ anyhow = "1.0.105"
 golf = "0.2.0"
 golf_simulation = "0.1.0"
 roxmltree = "0.21"
+flate2 = { version = "1.1", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 socket2 = { version = "0.6", features = ["all"] }
@@ -21,7 +22,7 @@ libc = "0.2"
 # The host's bridge to the viewer. Behind a feature so that its dependencies never reach the QNX
 # build.
 [features]
-bridge = ["dep:serde", "dep:serde_json", "dep:tungstenite"]
+bridge = ["dep:flate2", "dep:serde", "dep:serde_json", "dep:tungstenite"]
 
 [[bin]]
 name = "fore-robot"

@@ -33,6 +33,12 @@ use fore::bridge::world::World;
 use fore::net;
 use fore::time::now_ns;
 
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn stop_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
 const USAGE: &str = "\
 usage: fore-bridge [options]
 
@@ -45,6 +51,9 @@ usage: fore-bridge [options]
   --port N               the viewer's WebSocket port, on 127.0.0.1 (default 8124)
   --arm-urdf PATH        default models/rebot_arm/urdf/ReBot_Arm_DM.urdf
   --humanoid-urdf PATH   default models/rpo/urdf/rpo.urdf
+  --record FILE          record served frames as gzip JSON lines
+  --record-hz N          recording rate, 1 to 20 Hz (default 20)
+  --replay FILE          loop a recording without models or robots
   --quiet                no status line each second
   --help                 this text";
 
@@ -56,6 +65,8 @@ const DEFAULT_HUMANOID_URDF: &str = "models/rpo/urdf/rpo.urdf";
 
 use fore::time::NANOSECONDS_PER_SECOND;
 const FRAME_PERIOD_NS: u64 = NANOSECONDS_PER_SECOND / FRAME_RATE_HZ as u64;
+const REPLAY_INPUT_CAPACITY: usize = 64;
+const REPLAY_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const LOG_PERIOD_NS: u64 = NANOSECONDS_PER_SECOND;
 
 struct Options {
@@ -68,6 +79,9 @@ struct Options {
     arm_urdf: PathBuf,
     humanoid_urdf: PathBuf,
     quiet: bool,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    record_hz: u32,
 }
 
 impl Options {
@@ -83,6 +97,9 @@ impl Options {
             arm_urdf: DEFAULT_ARM_URDF.into(),
             humanoid_urdf: DEFAULT_HUMANOID_URDF.into(),
             quiet: false,
+            record: None,
+            replay: None,
+            record_hz: FRAME_RATE_HZ,
         };
         while let Some(flag) = arguments.next() {
             let mut value = || {
@@ -91,6 +108,9 @@ impl Options {
                     .with_context(|| format!("{flag} needs a value"))
             };
             match flag.as_str() {
+                "--record" => options.record = Some(value()?.into()),
+                "--replay" => options.replay = Some(value()?.into()),
+                "--record-hz" => options.record_hz = parsed(&flag, &value()?)?,
                 "--simulate" => options.simulate = true,
                 "--quiet" => options.quiet = true,
                 "--help" | "-h" => return Ok(None),
@@ -116,6 +136,12 @@ impl Options {
         }
         if options.fault.is_some() && !options.simulate {
             bail!("--fault only works with --simulate: the bridge cannot make a real robot speed");
+        }
+        if !(1..=FRAME_RATE_HZ).contains(&options.record_hz) {
+            bail!("--record-hz must be 1 to 20");
+        }
+        if options.replay.is_some() && (options.record.is_some() || options.simulate) {
+            bail!("--replay cannot be combined with --record or --simulate");
         }
         Ok(Some(options))
     }
@@ -158,6 +184,17 @@ fn run() -> anyhow::Result<()> {
         println!("{USAGE}");
         return Ok(());
     };
+    // SAFETY: the handler only stores an atomic flag and has the C signal signature.
+    unsafe {
+        libc::signal(libc::SIGINT, stop_signal as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            stop_signal as *const () as libc::sighandler_t,
+        );
+    }
+    if let Some(path) = &options.replay {
+        return replay(path, options.port);
+    }
     let urdf = |path: &PathBuf| {
         fs::read_to_string(path).with_context(|| {
             format!(
@@ -214,6 +251,17 @@ fn run() -> anyhow::Result<()> {
     let hello = serde_json::to_string(&world.hello(options.simulate, options.fault))
         .context("could not write the hello message")?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    let mut recorder = options
+        .record
+        .as_ref()
+        .map(|path| {
+            fore::bridge::recording::Recorder::new(
+                fs::File::create(path)?,
+                &hello,
+                options.record_hz,
+            )
+        })
+        .transpose()?;
     let server = Server::start(address, hello, to_main)?;
     eprintln!(
         "fore-bridge: viewers connect to ws://localhost:{}",
@@ -221,7 +269,7 @@ fn run() -> anyhow::Result<()> {
     );
 
     let (mut next_frame_ns, mut next_log_ns) = (0, LOG_PERIOD_NS);
-    loop {
+    while !STOP.load(Ordering::Relaxed) {
         let now = clock();
         let mut wake_ns = next_frame_ns.min(next_log_ns);
         if let Source::Simulated(simulation) = &mut source {
@@ -231,11 +279,16 @@ fn run() -> anyhow::Result<()> {
         if now >= next_frame_ns {
             let mut frame = world.frame(now);
             frame.metrics.dropped = dropped.load(Ordering::Relaxed);
-            let viewers = match server.connected() {
-                0 => 0,
-                _ => server
-                    .broadcast(serde_json::to_string(&frame).context("could not write a frame")?),
+            let value = serde_json::to_value(&frame)?;
+            let text = if recorder.is_some() {
+                fore::bridge::recording::rounded(value).to_string()
+            } else {
+                value.to_string()
             };
+            if let Some(recorder) = &mut recorder {
+                recorder.frame(now, &text)?;
+            }
+            let viewers = server.broadcast(text);
             // On the period's own beat, so that frames do not drift against what they show.
             next_frame_ns += FRAME_PERIOD_NS * ((now - next_frame_ns) / FRAME_PERIOD_NS + 1);
             if now >= next_log_ns {
@@ -271,6 +324,40 @@ fn run() -> anyhow::Result<()> {
             Err(RecvTimeoutError::Disconnected) => bail!("every input thread has stopped"),
         }
     }
+    if let Some(recorder) = recorder {
+        recorder.finish()?;
+    }
+    Ok(())
+}
+
+fn replay(path: &PathBuf, port: u16) -> anyhow::Result<()> {
+    let recording = fore::bridge::recording::Recording::read(fs::File::open(path)?)?;
+    let mut hello: serde_json::Value = serde_json::from_str(&recording.hello)?;
+    hello["hello"]["recorded"] = true.into();
+    let (sender, inputs) = mpsc::sync_channel(REPLAY_INPUT_CAPACITY);
+    let server = Server::start(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        hello.to_string(),
+        Inputs {
+            sender,
+            dropped: Default::default(),
+        },
+    )?;
+    let start = std::time::Instant::now();
+    let mut previous = None;
+    while !STOP.load(Ordering::Relaxed) {
+        let elapsed = start.elapsed().as_secs_f64();
+        let index = recording.frame_at(elapsed);
+        let position = (index, (elapsed / recording.duration()) as u64);
+        if previous != Some(position) {
+            server.broadcast(recording.frames[index].1.clone());
+            previous = Some(position);
+        }
+        if let Ok(Input::Command { reply, .. }) = inputs.recv_timeout(REPLAY_POLL_INTERVAL) {
+            let _ = reply.try_send(r#"{"error":"recorded run"}"#.to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn set_delay(source: &mut Source, world: &World, command: DelayCommand) -> anyhow::Result<()> {

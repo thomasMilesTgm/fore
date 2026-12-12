@@ -14,6 +14,7 @@ use crate::wire::ViewEntry;
 pub mod check;
 pub mod frame;
 pub mod live;
+pub mod recording;
 pub mod scene;
 pub mod server;
 pub mod sim;
