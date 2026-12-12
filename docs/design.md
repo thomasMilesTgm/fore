@@ -20,6 +20,7 @@ One crate, `fore`. Library modules, each with its own unit tests:
 
 | Module | Holds |
 | --- | --- |
+| `cells` | Reach-derived cell regions and hysteretic membership. |
 | `wire` | Messages between robots and their encoding. |
 | `time` | The monotonic clock in nanoseconds. |
 | `kinematics` | A robot's joints read from its URDF, and forward kinematics. |
@@ -73,8 +74,8 @@ instrumentation too: each lists the neighbor states the robot holds and the age 
 `fore-robot` and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
 the joint state it was computed from. Age then counts from when the joints were sampled.
 
-A robot subscribes to the cell groups its query region touches. For an arm that is its own cell. The
-humanoid subscribes to the cell it is in and the one it is walking toward.
+Every robot publishes to and subscribes to the cells selected by the reach rule below. A fixed
+arm has zero base speed, but its full reach can still touch more than one cell.
 
 ### Robot ids
 
@@ -87,6 +88,83 @@ humanoid subscribes to the cell it is in and the one it is walking toward.
 | 10 | humanoid-1 | roboto_origin humanoid | A, then B | walks y = −0.8 between x = −2.5 and 2.5 |
 
 Each program takes these on its command line; nothing is discovered centrally.
+
+## Hand-over between cells
+
+A robot never heard is in the fog: neither the claim nor the controller covers it. Silence from
+an already heard robot keeps its growing cone indefinitely. Only an explicit LEAVE, or the
+receiver itself leaving the cell, removes that cell from the neighbour's heard-cell set.
+When the last cell goes, the daemon discards the neighbour, its clock and delayed states.
+A newly heard neighbour is pinged immediately and is untrusted until its clock is bounded.
+
+`cells` holds the demo's shared floor regions. Each rectangle encloses the original outline and
+both fixed arms' full reach from their deployed bases. Reach sums the lengths of the URDF chain,
+maximum prismatic travel, and link capsule extent, including rounding allowance. This 3D bound
+also bounds horizontal reach in every joint pose. The checked-in kinematic URDFs are extracts
+from the two upstream models; the deployed geometry must agree with them. Mobile visitors do
+not redefine a cell's region: their own full body reach expands their membership threshold.
+This configuration supports fixed residents and mobile visitors, not arbitrary roaming fleets.
+
+Let R be a cell region, r the visitor's full body reach from its base, and v its base speed cap.
+Every publish tick selects membership from the pose of the state being published:
+
+- Join when distance(base, R) ≤ r + v × (JOIN_LEAD + SAMPLE_RESERVE).
+- Keep membership until that distance exceeds the join threshold plus HYSTERESIS.
+- JOIN_LEAD is 1 s, SAMPLE_RESERVE is 120 ms, and HYSTERESIS is 0.25 m.
+- Join the listening group before publishing. Send identical-sequence states to every member
+  cell, changing only the cell field. On departure send five LEAVEs, one per publish tick.
+  Cancel remaining repeats if the robot rejoins. Failed sends count as lost datagrams.
+
+Explicit `--listen-cell` subscriptions remain joined even after publishing membership ends.
+A fixed resident also keeps its configured home cell. These additional subscriptions are
+conservative; the demo needs no explicit extra listeners.
+
+Distance to a closed region changes by no more than the distance the base moves. The body's
+pose-independent reach already covers joint motion and yaw. With sample age plus time until
+the next membership update bounded by 120 ms, the reserve ensures membership is active whenever
+any body point could reach R within JOIN_LEAD. After departure the hysteresis gives additional
+separation. On return the same join rule applies. Tests drive the real walk in both directions,
+update at publish frequency, and check coverage at every control step against both computed
+regions. They also check one join and departure per traverse and overlap in the middle.
+
+This argument depends on all of the following, in addition to the cone and clock assumptions:
+
+- Robot geometry, base locations, world coordinates, speed caps and cell tables agree across
+  all daemons. Fixed residents cannot move their bases outside the configured regions.
+- The actual body obeys the reach bound and base speed cap, including during faults and stops.
+- Decisions require a sample at most 100 ms old at decision time and effective membership
+  updates at most 20 ms apart; an older sample keeps current membership.
+  Missing that next update still invalidates the coverage premise; Linux provides no scheduling
+  guarantee, and keeping membership cannot discover a cell never joined.
+- At least one state reaches each relevant listener within JOIN_LEAD after each sender-listener
+  overlap becomes active in a shared cell, including a listener joining an existing publisher
+  and either participant rejoining later.
+  This includes scheduling, send failures, network transit, packet loss, and receive backlog.
+  An injected hold still registers a neighbour immediately as untrusted. Unbounded packet loss
+  cannot satisfy this discovery guarantee; multicast membership alone is not a delivery proof.
+- Startup is coordinated: robots remain stationary until every relevant daemon is listening and
+  has received initial states. Restarting a daemon requires the same barrier. `NoNeighbours`
+  alone is not a startup clearance certificate, and the demo does not enforce this barrier.
+- LEAVE and state sequences are ordered within a run. A delayed LEAVE older than the last state
+  on that cell is ignored. Runs must not overlap, sequence wrap must not occur during a run,
+  and old packets must drain before robot IDs are reused after restart. There is no session ID.
+- Senders are trusted: a forged current-sequence LEAVE can remove the last heard cell and make
+  the controller ignore that robot.
+- LEAVE is sent only beyond the departure threshold. All copies lost retains an unnecessarily
+  large cone, which is conservative. A newly joined state must be delivered before a returning
+  visitor reaches a cell; otherwise it can still be in the fog there.
+- Fixed residents also apply the reach rule, with zero base speed. The conservative regions
+  overlap: arms 2 and 3 must publish to both cells, while arms 1 and 4 use their own. Keeping
+  every arm in its home cell would violate the stated membership invariant. Mobile-mobile
+  encounters outside any shared member cell require broader region coverage.
+
+The bridge tracks observed memberships from state and LEAVE, while its neighbour views remain
+actual daemon reports. It cannot infer which daemon received a particular LEAVE; the next view
+shows the resulting removal. `truth.cell` is the nearest cell centre to the base, including in the
+corridor; `truth.members` lists publishing cells observed by the bridge. The viewer lights these
+cells and briefly marks joins and departures in the selected robot's neighbour table.
+The simulation uses the same region and membership rule, and delivers states, ordered per-cell
+LEAVEs and ping/pong exchanges through `twin::Neighbours`, including its injected hold.
 
 ## Capsules and cones
 
@@ -154,7 +232,9 @@ The bound holds while all of these do:
 - Every time a robot reads its own clock for the table of neighbors is taken no earlier than the
   latest it has used, so a reading that comes late through a lock never makes an age smaller.
 - Messages are not authenticated: any host on the network can forge a neighbor's states or
-  pongs. That is acceptable on the demo's closed network.
+  pongs or LEAVEs. A forged current-sequence LEAVE can remove the last heard cell and make the
+  controller ignore that robot. The hand-over argument assumes trusted senders on the demo's
+  closed network.
 
 ## Publishing on QNX
 
@@ -225,7 +305,7 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
 { "hello": {
     "models": { "rebot_arm": { "joints": ["joint1", "…"], "links": ["base_link", "…"] } },
     "robots": [ { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0 } ],
-    "cells": [ { "id": 0, "name": "CELL A", "x": -1.3, "y": 0, "w": 1.9, "d": 1.5 } ],
+    "cells": [ { "id": 0, "name": "CELL A", "x": -1.3, "y": 0, "w": 3.189, "d": 2.389 } ],
     "rate_hz": 20, "max_delay_ms": 200, "simulated": false, "fault": null } }
 ```
 
@@ -237,7 +317,7 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
 {
   "t": 12.34,
   "truth": [
-    { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0, "status": "live",
+    { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0, "members": [0], "status": "live",
       "pose": { "x": -1.7, "y": 0, "z": 0, "yaw": 0 }, "joints": { "joint1": 0.1 } }
   ],
   "twins": [
