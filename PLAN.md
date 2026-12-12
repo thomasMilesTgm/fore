@@ -69,9 +69,14 @@ Each one ends with something that runs, committed.
 ### M1: two arms, live (Sunday)
 
 - [x] Wire format (`src/wire.rs`, `docs/wire.md`).
-- [ ] `fored` publishing and receiving, capsule cones, `dt` estimation.
-- `fore-robot` driving one arm per VM.
-- `fore-bridge` feeding the viewer.
+- [x] Library under the twin: kinematics from the URDF, capsule cones with a top speed per link, an
+  upper bound on message age from ping and pong (`src/kinematics.rs`, `src/cone.rs`,
+  `src/clock.rs`). Each reviewed by a clean reviewer; see `docs/design.md`.
+- [x] QNX pieces: a publish ticker on a timer pulse, the query channel over native message passing
+  by name, shared UDP sockets (`src/rt.rs`, `src/local.rs`, `src/net.rs`), proven on the VMs by
+  `examples/qnx_ipc.rs`. Review in progress.
+- [ ] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM.
+- [ ] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view.
 - **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
 
 ### M2: the full story (Monday)
