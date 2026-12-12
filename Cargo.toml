@@ -16,3 +16,6 @@ libc = "0.2"
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
 [profile.release]
 strip = true
+
+[dev-dependencies]
+anyhow = "1.0.105"
