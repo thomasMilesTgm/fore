@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Serve the viewer and the fetched robot models on http://localhost:8123/
+#
+#   scripts/viewer [port]     the port defaults to 8123
+#
+# Fetches the models first if they are missing or out of date (scripts/fetch-models). Needs
+# python3. Only viewer/ is served, which reaches the models through the link viewer/models.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+
+die() { echo "viewer: $*" >&2; exit 1; }
+
+port=${1:-8123}
+[[ $port =~ ^[0-9]+$ ]] || die "bad port: $port (usage: scripts/viewer [port])"
+command -v python3 >/dev/null || die "python3 not found (it serves the page)"
+"$root/scripts/fetch-models"
+[ -d "$root/viewer/models/" ] || die "viewer/models is not a link to the models directory"
+
+# Try the port first: python reports one in use with a long traceback.
+python3 - "$port" <<'EOF' || die "cannot listen on port $port (is it in use? try: scripts/viewer $((10#$port + 1)))"
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except (OSError, OverflowError):
+    sys.exit(1)
+EOF
+
+echo "viewer: http://localhost:$port/"
+exec python3 -m http.server "$port" --bind 127.0.0.1 --directory "$root/viewer"

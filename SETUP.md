@@ -104,3 +104,19 @@ ssh -i vms/id_ed25519 root@<node2-ip> '/data/net_smoke send <node1-ip>:9000'
 ```
 
 It should print `tcp ok` and `udp ok`.
+
+## 7. Open the viewer
+
+The viewer is a web page. It needs the robot models, which are downloaded from their own projects
+and are not part of this repository. `scripts/viewer` fetches them itself on its first run (about
+74 MB into `models/`, with `scripts/fetch-models`), then serves the page:
+
+```bash
+scripts/viewer            # serves http://localhost:8123/
+scripts/viewer 9001       # or on another port
+```
+
+Open the URL it prints. The page does not work when opened as a file.
+
+For now it shows made-up motion, labelled "mock data", and loads its 3D libraries from a CDN, so it
+needs an internet connection.

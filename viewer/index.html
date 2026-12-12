@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fore! viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.1/src/URDFLoader.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene" aria-label="3D view of the robots"></canvas>
+
+<header class="panel" id="title">
+  <h1>Fore!</h1>
+  <p>Every robot owns its twin. No central coordinator.</p>
+</header>
+
+<aside class="panel" id="status" aria-live="polite">
+  <div><span class="k">Source</span><span class="v" id="source">connecting</span></div>
+  <div><span class="k">Time</span><span class="v num" id="clock">0.0 s</span></div>
+  <div><span class="k">Robots</span><span class="v num" id="count">0</span></div>
+</aside>
+
+<div class="panel" id="notice" role="status">Loading robot models…</div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
