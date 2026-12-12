@@ -2,7 +2,7 @@
 # Run fore's robots on the QNX nodes.
 #
 #   scripts/demo build             build fored and fore-robot for QNX (release)
-#   scripts/demo push              copy both programs and the robots' URDFs to /data on each node
+#   scripts/demo push              copy both programs and the robots' geometry to /data on each node
 #   scripts/demo start [layout]    stop whatever runs, then start every robot of a layout
 #                                  (default: arms)
 #   scripts/demo stop              stop every fored and fore-robot on each node
@@ -77,8 +77,8 @@ END
 
 urdf_of() {
     case $1 in
-    rebot-arm) echo /data/ReBot_Arm_DM.urdf ;;
-    rpo) echo /data/rpo.urdf ;;
+    rebot-arm) echo /data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf ;;
+    rpo) echo /data/models/rpo/urdf/rpo.urdf ;;
     *) die "no URDF for model $1" ;;
     esac
 }
@@ -134,8 +134,10 @@ push)
     done
     for urdf in "${urdfs[@]}"; do
         [ -f "$urdf" ] || die "$urdf is missing (scripts/fetch-models)"
-        files+=("$urdf")
     done
+    archive=$root/target/demo-models.tar
+    python3 "$root/scripts/model-files" --archive "$archive" "${urdfs[@]}"
+    files+=("$archive")
     for node in "${nodes[@]}"; do
         # A program that has just stopped keeps its file busy for a moment: try for a few seconds,
         # and show what went wrong the last time.
@@ -147,6 +149,8 @@ push)
             fi
             sleep 1
         done
+        "$vm" ssh "$node" 'mkdir -p /data/models &&
+            tar -xf /data/demo-models.tar -C /data/models' </dev/null
         echo "pushed to $node"
     done
     ;;
@@ -185,8 +189,8 @@ start)
             [ -x /data/fored ] && [ -x /data/fore-robot ] && [ -f $urdf ] ||
                 { echo 'the programs or the URDFs are not on this node' >&2; exit 1; }
             mkdir -p /data/log
-            /data/fored $common --arm-urdf /data/ReBot_Arm_DM.urdf \
-                --humanoid-urdf /data/rpo.urdf --port $port \
+            /data/fored $common --arm-urdf /data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf \
+                --humanoid-urdf /data/models/rpo/urdf/rpo.urdf --port $port \
                 ${peers[*]:-} ${expected[*]:-} ${options[*]:-} \
                 >/data/log/fored-$id.log 2>&1 </dev/null &
             fored=\$!

@@ -2,13 +2,15 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use fore::bounds::Capsule;
+use fore::bounds::Shape;
 use fore::twin::Heard;
 use fore::twin::MAX_HOLD_MS;
 use fore::twin::MAX_NEIGHBOURS;
 use fore::twin::MAX_WAITING;
 use fore::twin::Neighbours;
 use fore::twin::Received;
+use fore::wire::Model;
+use fore::wire::Pose;
 
 const PASSES: usize = 2;
 const FIRST_PUBLISHER: u32 = 2;
@@ -17,27 +19,29 @@ fn main() -> anyhow::Result<()> {
     let mut table = Neighbours::new(1);
     table.set_hold(MAX_HOLD_MS);
     let table = Mutex::new(table);
-    let capsules = std::iter::repeat_n(
-        Capsule {
-            a: [0.; 3],
-            b: [0.; 3],
-            radius: 0.125,
-            speed: 0.,
+    let shape = Shape::load_urdf(
+        Model::RebotArm,
+        std::path::Path::new(fore::bounds::ARM_URDF_PATH),
+    )?;
+    let geometry = std::sync::Arc::new(shape.positioned(
+        Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
         },
-        fore::bounds::MAX_BOUND_CAPSULES,
-    )
-    .collect::<fore::bounds::Capsules>();
+        &vec![0.; shape.tree().joint_count()],
+    )?);
     for pass in 0..PASSES {
         let mut times = Vec::with_capacity(MAX_NEIGHBOURS * MAX_WAITING);
         for robot in FIRST_PUBLISHER..FIRST_PUBLISHER + MAX_NEIGHBOURS as u32 {
             for seq in 0..MAX_WAITING as u32 {
                 let received = Received {
+                    geometry: Some(geometry.clone()),
                     cell: 0,
                     robot,
                     seq,
                     sent_ns: 0,
                     received_ns: 0,
-                    capsules: capsules.clone(),
                 };
                 let mut guard = table
                     .lock()
@@ -62,9 +66,12 @@ fn main() -> anyhow::Result<()> {
         drop(guard);
         anyhow::ensure!(times.len() == MAX_NEIGHBOURS * MAX_WAITING);
         anyhow::ensure!(snapshot.seen.len() == MAX_NEIGHBOURS);
-        anyhow::ensure!(snapshot.seen.iter().all(|seen| {
-            seen.state.as_ref().map(|state| state.0) == Some(MAX_WAITING as u32 - 1)
-        }));
+        anyhow::ensure!(
+            snapshot
+                .seen
+                .iter()
+                .all(|seen| { seen.state == Some(MAX_WAITING as u32 - 1) })
+        );
         println!(
             "pass {pass}: {} commits mean_ns {} p99_ns {} max_ns {}; \
              full snapshot_ns {snapshot_ns}, publishers {}",

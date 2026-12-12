@@ -35,6 +35,7 @@ pub fn rounded(mut value: Value) -> Value {
         match value {
             Value::Object(fields) => fields.iter_mut().for_each(|(key, v)| visit(v, key)),
             Value::Array(values) => values.iter_mut().for_each(|v| visit(v, key)),
+            Value::Number(_) if key == "worst_margin_mm" => {}
             Value::Number(number) if number.is_f64() => {
                 let scale = if key.ends_with("_ms") || key.ends_with("_mm") {
                     MILLI_SCALE
@@ -299,7 +300,6 @@ fn valid(value: &Value, kind: &str) -> bool {
             ("dropped", "uint"),
             ("checked", "uint"),
             ("violations", "uint"),
-            ("centre_line_violations", "uint"),
             ("unchecked", "uint"),
             ("messages_per_s", "uint"),
             ("invalid", "uint"),
@@ -331,6 +331,12 @@ fn valid(value: &Value, kind: &str) -> bool {
         })
         && match kind {
             "hello" => {
+                if value
+                    .get("claim_check")
+                    .is_some_and(|v| v != "golf_displacement")
+                {
+                    return false;
+                }
                 let robots = value["robots"].as_array().into_iter().flatten();
                 let ids = robots
                     .clone()
@@ -469,9 +475,11 @@ mod tests {
     fn rounding_keeps_counts_and_uses_display_units() {
         assert_eq!(
             rounded(json!({"a": [1.23456, -1.23456, 0.0005], "radius": 0.12345,
-            "age_ms": 12.36, "gap_mm": -4.26, "t": 12.34567, "checked": 123456789})),
+            "age_ms": 12.36, "gap_mm": -4.26, "t": 12.34567, "checked": 123456789,
+            "worst_margin_mm": -0.00012636041729940928})),
             json!({"a": [1.235, -1.235, 0.001], "radius": 0.123,
-                "age_ms": 12.4, "gap_mm": -4.3, "t": 12.3457, "checked": 123456789})
+                "age_ms": 12.4, "gap_mm": -4.3, "t": 12.3457, "checked": 123456789,
+                "worst_margin_mm": -0.00012636041729940928})
         );
     }
 }

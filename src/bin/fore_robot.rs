@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::Context;
 use fore::cli;
 use fore::cli::Args;
-use fore::kinematics::Tree;
+use fore::joints::Tree;
 use fore::local;
 use fore::local::Answer;
 use fore::local::LocalError;
@@ -231,11 +231,7 @@ fn main() -> anyhow::Result<()> {
     let urdf = std::fs::read_to_string(&urdf_path)
         .with_context(|| format!("reading the URDF {urdf_path}"))?;
     let tree = Tree::from_urdf(&urdf).with_context(|| format!("in {urdf_path}"))?;
-    let model_id = fore::bounds::model_id(
-        &urdf,
-        fore::cone::Sizes::of(model),
-        &fore::cone::Limits::of(model),
-    );
+    let model_id = fore::bounds::file_model_id(std::path::Path::new(&urdf_path), model)?;
     let mut motion = Motion::new(model, &tree, base, &script, seed, rate_scale)?;
     let socket = net::sender(interface)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);
@@ -386,9 +382,6 @@ mod tests {
 
     #[test]
     fn clear_stationary_pose_does_not_release_an_obstructed_plan() {
-        use fore::bounds::Capsule;
-        use fore::bounds::gap;
-
         const TICK_NS: u64 = 10_000_000;
         let tree = Tree::from_urdf(fore::cells::ARM_URDF).expect("arm fixture");
         let pose = Pose {
@@ -406,17 +399,9 @@ mod tests {
         }
         let stationary = motion.joints().to_vec();
         // A point on a synthetic linear axis driven by joint1, with an obstacle at its plan.
-        let point = |x| Capsule {
-            a: [x, 0., 0.],
-            b: [x, 0., 0.],
-            radius: 0.,
-            speed: 0.,
-        };
-        let obstacle = [point(motion.plan()[0])];
+        let obstacle = motion.plan()[0];
         let answer = |joints: &[f32]| Answer::Measured {
-            gap_m: gap(&[point(joints[0])], &obstacle, 0.)
-                .expect("finite gap")
-                .distance,
+            gap_m: (joints[0] - obstacle).abs(),
             neighbour: 2,
             neighbour_age_ns: 0,
         };

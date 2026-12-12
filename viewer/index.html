@@ -38,7 +38,7 @@
   <ul>
     <li>Every robot owns its own twin and shares with neighbours. No central coordinator.</li>
     <li>Select a robot to see its view: older news makes wider cones; unheard robots are fog.</li>
-    <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the violation count, delay and the humanoid’s hand-over between cells.</li>
+    <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the failure count, delay and the humanoid’s hand-over between cells.</li>
   </ul>
   <form method="dialog"><button id="intro-dismiss" autofocus>Explore the twins</button></form>
 </dialog>
@@ -74,7 +74,7 @@
   <section class="panel" id="claim" aria-label="The claim">
     <h2>The claim</h2>
     <p class="statement">A robot is always inside the space its neighbors think it could be in.</p>
-    <div class="hero"><output id="violations" aria-live="off" class="num">–</output><span>cap violations</span></div>
+    <div class="hero"><output id="violations" aria-live="off" class="num">–</output><span id="claim-title">cap certificate failed</span></div>
     <p class="hint">Checked at sampled poses against states reported in robot views.</p>
     <dl>
       <div><dt>Links checked</dt><dd class="num" id="checked">–</dd></div>
@@ -85,7 +85,7 @@
       <div><dt title="A cone starts robot-sized; a small margin is expected.">Smallest cap margin</dt><dd class="num" id="margin">–</dd></div>
       <div><dt title="A held state was not heard by the bridge, or truth predates it. Unbounded beliefs are not tested.">Not checkable</dt><dd class="num" id="unchecked">–</dd></div>
     </dl>
-    <p class="hint" id="claim-note">Link checks outside the robot-clock cap cone, not incidents. Only states appearing in a view are checked; states held between views can be missed.</p>
+    <p class="hint" id="claim-note">Failed link displacement certificates do not prove geometry escaped. Only states appearing in a view are checked; states held between views can be missed.</p>
     <p class="hint">Cap check · clock bounds: <span id="cap-bounds">–</span></p>
     <p class="hint">Belief check · 2 ms transit assumption: <span id="belief">–</span></p>
     </details>

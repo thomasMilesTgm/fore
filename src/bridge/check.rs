@@ -1,186 +1,231 @@
-//! The claim check: is a robot inside the space a neighbor thinks it could be in?
-//!
-//! Points are placed along each link's centre line at the robot's true pose. Capsule `i` belongs
-//! to link `i`, and a link's meshes are within its table radius of its centre line. So the link's
-//! meshes are inside the grown capsule where every point is at least that radius inside it.
+//! Certified per-link displacement compared with the permitted age growth.
 
-use golf::spaces::Isometry3;
-use golf::spaces::Vector3;
-use golf::spaces::segment_distance;
+use crate::bounds::MAX_BOUND_CAPSULES;
+use crate::bounds::MM_PER_METRE;
+use crate::bounds::OwnedState;
+use crate::bounds::TwinError;
+use crate::bounds::growth;
 
-use crate::bounds::Capsule;
-use crate::cone::LinkCone;
-
-/// How far inside its grown capsule one link is, in metres. Negative means outside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Margin {
-    /// For the link's meshes: the claim.
-    pub mesh: f64,
-    /// For the link's centre line alone.
-    pub centre_line: f64,
+    pub metres: f64,
 }
 
-/// The margin of every link, in the order of the tree's links.
-///
-/// `frames` are the links' true frames, `capsules` what a neighbor holds for them, and
-/// `age_seconds` how old the neighbor takes them to be. The three slices have one entry per link.
-pub fn margins(
-    links: &[LinkCone],
-    frames: &[Isometry3],
-    capsules: &[Capsule],
-    age_seconds: f32,
-) -> impl Iterator<Item = Margin> {
-    margins_with_radius(links, frames, capsules, move |capsule| {
-        f64::from(capsule.radius_after(age_seconds))
-    })
+pub struct Claim {
+    pub cap: (Margin, Margin),
+    pub belief: Margin,
+    pub speed: f64,
 }
 
-pub fn cap_margins(
-    links: &[LinkCone],
-    frames: &[Isometry3],
-    capsules: &[Capsule],
+pub fn claims(
+    held: &OwnedState,
+    truth: &OwnedState,
     elapsed_ns: u64,
-) -> impl Iterator<Item = (Margin, Margin)> {
+    belief_age: f32,
+) -> Result<Vec<Claim>, TwinError> {
+    let model = held.borrow_owner();
+    let mut displacement = [0.; MAX_BOUND_CAPSULES];
+    let displacement = &mut displacement[..model.speeds.len()];
+    held.borrow_dependent()
+        .displacement_bounds(truth.borrow_dependent(), displacement)?;
     let ppm = u128::from(crate::clock::MAX_DRIFT_PPM);
     let scaled = u128::from(elapsed_ns) * 1_000_000;
     let lower_ns = scaled / (1_000_000 + ppm);
     let upper_ns = scaled.div_ceil(1_000_000 - ppm);
     let lower = ((lower_ns as f64).next_down() / 1e9).next_down().max(0.);
     let upper = ((upper_ns as f64).next_up() / 1e9).next_up();
-    let grow = move |capsule: &Capsule, lower_bound: bool| {
-        let radius = f64::from(capsule.radius);
-        if capsule.speed == 0. || elapsed_ns == 0 {
-            return radius;
-        }
-        let speed = f64::from(capsule.speed);
-        if lower_bound {
-            (radius + (speed * lower).next_down()).next_down()
-        } else {
-            (radius + (speed * upper).next_up()).next_up()
-        }
-    };
-    margins_with_radius(links, frames, capsules, move |capsule| grow(capsule, true)).zip(
-        margins_with_radius(links, frames, capsules, move |capsule| grow(capsule, false)),
-    )
-}
-
-fn margins_with_radius(
-    links: &[LinkCone],
-    frames: &[Isometry3],
-    capsules: &[Capsule],
-    radius: impl Fn(&Capsule) -> f64,
-) -> impl Iterator<Item = Margin> {
-    links
+    Ok(model
+        .speeds
         .iter()
-        .zip(frames)
-        .zip(capsules)
-        .map(move |((link, frame), capsule)| {
-            let segment =
-                [capsule.a, capsule.b].map(|point| Vector3::from_array(point.map(f64::from)));
-            let farthest = [frame.translation, *frame * link.far_end]
-                .into_iter()
-                .map(|point| segment_distance(&segment, point))
-                .fold(0., f64::max);
-            let centre_line = radius(capsule) - farthest;
-            Margin {
-                mesh: centre_line - f64::from(link.table_radius),
-                centre_line,
+        .enumerate()
+        .map(|(link, &speed)| {
+            // Equal source inputs along the ancestry prove zero motion without placement rounding.
+            let distance = if held.same_link_inputs(truth, link) {
+                0.
+            } else {
+                displacement[link]
+            };
+            let margin = |growth: f64| Margin {
+                metres: (growth - distance) / MM_PER_METRE,
+            };
+            let cap_growth = |lower_bound| {
+                if speed == 0. || elapsed_ns == 0 {
+                    return 0.;
+                }
+                if lower_bound {
+                    (speed * lower).next_down()
+                } else {
+                    (speed * upper).next_up()
+                }
+            };
+            Claim {
+                cap: (margin(cap_growth(true)), margin(cap_growth(false))),
+                belief: margin(growth(speed, belief_age)),
+                speed: speed / MM_PER_METRE,
             }
         })
+        .collect())
+}
+
+impl OwnedState {
+    fn same_link_inputs(&self, other: &Self, link: usize) -> bool {
+        let (Some((pose, joints)), Some((other_pose, other_joints))) =
+            (&self.sample, &other.sample)
+        else {
+            return false;
+        };
+        if pose != other_pose {
+            return false;
+        }
+        let model = self.borrow_owner();
+        let mut ancestor = Some(link);
+        while let Some(index) = ancestor {
+            if model.robot.links()[index].mimic().is_some() && joints != other_joints {
+                return false;
+            }
+            if let Some(wire) = model.wire_indices[index]
+                && joints[wire] != other_joints[wire]
+            {
+                return false;
+            }
+            ancestor = model.robot.links()[index].parent();
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A link 1 m long along X whose meshes are within 0.25 m of it.
-    fn links() -> Vec<LinkCone> {
-        let scene = crate::bridge::scene::fixtures::two_spinners();
-        let mut links = scene.models[0].cones.links()[1..].to_vec();
-        links[0].table_radius = 0.25;
-        links
-    }
-    /// Holds the test link at the origin, and grows to 0.75 m in half a second.
-    const HELD: Capsule = Capsule {
-        a: [0.; 3],
-        b: [1., 0., 0.],
-        radius: 0.25,
-        speed: 1.,
-    };
-    const AGE: f32 = 0.5;
-
-    fn margin_at(sideways: f32) -> Margin {
-        let frame = Isometry3::from_translation(Vector3::new(0., f64::from(sideways), 0.));
-        let margins = margins(&links(), &[frame], &[HELD], AGE).collect::<Vec<_>>();
-        assert_eq!(margins.len(), 1);
-        margins[0]
-    }
+    use crate::bounds::Shape;
+    use crate::model::Limits;
+    use crate::model::LinkSize;
+    use crate::model::Sizes;
+    use crate::wire::Model;
+    use crate::wire::Pose;
 
     #[test]
-    fn clock_uncertainty_separates_pass_band_and_violation() {
-        let classify = |offset| {
-            let frame = Isometry3::from_translation(Vector3::new(0., offset, 0.));
-            let links = links();
-            let (lower, upper) = cap_margins(&links, &[frame], &[HELD], 1_000_000_000)
-                .next()
-                .expect("one link");
-            if upper.mesh < 0. {
-                "violation"
-            } else if lower.mesh >= 0. {
-                "pass"
-            } else {
-                "uncertain"
-            }
+    fn rounded_equal_placements_do_not_erase_joint_motion() {
+        const URDF: &str = "<robot name='slide'><link name='base'/><link name='tip'>
+            <collision><geometry><box size='0.01 0.01 0.01'/></geometry></collision></link>
+            <joint name='slide' type='prismatic'><parent link='base'/><child link='tip'/>
+            <origin xyz='1 0 0'/><axis xyz='1 0 0'/>
+            <limit lower='0' upper='1' velocity='1'/></joint></robot>";
+        const SIZES: Sizes = Sizes {
+            base_height: 0.,
+            links: &[
+                LinkSize::new("base", 0.01, 0.01, None),
+                LinkSize::new("tip", 0.01, 0.01, None),
+            ],
         };
-        assert_eq!(classify(0.999), "pass");
-        assert_eq!(classify(1.), "uncertain");
-        assert_eq!(classify(1.0001), "uncertain");
-        assert_eq!(classify(1.001), "violation");
-    }
-
-    #[test]
-    fn link_whose_meshes_just_touch_the_grown_capsule_is_inside() {
+        const SUB_PLACEMENT_MOTION: f32 = 1e-18;
+        let shape = Shape::new(Model::RebotArm, URDF, &SIZES, &Limits::of(Model::RebotArm))
+            .expect("sliding box");
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let held = shape.positioned(pose, &[0.]).expect("held state");
+        let truth = shape
+            .positioned(pose, &[SUB_PLACEMENT_MOTION])
+            .expect("moved state");
         assert_eq!(
-            margin_at(0.5),
-            Margin {
-                mesh: 0.,
-                centre_line: 0.25
-            }
+            held.borrow_dependent()
+                .placements()
+                .expect("held placements"),
+            truth
+                .borrow_dependent()
+                .placements()
+                .expect("truth placements")
+        );
+        assert!(
+            claims(&held, &truth, 0, 0.).expect("same model")[1]
+                .belief
+                .metres
+                <= -f64::from(SUB_PLACEMENT_MOTION)
         );
     }
 
     #[test]
-    fn link_one_step_further_out_is_outside_by_that_step() {
-        const STEP: f64 = 1. / 16_777_216.;
-        assert_eq!(STEP, f64::from(0.5_f32.next_up()) - 0.5);
-        assert_eq!(
-            margin_at(0.5_f32.next_up()),
-            Margin {
-                mesh: -STEP,
-                centre_line: 0.25 - STEP
-            }
-        );
-    }
-
-    #[test]
-    fn centre_line_can_be_inside_while_the_meshes_are_not() {
-        assert_eq!(
-            margin_at(0.75),
-            Margin {
-                mesh: -0.25,
-                centre_line: 0.
-            }
-        );
-    }
-
-    #[test]
-    fn far_end_decides_for_a_link_turned_away_from_its_capsule() {
-        // Turned a quarter turn about Z at the origin: the far end is 1 m off the capsule's
-        // start.
-        let frame = Isometry3::from_rotation(golf::spaces::Rotation3::from_rotation_z(
-            std::f64::consts::FRAC_PI_2,
+    fn large_yaw_box_is_refused_before_displacement_certification() {
+        const URDF: &str = "<robot name='box'><link name='base'><collision>
+            <origin xyz='0.1 0 0'/><geometry><box size='0.01 0.01 0.01'/></geometry>
+            </collision></link></robot>";
+        const SIZES: Sizes = Sizes {
+            base_height: 0.,
+            links: &[LinkSize::new("base", 0.01, 0.11, None)],
+        };
+        let shape = Shape::new(Model::RebotArm, URDF, &SIZES, &Limits::of(Model::RebotArm))
+            .expect("offset box");
+        assert!(matches!(
+            shape.positioned(
+                Pose {
+                    x: 0.,
+                    y: 0.,
+                    yaw: f32::from_bits(0x60d5d494)
+                },
+                &[]
+            ),
+            Err(TwinError::AngleRange)
         ));
-        let margins = margins(&links(), &[frame], &[HELD], AGE).collect::<Vec<_>>();
-        assert_eq!(margins[0].centre_line, 0.75 - 1.);
+    }
+
+    #[test]
+    fn displacement_check_covers_geometry_and_is_independent_of_world_origin() {
+        const URDF: &str = "<robot name='box'><link name='base'><collision><geometry>
+            <box size='1 1 1'/></geometry></collision></link></robot>";
+        const SIZES: Sizes = Sizes {
+            base_height: 0.,
+            links: &[LinkSize::new("base", 1., 1., None)],
+        };
+        let shape = Shape::new(
+            Model::RebotArm,
+            URDF,
+            &SIZES,
+            &Limits {
+                base_speed: 1.,
+                base_turn_rate: 0.,
+                joint_turn_rate: 0.,
+            },
+        )
+        .expect("box model");
+        for x in [0., 1_048_576.] {
+            let held = shape
+                .positioned(Pose { x, y: 0., yaw: 0. }, &[])
+                .expect("held box");
+            for (distance, inside) in [(0.5, true), (1.5, false)] {
+                let truth = shape
+                    .positioned(
+                        Pose {
+                            x,
+                            y: distance,
+                            yaw: 0.,
+                        },
+                        &[],
+                    )
+                    .expect("translated box");
+                let result = claims(&held, &truth, 1_000_000_000, 1.).expect("same model");
+                assert_eq!(result.len(), 1);
+                assert_eq!(result[0].belief.metres >= 0., inside);
+                assert_eq!(result[0].cap.0.metres >= 0., inside);
+                assert_eq!(result[0].cap.1.metres >= 0., inside);
+                assert!(
+                    claims(&held, &truth, 0, 0.).expect("zero age")[0]
+                        .belief
+                        .metres
+                        < 0.
+                );
+            }
+            let unchanged = shape
+                .positioned(Pose { x, y: 0., yaw: 0. }, &[])
+                .expect("same placement");
+            assert_eq!(
+                claims(&held, &unchanged, 0, 0.).expect("same pose")[0]
+                    .belief
+                    .metres,
+                0.
+            );
+        }
     }
 }

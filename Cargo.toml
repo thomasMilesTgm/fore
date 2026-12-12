@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 arrayvec = "0.7"
 anyhow = "1.0.105"
-golf = "0.2.0"
-golf_simulation = "0.1.0"
+golf = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a101e2a6dfa9b11adf74aa9f1098850" }
+golf_simulation = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a101e2a6dfa9b11adf74aa9f1098850" }
 roxmltree = "0.21"
 flate2 = { version = "1.1", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
@@ -17,6 +17,7 @@ socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 sha2 = "0.10"
+self_cell = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

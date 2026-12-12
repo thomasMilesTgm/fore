@@ -1,7 +1,7 @@
 //! Robots simulated inside the bridge, for a viewer with no QNX nodes behind it.
 //!
 //! It produces the events the network would: each robot's ground truth, the twin it publishes
-//! (from the same [`Cones`](crate::cone::Cones) a twin daemon uses), and each robot's view of its
+//! using the same golf model as a twin daemon, and each robot's view of its
 //! neighbors, after a made-up network delay and the injected delay. Time is the caller's: the
 //! same seed and the same calls give the same events.
 
@@ -16,9 +16,8 @@ use crate::bridge::scene::Scene;
 use crate::cells;
 use crate::cells::Membership;
 use crate::clock::Exchange;
-use crate::cone::ConeError;
-use crate::kinematics::KinematicsError;
-use crate::kinematics::Tree;
+use crate::joints::KinematicsError;
+use crate::joints::Tree;
 use crate::twin::Neighbours;
 use crate::wire::Model;
 use crate::wire::Pose;
@@ -52,8 +51,6 @@ pub enum SimError {
     NoJoint { robot: u32, joint: &'static str },
     #[error("robot {robot}'s motion leaves what its model allows")]
     Motion { robot: u32, source: KinematicsError },
-    #[error("robot {robot}'s capsules cannot be published")]
-    Capsules { robot: u32, source: ConeError },
 }
 
 /// One joint swinging about a centre: `centre + amplitude × sin(rate × t + phase)`.
@@ -477,7 +474,7 @@ impl Simulation {
                         simulated.membership.update(
                             &scene.cells,
                             moment.pose,
-                            geometry.cones.reach(&geometry.tree),
+                            geometry.discovery.reach(&geometry.tree),
                             0.,
                             Duration::ZERO,
                         );
@@ -489,7 +486,7 @@ impl Simulation {
                         simulated.membership.update(
                             &scene.cells,
                             moment.pose,
-                            geometry.cones.reach(&geometry.tree),
+                            geometry.discovery.reach(&geometry.tree),
                             speed,
                             Duration::ZERO,
                         );
@@ -794,7 +791,6 @@ mod tests {
         // checked: two robots of two links each.
         assert_eq!(frame.metrics.checked, 5998 * 2 * 2);
         assert_eq!(frame.metrics.violations, 0);
-        assert_eq!(frame.metrics.centre_line_violations, 0);
         assert_eq!(frame.metrics.unchecked, 0);
         assert_eq!(frame.metrics.invalid, 0);
         assert_eq!(frame.violations, []);
@@ -804,7 +800,7 @@ mod tests {
     fn robot_breaking_its_cap_leaves_its_cone_and_is_named() {
         let frame = run(simulation(1, FAULT_SPEED_UP), 60 * SECOND);
         assert_eq!(frame.metrics.checked, 5998 * 2 * 2);
-        assert_eq!(frame.metrics.violations, 5397);
+        assert_eq!(frame.metrics.violations, 5464);
         let named = frame
             .violations
             .iter()
@@ -821,7 +817,7 @@ mod tests {
             events(&mut simulation, SECOND);
             let snapshot = simulation.robots[0].neighbours.snapshot(SECOND);
             let seen = &snapshot.seen[0];
-            (seen.state.as_ref().map(|state| state.0), snapshot.hold_ns)
+            (seen.state, snapshot.hold_ns)
         };
         // At 1 s the latest arrival is sequence 49, sampled at 980 ms.
         // A 100 ms hold instead releases sequence 44, sampled at 880 ms.
@@ -1005,10 +1001,7 @@ mod tests {
         receiver.receive(60 * SECOND + 4, &[], &mut simulation.random);
         assert!(receiver.neighbours.contains(2));
         assert_eq!(
-            receiver.neighbours.snapshot(60 * SECOND + 4).seen[0]
-                .state
-                .as_ref()
-                .map(|state| state.0),
+            receiver.neighbours.snapshot(60 * SECOND + 4).seen[0].state,
             Some(12)
         );
         receiver.in_flight = vec![Arrival {
@@ -1044,7 +1037,7 @@ mod tests {
         );
         assert_eq!(
             (sound.checked, sound.cap_passed, sound.cap_uncertain),
-            (2_660_990, 2_660_990, 0)
+            (2_661_164, 2_661_164, 0)
         );
         // Newly heard neighbours remain unbounded until their first pong arrives.
         assert_eq!(
@@ -1053,11 +1046,11 @@ mod tests {
                 sound.belief_violations,
                 sound.belief_uncertain
             ),
-            (2_659_460, 0, 0)
+            (2_660_348, 0, 0)
         );
         [
-            (1, 26_454, 83, 16_631, 11_035),
-            (10, 383_147, 105, 342_820, 19_601),
+            (1, 53_786, 31, 41_869, 12_945),
+            (10, 429_773, 147, 348_932, 35_141),
         ]
         .into_iter()
         .for_each(|(fault, cap, cap_uncertain, belief, uncertain)| {

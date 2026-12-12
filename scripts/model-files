@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""List or archive golf's geometry, with digests for omitted visual meshes."""
+import argparse
+import hashlib
+import io
+import pathlib
+import tarfile
+import xml.etree.ElementTree as ET
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--archive", type=pathlib.Path)
+parser.add_argument("urdf", nargs="+", type=pathlib.Path)
+args = parser.parse_args()
+root = (pathlib.Path(__file__).resolve().parent.parent / "models").resolve()
+files = set()
+manifests = {}
+for filename in args.urdf:
+    urdf = filename.resolve()
+    files.add(urdf.relative_to(root))
+    tree = ET.parse(urdf)
+    selected = {mesh.attrib["filename"] for link in tree.iter("link")
+                for element in link.findall("collision") or link.findall("visual")
+                for mesh in element.iter("mesh")}
+    digests = []
+    for name in sorted({mesh.attrib["filename"] for mesh in tree.iter("mesh")}):
+        path = (urdf.parent / name.removeprefix("file://")).resolve()
+        relative = path.relative_to(root)
+        data = path.read_bytes()
+        if name in selected:
+            files.add(relative)
+        else:
+            digests.append(f"{name}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n")
+    manifests[urdf.relative_to(root).with_suffix(".mesh-digests")] = "".join(digests).encode()
+if args.archive:
+    with tarfile.open(args.archive, "w") as archive:
+        for path in sorted(files):
+            archive.add(root / path, arcname=str(path), recursive=False)
+        for path, data in manifests.items():
+            entry = tarfile.TarInfo(str(path))
+            entry.size = len(data)
+            entry.mode = 0o644
+            archive.addfile(entry, io.BytesIO(data))
+else:
+    for path in sorted(files):
+        print(path)

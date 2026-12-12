@@ -82,11 +82,15 @@ fn signals_finish_gzip_with_the_served_frame() {
                 .expect("hello")
                 .into_text()
                 .expect("text hello");
+            let metadata: serde_json::Value = serde_json::from_str(&hello).expect("hello JSON");
+            assert_eq!(metadata["hello"]["claim_check"], "golf_displacement");
             let frame = socket
                 .read()
                 .expect("frame")
                 .into_text()
                 .expect("text frame");
+            let sample: serde_json::Value = serde_json::from_str(&frame).expect("frame JSON");
+            assert_eq!(sample["metrics"].get("centre_line_violations"), None);
             // SAFETY: this is the child process still owned by Run, and a supported stop signal.
             assert_eq!(
                 unsafe { libc::kill(run.child.id() as libc::pid_t, signal) },

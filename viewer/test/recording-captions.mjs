@@ -29,7 +29,7 @@ const events = [
   [7, members, [1], 3, 'The humanoid leaves A again. Its hand-over continues while delay is injected.'],
   [8, delay, 0, 1, 'Delay removed: arm-a1’s cones shrink as fresh states arrive.'],
   [9, cell, 1, 4, 'Back in cell B, with both cells listening through the hand-over.'],
-  [10, members, [0], 4, 'Hand-over back to A is complete. The recorded run still reports zero cap violations.'],
+  [10, members, [0], 4, 'Hand-over back to A is complete. The legacy capsule recording still reports zero cap violations.'],
 ];
 assert.equal(captions.length, 11, 'review new captions against the recording');
 assert.equal(hello.robots.length, 5);

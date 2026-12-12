@@ -36,7 +36,14 @@ A robot's twin: where it is, where it plans to be, where it could be.
 | | 4 × J | plan | positions planned `horizon_ms` from now |
 
 Joint order is fixed by the model: for the arm, `joint1` to `joint6`, `finger_left`,
-`finger_right`; for the humanoid, the order its URDF lists them.
+`finger_right`; for the humanoid, the order its URDF lists them. The arm's redundant right-finger
+value must match its URDF mimic. The receiver maps names to golf's independent-joint order.
+
+The model id covers exact URDF bytes, every referenced mesh file's bytes, existing base height,
+geometry tables and speed caps, and golf_simulation revision
+`9798e36b8a101e2a6dfa9b11adf74aa9f1098850`. The
+[identity encoding](design.md#model-identity-and-receiver-requirements) specifies the SHA-256
+sequence and deployment manifests for unused visual meshes.
 
 No capsules travel on the wire. Receivers resolve `model_id` against their loaded models and
 compute bounds once per received state. The model tag names the demo family; it never substitutes

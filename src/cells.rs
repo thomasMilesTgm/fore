@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::cone::Cones;
-use crate::cone::Limits;
-use crate::cone::Sizes;
-use crate::kinematics::Tree;
+use crate::joints::Tree;
+use crate::model::DiscoveryReach;
+use crate::model::Limits;
+use crate::model::Sizes;
 use crate::twin::TwinError;
 use crate::wire::Model;
 use crate::wire::Pose;
@@ -23,9 +23,9 @@ const MIN_REGION_WIDTH: f64 = 1.9;
 const MIN_REGION_DEPTH: f64 = 1.5;
 
 // Kinematics only, from Seeed-Projects/reBot-DevArm and Roboparty/roboto_origin.
-pub const ARM_URDF: &str = include_str!("cells/arm.urdf");
 #[cfg(test)]
 const HUMANOID_URDF: &str = include_str!("cells/humanoid.urdf");
+pub const ARM_URDF: &str = include_str!("cells/arm.urdf");
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "bridge", derive(serde::Serialize))]
@@ -48,7 +48,7 @@ impl Cell {
 
 pub fn demo() -> Result<Vec<Cell>, TwinError> {
     let tree = Tree::from_urdf(ARM_URDF)?;
-    let cones = Cones::new(
+    let cones = DiscoveryReach::new(
         &tree,
         Sizes::of(Model::RebotArm),
         &Limits::of(Model::RebotArm),
@@ -128,64 +128,6 @@ mod tests {
             y,
             w: 2.,
             d: 2.,
-        }
-    }
-
-    #[test]
-    fn sampled_capsule_surfaces_fit_reach_and_resident_regions() {
-        const SAMPLES: usize = 4096;
-        let regions = demo().expect("demo geometry matches");
-        for (model, urdf) in [(Model::RebotArm, ARM_URDF), (Model::Rpo, HUMANOID_URDF)] {
-            let tree = Tree::from_urdf(urdf).expect("checked-in kinematics parse");
-            let cones = Cones::new(&tree, Sizes::of(model), &Limits::of(model))
-                .expect("sizes match kinematics");
-            let mut seed = 1_u64;
-            for sample in 0..SAMPLES {
-                let positions = tree
-                    .moving_joints()
-                    .iter()
-                    .map(|(_, motion)| {
-                        let (lo, hi) = motion.limits_as_f32();
-                        // A deterministic LCG, including both joint-limit endpoints explicitly.
-                        const MULTIPLIER: u64 = 6364136223846793005;
-                        seed = seed.wrapping_mul(MULTIPLIER).wrapping_add(1);
-                        let fraction = match sample {
-                            0 => 0.,
-                            1 => 1.,
-                            _ => (seed >> 32) as f64 / u32::MAX as f64,
-                        };
-                        (f64::from(lo) + fraction * (f64::from(hi) - f64::from(lo))) as f32
-                    })
-                    .collect::<Vec<_>>();
-                for (index, x) in [-1.7, -0.9, 0.9, 1.7].into_iter().enumerate() {
-                    let pose = Pose {
-                        x,
-                        y: 0.,
-                        yaw: sample as f32 / 100.,
-                    };
-                    let frames = tree
-                        .link_frames(
-                            &positions,
-                            crate::kinematics::base_frame(
-                                pose,
-                                f64::from(Sizes::of(model).base_height),
-                            ),
-                        )
-                        .expect("sample stays inside joint limits");
-                    for (link, frame) in cones.links().iter().zip(frames) {
-                        for end in [frame.translation, frame * link.far_end] {
-                            let horizontal = (end.x - f64::from(x)).hypot(end.y);
-                            let radius = f64::from(link.table_radius);
-                            assert!(horizontal + radius <= cones.reach(&tree));
-                            if model == Model::RebotArm {
-                                let region = &regions[index / 2];
-                                assert!((end.x - region.x).abs() + radius <= region.w / 2.);
-                                assert!(end.y.abs() + radius <= region.d / 2.);
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -275,7 +217,7 @@ mod tests {
     fn fixed_residents_join_every_region_their_reach_touches() {
         let regions = demo().expect("demo regions");
         let tree = Tree::from_urdf(ARM_URDF).expect("arm kinematics");
-        let cones = Cones::new(
+        let cones = DiscoveryReach::new(
             &tree,
             Sizes::of(Model::RebotArm),
             &Limits::of(Model::RebotArm),
@@ -304,7 +246,8 @@ mod tests {
         let regions = demo().expect("arm geometry gives regions");
         let tree = Tree::from_urdf(HUMANOID_URDF).expect("humanoid kinematics parse");
         let limits = Limits::of(Model::Rpo);
-        let cones = Cones::new(&tree, Sizes::of(Model::Rpo), &limits).expect("sizes match");
+        let cones =
+            DiscoveryReach::new(&tree, Sizes::of(Model::Rpo), &limits).expect("sizes match");
         let reach = cones.reach(&tree);
         for (x, yaw) in [(-2.5, 0.), (2.5, 0.)] {
             let mut walk = Motion::new(Model::Rpo, &tree, Pose { x, y: -0.8, yaw }, "walk", 0, 1.)

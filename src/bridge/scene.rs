@@ -1,7 +1,7 @@
 //! The robots and cells the bridge is told about, and each model's geometry.
 
-use crate::cone::Limits;
-use crate::cone::Sizes;
+use crate::model::Limits;
+use crate::model::Sizes;
 use crate::wire::Model;
 
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +54,10 @@ impl Scene {
                     .map_err(|source| SceneError::Model { model, source })
             })
             .collect::<Result<_, _>>()?;
+        Self::with_models(models)
+    }
+
+    pub fn with_models(models: Vec<ModelGeometry>) -> Result<Self, SceneError> {
         let robot = |id, name: &str, model, cell| Robot {
             id,
             name: name.to_owned(),
@@ -86,14 +90,18 @@ impl Scene {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
-    use crate::cone::LinkSize;
+    use crate::model::LinkSize;
 
     /// An arm 1 m long along X that turns about Z at up to 2 rad/s, on a base that does not
     /// move.
     const SPINNER: &str = r#"
         <robot name="spinner">
-          <link name="base"/>
-          <link name="arm"/>
+          <link name="base"><collision><geometry>
+            <box size="0.25 0.25 0.25"/>
+          </geometry></collision></link>
+          <link name="arm"><collision><origin xyz="0.5 0 0"/><geometry>
+            <box size="1 0.25 0.25"/>
+          </geometry></collision></link>
           <joint name="turn" type="revolute">
             <parent link="base"/> <child link="arm"/>
             <axis xyz="0 0 1"/>
