@@ -6,7 +6,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 const FLOOR = 0x0f1512;
 const ACCENT = 0x6fcf9b;
 // The default view takes in both cells and the aisle the humanoid walks.
-const HOME = { position: [0, 4.8, 9.75], target: [0, 0.3, 0.1] };
+const HOME = { position: [0, 5.4, 8.0], target: [0, 0.45, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
 

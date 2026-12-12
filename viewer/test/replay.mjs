@@ -40,15 +40,21 @@ for (const bad of [null, {}, { ...frames[1], views: [{}] }, { ...frames[1], metr
 }
 assert.throws(() => parseRecording(encode({robots: []}, frames)), /valid hello/);
 assert.throws(() => parseRecording(encode(hello, [frames[0]]) + '{'), /Invalid frame 2/);
+globalThis.MutationObserver = class {
+  constructor(callback) { this.callback = callback; }
+  observe(element) { element.changed = this.callback; }
+  disconnect() {}
+};
 // Drive asynchronous playback and seek errors with explicit animation timestamps.
 for (const failure of ['tick', 'seek']) {
   const elements = new Map();
   globalThis.document = { getElementById(id) {
-    if (!elements.has(id)) elements.set(id, {});
+    if (!elements.has(id)) elements.set(id, { style: {} });
     return elements.get(id);
   } };
   const queue = [];
   globalThis.requestAnimationFrame = fn => queue.push(fn);
+  globalThis.location = { href: 'http://localhost/fore/' };
   globalThis.fetch = async () => new Response(gzipSync(text));
   const errors = [];
   let calls = 0;
@@ -64,4 +70,29 @@ for (const failure of ['tick', 'seek']) {
   while (queue.length) queue.shift()(1000);
   assert.equal(calls, 2);
 }
-console.log('replay: 40 assertions passed');
+// Opening the intro suspends advancement without changing the play/pause choice.
+const elements = new Map();
+globalThis.document = { getElementById(id) {
+  if (!elements.has(id)) elements.set(id, { style: {}, open: id === 'intro' });
+  return elements.get(id);
+} };
+const queue = [];
+globalThis.requestAnimationFrame = fn => queue.push(fn);
+await playRecording('fixture', {
+  onHello() {}, onPosition() {}, onSeek() {}, onFrame() {},
+  onReplayError(error) { throw error; },
+});
+const intro = elements.get('intro');
+const time = () => Number(elements.get('replay-time').value);
+const tick = now => queue.shift()(now);
+tick(0); tick(5000); assert.equal(time(), 0);
+intro.open = false; intro.changed();
+tick(6000); assert.equal(time(), 0);
+tick(6125); assert.equal(time(), 0.125);
+elements.get('replay-play').onclick();
+intro.open = true; intro.changed(); tick(7000);
+intro.open = false; intro.changed(); tick(8000); tick(9000);
+assert.equal(time(), 0.125);
+elements.get('replay-play').onclick(); tick(9125);
+assert.equal(time(), 0.25);
+console.log('replay: 45 assertions passed');

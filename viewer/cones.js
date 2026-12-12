@@ -50,7 +50,7 @@ const FRAGMENT = /* glsl */ `
   void main() {
     float facing = abs(dot(normalize(vNormal), normalize(vToEye)));
     float edge = pow(1.0 - facing, 2.2);
-    gl_FragColor = vec4(vTint.rgb, vTint.a * (0.2 + 0.8 * edge));
+    gl_FragColor = vec4(vTint.rgb, vTint.a * 0.12 + sqrt(vTint.a) * 0.88 * edge);
   }`;
 // The same arithmetic as above, so that both passes give every pixel the same depth.
 const DEPTH_VERTEX = /* glsl */ `

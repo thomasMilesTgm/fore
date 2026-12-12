@@ -1,3 +1,4 @@
+import { captionAt, loadCaptions } from "./captions.js";
 import { validHello, wellFormed } from "./connection.js";
 
 export function parseRecording(text) {
@@ -53,6 +54,9 @@ export class Playback {
 }
 
 export async function playRecording(url, handlers) {
+  let captions = [];
+  loadCaptions(url).then(loaded => { captions = loaded; });
+  const caption = document.getElementById("caption");
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Recording: HTTP ${response.status} (${url})`);
   const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
@@ -78,6 +82,9 @@ export async function playRecording(url, handlers) {
   seek.max = player.duration;
   let previous = null;
   function show(force = false) {
+    const currentCaption = captionAt(captions, player.time);
+    caption.textContent = currentCaption.text;
+    caption.style.opacity = currentCaption.opacity;
     const frame = player.frame();
     if (force || frame !== previous) {
       // The live handler attaches render caches; keep the stored frames immutable.
@@ -89,8 +96,14 @@ export async function playRecording(url, handlers) {
     seek.value = Math.min(player.duration, player.time);
     stamp.textContent = `${Math.min(player.duration, player.time).toFixed(1)} / ${player.duration.toFixed(1)} s`;
   }
+  const intro = document.getElementById("intro");
+  let before = null;
+  // Reset even if the dialog closes before another animation frame runs.
+  const observer = new MutationObserver(() => { before = null; });
+  observer.observe(intro, { attributes: true, attributeFilter: ["open"] });
   let stopped = false;
   const stop = (error) => {
+    observer.disconnect();
     stopped = true;
     player.playing = false;
     play.disabled = seek.disabled = speed.disabled = true;
@@ -104,12 +117,11 @@ export async function playRecording(url, handlers) {
   seek.oninput = guard(() => { player.seek(Number(seek.value)); handlers.onSeek(); show(true); });
   speed.onchange = guard(() => { player.speed = Number(speed.value); });
   guard(show)();
-  let before = null;
   const tick = guard(now => {
     const oldTime = player.time;
-    player.advance(before === null ? 0 : Math.max(0, now - before) / 1000);
+    if (!intro.open) player.advance(before === null ? 0 : Math.max(0, now - before) / 1000);
     if (player.time < oldTime) handlers.onSeek();
-    before = now;
+    before = intro.open ? null : now;
     show();
     if (!stopped) requestAnimationFrame(tick);
   });

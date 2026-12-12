@@ -25,7 +25,7 @@ const CONE_ALPHA = 0.9;
 const TWIN_ALPHA = 0.55;
 // Capsules wider than this radius, in metres, fade toward WIDE_ALPHA of their strength.
 const WIDE_RADIUS = 0.3;
-const WIDE_ALPHA = 0.4;
+const WIDE_ALPHA = 0.12;
 // The most capsules on screen: five robots of up to 30 each, with room to spare.
 const MAX_CAPSULES = 256;
 // A pointer that moves less than this between press and release, in pixels, is a click.
@@ -247,7 +247,7 @@ function drawCapsules(now, before, t, color, alpha) {
   const same = before && before.capsules.length === now.capsules.length;
   for (let i = 0; i < now.capsules.length; i++) {
     // A wide cone is drawn thinner, so that what stands inside it can still be seen.
-    const thin = Math.max(WIDE_ALPHA, Math.min(1, Math.sqrt(WIDE_RADIUS / now.capsules[i].radius)));
+    const thin = Math.max(WIDE_ALPHA, Math.min(1, (WIDE_RADIUS / now.capsules[i].radius) ** 1.5));
     capsules.add(same ? before.capsules[i] : now.capsules[i], now.capsules[i], t, color, alpha * thin);
   }
 }
