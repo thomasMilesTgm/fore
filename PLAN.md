@@ -9,8 +9,9 @@ AEDT** (15 Dec, 2:00 pm Eastern). Target: submitted by Tuesday evening.
    "Best Use of QNX-specific Technologies" bonus).
 2. **A tutorial** for the Best Codelab / Tutorial bonus: Part 1 "Rust on QNX 8.0 in QEMU"
    (standalone, the submitted URL), Part 2 "Run a `fore` network".
-3. **Maybe** a `golf` port entry in Open-Source Contribution & Ports. Only if running golf's test
-   suite on QNX turns up real work. Lowest priority.
+3. **Maybe** an entry in Open-Source Contribution & Ports: golf_simulation's new robot API, built
+   for `fore` and run on QNX. The work is on the `golf-sim-robots` and
+   `golf-clearance-mesh-faces` branches of the DesignOnce fork; Tom opens the upstream PRs.
 
 ## The demo
 
@@ -35,16 +36,19 @@ One Rust crate, three binaries, one web viewer.
 | `fore-robot` | QNX VM | Stand-in for the robot and its controller. Simulates motion (`golf_simulation` for arms, path playback for the humanoid), emits joint states, asks `fored` whether its planned path is clear and slows or stops if not. |
 | `fored` | QNX VM | The twin daemon. Joint states in, pose and cone out. Publishes on a QNX timer at fixed priority, tracks neighbors, answers local queries over native message passing, runs geometry on low-priority worker threads. |
 | `fore-bridge` | Linux host | Passive observer. Collects ground truth and every robot's view, serves them to the viewer over WebSocket, checks the claim, records and replays runs. |
-| `viewer/` | Browser | 3D view with the real meshes. Ground truth, per-robot view, latency control, live metrics. Plays a committed recording with no other setup. |
+| `viewer/` | Browser | 3D view (golf enclosures today; real meshes through golf_js next). Ground truth, per-robot view, latency control, live metrics. Plays a committed recording with no other setup. |
 
 Decisions:
 
 - **Wire format:** UDP, one documented binary message: robot id, sequence, timestamp, joint state,
-  plan, cone, limits. Portable on purpose, so a non-QNX peer could join later.
+  plan and model id. Portable on purpose, so a non-QNX peer could join later.
 - **`dt`:** each pair of robots estimates clock offset and delay from round-trip timestamps. `dt`
-  is the measured age of a neighbor's last update.
-- **Cones, first version:** a capsule per link (one for the humanoid), grown by top speed times
-  `dt`. Exact clearance through `golf` is a second layer on top.
+  is an upper bound on the age of a neighbor's last update.
+- **Geometry:** golf_simulation loads each robot from its URDF and meshes, bounds every link's
+  speed from the controller's joint caps, and certifies clearance between grown robots and the
+  claim check (displacement bounds). `fore`'s own capsules and kinematics are gone (PR #5).
+- **Wire state:** joints plus a model id (a hash of the URDF, meshes, caps and golf revision);
+  every receiver rebuilds the bounds (PR #4).
 - **Discovery:** one multicast group per cell; robots subscribe to the cells their query region
   touches. Fallback if multicast does not cross the VM bridge: a static peer list per cell.
 - **Latency control:** added delay in `fored`'s receive path, set from the viewer. No host changes
@@ -69,9 +73,9 @@ Each one ends with something that runs, committed.
 ### M1: two arms, live (Sunday)
 
 - [x] Wire format (`src/wire.rs`, `docs/wire.md`).
-- [x] Library under the twin: kinematics from the URDF, capsule cones with a top speed per link, an
-  upper bound on message age from ping and pong (`src/kinematics.rs`, `src/cone.rs`,
-  `src/clock.rs`). Each reviewed by a clean reviewer; see `docs/design.md`.
+- [x] Library under the twin: robot bounds and an upper bound on message age from ping and pong
+  (`src/bounds.rs`, `src/clock.rs`). Started as `fore`'s own kinematics and capsules; now
+  golf_simulation (see below). Each step reviewed by a clean reviewer; see `docs/design.md`.
 - [x] QNX pieces: a publish ticker on a timer pulse, the query channel over native message passing
   by name, shared UDP sockets (`src/rt.rs`, `src/local.rs`, `src/net.rs`), proven on the VMs by
   `examples/qnx_ipc.rs`. Reviewed; the controller always gets control back within its timeout.
@@ -88,11 +92,26 @@ Each one ends with something that runs, committed.
 - [x] Humanoid, second cell, subscription hand-over between cells (LEAVE message, cell regions
   from each robot's reach). Live on the VMs: hand-overs with 0 violations in 2 million link
   checks. Review in progress.
-- [x] Latency control and claim checker. [ ] Recording and replay.
+- [x] Latency control and claim checker. [x] Recording and replay; the viewer on GitHub Pages
+  plays a committed QNX recording with captions (PRs #2, #3).
 - [x] Thread-scaling benchmark (`examples/sizing.rs`). On a QNX node: about 144 arms or 28
-  humanoids per CPU, compute only. [ ] Sizing table in the README.
-- If time allows: exact `golf` clearance layer.
-- **Done when:** the whole demo runs start to finish without intervention.
+  humanoids per CPU, compute only. [x] Sizing table in the README.
+- [x] Exact geometry through golf, done as a full move onto golf_simulation instead of a layer.
+- **Done when:** the whole demo runs start to finish without intervention. Done.
+
+### M2.5: golf_simulation (Sunday 13 Dec, cut-off Monday 18:00, met Sunday)
+
+- [x] golf_simulation robot API on the fork: URDF import with meshes and mimics, placements,
+  certified speed bounds (with controller joint rates), clearance, displacement bounds,
+  enclosures. Three review rounds, signed off, pushed to `golf-sim-robots`.
+- [x] golf clearance fix (refinement left mesh faces), pushed to `golf-clearance-mesh-faces`.
+- [x] Joint-state wire format and model ids (PR #4); `fore` on golf_simulation (PR #5). Two clean
+  reviews; the first found two soundness bugs, fixed with regressions. Live on QNX: 0 missed
+  periods, 1.35 million claim checks, 0 certificate failures.
+- [ ] Re-record the Pages demo on golf geometry and retime its captions.
+- [ ] Viewer draws the real meshes: STLs fetched at runtime from the upstream repos, turned into
+  golf parts by golf_js and drawn by Cinema JS; golf enclosures and cones as a toggled overlay.
+- [ ] Tom: open the upstream DesignOnce PRs (run Buck2 and `bargo chores` first).
 
 ### M3: ship (Tuesday)
 
@@ -108,8 +127,8 @@ Each one ends with something that runs, committed.
 
 Cut in this order:
 
-1. `golf` port submission
-2. Exact `golf` clearance layer (keep capsules)
+1. Open-source contribution submission
+2. Real meshes in the viewer (keep golf enclosures)
 3. Second cell and hand-over (humanoid walks through one cell)
 4. Live latency control (show two fixed latencies)
 5. Tutorial Part 2
@@ -120,10 +139,10 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 | Risk | Plan |
 | --- | --- |
-| Clearance on real arm geometry may be too slow | Capsules first; exact clearance only where capsules already overlap. |
+| Clearance on real arm geometry may be too slow | Measured: golf_simulation's 8-neighbour query is 47 µs (arm) and 263 µs (humanoid) on the host, inside the 20 ms period. |
 | Timing measured in a VM is not a guarantee | Say so in the README and video; show the mechanism and the contrast. |
 | VMs above 4 cores are untested | Benchmark at 2 and 4 in a VM; try a larger VM for 8, otherwise report 8 from the host and label it. |
-| Model licences (CERN-OHL-W-2.0) | Fetch meshes by script, do not commit them. |
+| Model licences (arm GPL-3.0, humanoid CERN-OHL-W-2.0) | Fetch meshes by script, never commit or serve them; the viewer fetches them from upstream. |
 | Host network setup is lost on reboot | Steps are in `SETUP.md`. |
 
 ## Already proven
@@ -142,8 +161,8 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 ## Decisions needed
 
-- When the repository goes public.
-- Where the tutorial is hosted (suggestion: GitHub Pages from this repo).
+- Where the tutorial is hosted (suggestion: GitHub Pages from this repo). The repository is
+  public (not yet publicised); the viewer is live at https://thomasmilestgm.github.io/fore/.
 
 ## Submission checklist
 
