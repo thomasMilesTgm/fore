@@ -1,0 +1,139 @@
+# Plan
+
+Working plan for the QNX Global Hackathon submission. Deadline: **Wednesday 16 Dec 2026, 06:00
+AEDT** (15 Dec, 2:00 pm Eastern). Target: submitted by Tuesday evening.
+
+## What we are submitting
+
+1. **`fore`**, in the Robotics & Medical category (and in the running for the Grand Prize and the
+   "Best Use of QNX-specific Technologies" bonus).
+2. **A tutorial** for the Best Codelab / Tutorial bonus: Part 1 "Rust on QNX 8.0 in QEMU"
+   (standalone, the submitted URL), Part 2 "Run a `fore` network".
+3. **Maybe** a `golf` port entry in Open-Source Contribution & Ports. Only if running golf's test
+   suite on QNX turns up real work. Lowest priority.
+
+## The demo
+
+One claim, shown and measured: **a robot is always inside the space its neighbors think it could be
+in**, with no central coordinator.
+
+- Two cells, each with reBot arms whose reach overlaps.
+- A roboto_origin humanoid walks from one cell to the other on a slower "wireless" link.
+- The viewer shows ground truth beside one robot's fog-of-war view. Turning up link latency grows
+  the cones, and an arm slows or stops when a neighbor's cone crosses its planned path.
+- On screen: violations of the claim (target: zero), cone size against latency, publish jitter.
+
+Each QNX VM plays the companion computer from the README: it listens to a robot's joint states and
+runs the twin.
+
+## Architecture
+
+One Rust crate, three binaries, one web viewer.
+
+| Piece | Runs on | Job |
+| --- | --- | --- |
+| `fore-robot` | QNX VM | Stand-in for the robot and its controller. Simulates motion (`golf_simulation` for arms, path playback for the humanoid), emits joint states, asks `fored` whether its planned path is clear and slows or stops if not. |
+| `fored` | QNX VM | The twin daemon. Joint states in, pose and cone out. Publishes on a QNX timer at fixed priority, tracks neighbors, answers local queries over native message passing, runs geometry on low-priority worker threads. |
+| `fore-bridge` | Linux host | Passive observer. Collects ground truth and every robot's view, serves them to the viewer over WebSocket, checks the claim, records and replays runs. |
+| `viewer/` | Browser | 3D view with the real meshes. Ground truth, per-robot view, latency control, live metrics. Plays a committed recording with no other setup. |
+
+Decisions:
+
+- **Wire format:** UDP, one documented binary message: robot id, sequence, timestamp, joint state,
+  plan, cone, limits. Portable on purpose, so a non-QNX peer could join later.
+- **`dt`:** each pair of robots estimates clock offset and delay from round-trip timestamps. `dt`
+  is the measured age of a neighbor's last update.
+- **Cones, first version:** a capsule per link (one for the humanoid), grown by top speed times
+  `dt`. Exact clearance through `golf` is a second layer on top.
+- **Discovery:** one multicast group per cell; robots subscribe to the cells their query region
+  touches. Fallback if multicast does not cross the VM bridge: a static peer list per cell.
+- **Latency control:** added delay in `fored`'s receive path, set from the viewer. No host changes
+  needed, and labelled as injected.
+- **QNX-only code** lives in one module behind `cfg(target_os = "qnx")`: priorities, core pinning,
+  timer pulses, message passing.
+
+## Milestones
+
+Each one ends with something that runs, committed.
+
+### M0: foundations (Saturday)
+
+- Rebuild the VMs with 4 cores and a larger data disk; strip release binaries.
+- Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
+- Script that fetches the arm and humanoid meshes from their upstream repos.
+- Viewer skeleton: both robots rendered and moving from a mock stream.
+
+### M1: two arms, live (Sunday)
+
+- Wire format, `fored` publishing and receiving, capsule cones, `dt` estimation.
+- `fore-robot` driving one arm per VM.
+- `fore-bridge` feeding the viewer.
+- **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
+
+### M2: the full story (Monday)
+
+- Path queries over message passing; arms slow or stop on a conflict.
+- Humanoid, second cell, subscription hand-over between cells.
+- Latency control, claim checker, recording and replay.
+- Thread-scaling benchmark and the sizing table (2, 4, 8 threads; arm and humanoid).
+- If time allows: exact `golf` clearance layer.
+- **Done when:** the whole demo runs start to finish without intervention.
+
+### M3: ship (Tuesday)
+
+- **Feature freeze at midday.** After that, only fixes and polish.
+- README finished: demo clip, QNX mechanisms with file pointers, sizing table, replay
+  instructions; "work in progress" line removed.
+- Licence file, model credits and licences.
+- Tutorial Parts 1 and 2 published.
+- Three-minute video recorded, edited and uploaded.
+- Devpost description, including where to find the QNX evidence. Submit.
+
+## If we fall behind
+
+Cut in this order:
+
+1. `golf` port submission
+2. Exact `golf` clearance layer (keep capsules)
+3. Second cell and hand-over (humanoid walks through one cell)
+4. Live latency control (show two fixed latencies)
+5. Tutorial Part 2
+
+Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
+
+## Risks
+
+| Risk | Plan |
+| --- | --- |
+| 1 kHz wake-ups land about 0.5 ms late in the first test, probably timer resolution | Resolve in M0. Fallback: publish at a lower rate and report it. |
+| Multicast may not cross the VM bridge | Test in M0. Fallback: static peer lists. |
+| Clearance on real arm geometry may be too slow | Capsules first; exact clearance only where capsules already overlap. |
+| Timing measured in a VM is not a guarantee | Say so in the README and video; show the mechanism and the contrast. |
+| VMs above 4 cores are untested | Benchmark at 2 and 4 in a VM; try a larger VM for 8, otherwise report 8 from the host and label it. |
+| Model licences (CERN-OHL-W-2.0) | Fetch meshes by script, do not commit them. |
+| Host network setup is lost on reboot | Steps are in `SETUP.md`. |
+
+## Already proven
+
+- Rust builds for `x86_64-pc-qnx` and runs on QNX 8.0 VMs.
+- TCP and UDP between two VMs (`examples/net_smoke.rs`).
+- `golf` modelling, Booleans, clearance and STEP import on QNX (`examples/golf_smoke.rs`).
+- `golf_simulation`'s robot arm example on QNX, about 1.4 times faster than real time.
+- QNX priorities, core pinning, timer pulses and message passing with priority inheritance, called
+  from Rust (`examples/qnx_rt.rs`).
+
+## Decisions needed
+
+- Licence for `fore` (MIT, Apache-2.0, or both, as `golf` uses).
+- When the repository goes public.
+- Where the tutorial is hosted (suggestion: GitHub Pages from this repo).
+
+## Submission checklist
+
+- [ ] Public repository with a licence file detected on the repository page
+- [ ] Build and run instructions naming the QNX version, target and toolchain
+- [ ] Text description of features and functionality
+- [ ] Explanation of QNX use, pointing at files, functions and demo footage
+- [ ] Video under three minutes, public on YouTube, no third-party trademarks or copyrighted music
+- [ ] Category selected: Robotics & Medical
+- [ ] Tutorial URL entered in the codelab field
