@@ -32,6 +32,16 @@
 <body>
 <canvas id="scene" role="img" aria-label="3D view of the robots, their cells and the cones their neighbors hold for them"></canvas>
 <div id="labels" aria-hidden="true"></div>
+<p id="caption"></p>
+<dialog id="intro" aria-labelledby="intro-title">
+  <h2 id="intro-title">What am I looking at?</h2>
+  <ul>
+    <li>Every robot owns its own twin and shares with neighbours. No central coordinator.</li>
+    <li>Select a robot to see its view: older news makes wider cones; unheard robots are fog.</li>
+    <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the violation count, delay and the humanoid’s hand-over between cells.</li>
+  </ul>
+  <form method="dialog"><button id="intro-dismiss" autofocus>Explore the twins</button></form>
+</dialog>
 
 <div class="column" id="left">
   <header class="panel" id="title">
@@ -113,6 +123,7 @@
 
 <div class="panel" id="controls" role="group" aria-label="Camera and display">
   <button type="button" id="reset-view">Reset view</button>
+  <button type="button" id="show-intro">What am I looking at?</button>
   <label><input type="checkbox" id="follow"> Follow selected</label>
   <label><input type="checkbox" id="twins"> Published capsules</label>
   <span class="num" id="stats"></span>

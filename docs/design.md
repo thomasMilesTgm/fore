@@ -398,6 +398,11 @@ bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasin
 limit decoded files to 256 MiB. The committed demo should stay below about 5 MB gzip.
 The committed demo has 20 ms daemon views and recording frames retained at 10 Hz
 with `--record-hz 10`.
+An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
+array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
+Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,
+fading in its last second, or ends when the next starts. Missing sidecars do not stop playback.
+The first-visit guide is dismissible and remembered locally; its button opens it again.
 Without meshes, robots are solid published capsules in world coordinates: the latest published
 twins. The claim results still come from the recorded bridge checks.
 

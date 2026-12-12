@@ -40,6 +40,14 @@ export function createUi(handlers, colorOf) {
   const announced = new Set();
   const commanded = new Map();
   const slider = el("delay");
+  const intro = el("intro");
+  const introKey = "fore-viewer-intro-v1";
+  try { if (localStorage.getItem(introKey) !== "seen") intro.showModal(); }
+  catch { intro.showModal(); }
+  intro.addEventListener("close", () => {
+    try { localStorage.setItem(introKey, "seen"); } catch { /* Storage may be disabled. */ }
+  });
+  el("show-intro").addEventListener("click", () => intro.showModal());
 
   const cellName = (id) => scene.cells.find((cell) => cell.id === id)?.name ?? `cell ${id}`;
   const robotName = (id) => scene.robots.find((robot) => robot.id === id)?.name ?? `robot ${id}`;
@@ -71,7 +79,7 @@ export function createUi(handlers, colorOf) {
   el("twins").addEventListener("change", (event) => handlers.onTwins(event.target.checked));
   el("reset-view").addEventListener("click", () => handlers.onReset());
   window.addEventListener("keydown", (event) => {
-    if (event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (intro.open || event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape" || event.key === "0") handlers.onSelect(null);
     const robot = /^[1-9]$/.test(event.key) && scene.robots[Number(event.key) - 1];
     if (robot) handlers.onSelect(robot.id);
@@ -187,6 +195,9 @@ export function createUi(handlers, colorOf) {
     // Rebuilds what depends on the bridge's hello.
     setScene(hello) {
       scene = hello;
+      write(el("intro-check"), hello.recorded
+        ? "This replay shows checks from the recorded run."
+        : "The bridge checks the claim as ground truth arrives.");
       announced.clear();
       buttons = new Map();
       const list = el("robot-list");

@@ -1,0 +1,46 @@
+[
+  {
+    "t": 0,
+    "text": "Five robots on two QNX nodes. Each owns its twin; no central coordinator."
+  },
+  {
+    "t": 4.699,
+    "text": "Hand-over: the humanoid joins cell B while still sharing with cell A."
+  },
+  {
+    "t": 8.499,
+    "text": "The humanoid crosses into B; both cells already hear it."
+  },
+  {
+    "t": 12.799,
+    "text": "Hand-over complete: the humanoid leaves A and keeps publishing in B."
+  },
+  {
+    "t": 25,
+    "text": "Select a robot: older news makes wider cones. Unheard robots are fog."
+  },
+  {
+    "t": 40.699,
+    "text": "arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow."
+  },
+  {
+    "t": 58.499,
+    "text": "Delay is still on: arm-a1 holds older states as the humanoid joins both cells."
+  },
+  {
+    "t": 66.699,
+    "text": "The humanoid leaves A again. Its hand-over continues while delay is injected."
+  },
+  {
+    "t": 83.099,
+    "text": "Delay removed: arm-a1’s cones shrink as fresh states arrive."
+  },
+  {
+    "t": 89.299,
+    "text": "Back in cell B, with both cells listening through the hand-over."
+  },
+  {
+    "t": 107.299,
+    "text": "Back in A. The live claim checks still report zero cap violations."
+  }
+]
