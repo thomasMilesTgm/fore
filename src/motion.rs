@@ -927,12 +927,10 @@ mod tests {
 
     #[test]
     fn a_neighbour_whose_age_saturates_stops_the_robot() {
-        use std::sync::Arc;
-
+        use crate::bounds::Capsule;
         use crate::clock::Exchange;
         use crate::twin::Neighbours;
         use crate::twin::Received;
-        use crate::wire::Capsule;
 
         const OWN: u32 = 1;
         const OTHER: u32 = 2;
@@ -959,7 +957,7 @@ mod tests {
             seq: 1,
             sent_ns: 0,
             received_ns: 0,
-            capsules: Arc::new([ball(4.)]),
+            capsules: [ball(4.)].into_iter().collect(),
         });
         let answer = table.snapshot(u64::MAX).clearance(OWN, Some(&[ball(0.)]));
         assert_eq!(speed_scale(answer), 0., "{answer:?}");

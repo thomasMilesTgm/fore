@@ -46,7 +46,6 @@ const FIXED_ANSWER: Answer = Answer::Measured {
     neighbour: 2,
     neighbour_age_ns: 3_000_000,
 };
-const MARGIN_M: f32 = 0.1;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long after its timeout a query may return, in `late`: QNX's clock tick is 1 ms, and a
 /// timeout ends on the tick after it is due.
@@ -133,7 +132,15 @@ fn client(priority: i32, queries: usize) -> anyhow::Result<()> {
     set_priority(Priority(priority))?;
     let own = rt::current_priority();
     let mut client = Client::connect(NAME, QUERY_TIMEOUT)?;
-    let request = Request { margin_m: MARGIN_M };
+    let request = Request {
+        model_id: [0; 32],
+        sample_seq: 0,
+        sampled_ns: 0,
+        pose: [0.; 3],
+        joint_count: 0,
+        joints: [0.; fore::wire::MAX_JOINTS],
+        plan: [0.; fore::wire::MAX_JOINTS],
+    };
     let (round_trips_ns, served_at): (Vec<u64>, BTreeSet<Priority>) = (0..queries)
         .map(|index| {
             let sent = Instant::now();
@@ -169,7 +176,15 @@ fn client(priority: i32, queries: usize) -> anyhow::Result<()> {
 fn late(timeout: Duration) -> anyhow::Result<()> {
     let mut client = Client::connect(NAME, timeout)?;
     let sent = Instant::now();
-    let result = client.query(Request { margin_m: MARGIN_M });
+    let result = client.query(Request {
+        model_id: [0; 32],
+        sample_seq: 0,
+        sampled_ns: 0,
+        pose: [0.; 3],
+        joint_count: 0,
+        joints: [0.; fore::wire::MAX_JOINTS],
+        plan: [0.; fore::wire::MAX_JOINTS],
+    });
     let took = sent.elapsed();
     println!("a query with a timeout of {timeout:?} returned after {took:?}: {result:?}");
     ensure!(

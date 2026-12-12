@@ -48,6 +48,7 @@ pub struct ClockEstimate {
     /// The exchange that bounds the neighbor's clock most tightly from now on.
     kept: Option<Sample>,
     latest_delay_ns: Option<u64>,
+    latest_exchange: Option<Exchange>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +99,12 @@ impl ClockEstimate {
             self.kept = Some(new);
         }
         self.latest_delay_ns = Some(delay_ns);
+        self.latest_exchange = Some(exchange);
         Ok(())
+    }
+
+    pub fn diagnostics(&self) -> (Option<Exchange>, Option<i128>) {
+        (self.latest_exchange, self.kept.map(|sample| sample.lead_ns))
     }
 
     /// The time the most recently recorded ping and its pong spent on the network together. For
@@ -191,6 +197,30 @@ mod tests {
             .try_for_each(|exchange| estimate.record(exchange))
             .expect("the test's exchanges run forwards");
         estimate
+    }
+
+    #[test]
+    fn fresh_ping_replaces_a_delayed_first_ping() {
+        let mut clock = ClockEstimate::default();
+        clock
+            .record(Exchange {
+                ping_sent_ns: 0,
+                ping_received_ns: 100,
+                pong_sent_ns: 100,
+                pong_received_ns: 200,
+            })
+            .expect("ordered exchange");
+        assert_eq!(clock.diagnostics().1, Some(100));
+        assert_eq!(clock.age_ns(200, 200), Ok(101));
+        let fresh = Exchange {
+            ping_sent_ns: 1_000,
+            ping_received_ns: 1_000,
+            pong_sent_ns: 1_000,
+            pong_received_ns: 1_000,
+        };
+        clock.record(fresh).expect("fresh exchange");
+        assert_eq!(clock.diagnostics(), (Some(fresh), Some(0)));
+        assert_eq!(clock.age_ns(1_000, 1_000), Ok(0));
     }
 
     #[test]

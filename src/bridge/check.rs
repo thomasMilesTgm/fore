@@ -8,8 +8,8 @@ use golf::spaces::Isometry3;
 use golf::spaces::Vector3;
 use golf::spaces::segment_distance;
 
+use crate::bounds::Capsule;
 use crate::cone::LinkCone;
-use crate::wire::Capsule;
 
 /// How far inside its grown capsule one link is, in metres. Negative means outside.
 #[derive(Clone, Copy, Debug, PartialEq)]

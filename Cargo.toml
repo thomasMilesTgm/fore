@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+arrayvec = "0.7"
 anyhow = "1.0.105"
 golf = "0.2.0"
 golf_simulation = "0.1.0"
@@ -15,6 +16,7 @@ serde_json = { version = "1.0", optional = true }
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

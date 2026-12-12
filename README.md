@@ -46,6 +46,17 @@ on wireless has a bigger `dt` and a bigger cone. The view gets less precise, but
 This is also why it scales: a robot only talks to robots whose cones could reach the space it cares
 about. The cost depends on how crowded its neighborhood is, not on the size of the fleet.
 
+Robots publish joint positions, base pose and a SHA-256 model id in wire version 2. Every daemon
+loads both demo models and reconstructs neighbour bounds once on receipt. The hash covers the exact
+URDF bytes, geometry tables and speed caps; an unknown id is counted as `unknown_model` and the
+controller holds position until a known model and usable clock bound arrive. Version 1 is refused.
+Arm states are 140 bytes (formerly 428), humanoid states
+260 bytes (formerly 996), including the FORE header and the controller's plan fields. Views
+reference held states by robot and sequence. The bridge still sends capsules to the browser, so
+viewer frames and recordings keep their format.
+[The protocol](docs/design.md#model-identity-and-receiver-requirements)
+specifies the hash and required receiver models.
+
 ## Why QNX
 
 The promise is only as good as its timing.
@@ -87,7 +98,8 @@ A robot vendor does not have to port their control stack to QNX. There are three
 Adoption can also be staged: observe only, then wire in a slow-down or stop signal, then share plans
 for tighter cones.
 
-How many robots one core can twin, measured on a QNX VM (4 cores, real-time priorities granted).
+Earlier compute-only sizing with version 1 capsule publishing, measured on a QNX VM (4 cores,
+real-time priorities granted).
 Each robot publishes at 50 Hz and asks for clearance at 100 Hz against 8 neighbors, and a core
 counts as full at half load:
 
@@ -112,7 +124,8 @@ scripts/viewer --replay viewer/recordings/demo.jsonl.gz
 ```
 
 Open the printed URL. The included demo recording is of a live run on two QNX VMs. Playback has
-pause, scrubbing and 0.5×/1×/2× speed. Without meshes it draws published capsules. No QNX, Rust or bridge is needed.
+pause, scrubbing and 0.5×/1×/2× speed. Without meshes it draws published capsules. No QNX, Rust or
+bridge is needed.
 
 Hosted preview (available once Pages is enabled):
 [Try Fore!](https://thomasmilestgm.github.io/fore/).

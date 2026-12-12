@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::f64::consts::TAU;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::bridge::Event;
@@ -20,10 +19,7 @@ use crate::clock::Exchange;
 use crate::cone::ConeError;
 use crate::kinematics::KinematicsError;
 use crate::kinematics::Tree;
-use crate::kinematics::base_frame;
 use crate::twin::Neighbours;
-use crate::twin::Received;
-use crate::wire::Capsule;
 use crate::wire::Model;
 use crate::wire::Pose;
 use crate::wire::State;
@@ -278,6 +274,8 @@ struct Simulated {
     script: Script,
     seq: u32,
     neighbours: Neighbours,
+    workspace: crate::bounds::Workspace,
+    models: crate::bounds::Models,
     in_flight: Vec<Arrival>,
     leaving: BTreeMap<u8, (u32, u8)>,
 }
@@ -293,7 +291,7 @@ enum Packet {
         cell: u8,
         seq: u32,
         sent_ns: u64,
-        capsules: Arc<[Capsule]>,
+        state: State,
     },
     Leave {
         cell: u8,
@@ -325,6 +323,8 @@ impl Simulation {
                     script,
                     seq: 0,
                     neighbours: Neighbours::new(id),
+                    workspace: crate::bounds::Workspace::default(),
+                    models: crate::bounds::Models::new(scene.models.clone()),
                     in_flight: Vec::new(),
                     leaving: BTreeMap::new(),
                 })
@@ -448,7 +448,9 @@ impl Simulation {
             horizon_ms: 0,
             joints: moment.joints.clone(),
             plan: moment.joints.clone(),
-            capsules: Vec::new(),
+            model_id: scene
+                .geometry(scene.robots[simulated.scene_index].model)
+                .map_or([0; 32], |g| g.model_id),
         };
 
         self.robots
@@ -537,18 +539,6 @@ impl Simulation {
             for (sender, moment) in moments.iter().enumerate() {
                 let robot = &scene.robots[self.robots[sender].scene_index];
                 let id = robot.id;
-                let geometry = scene
-                    .geometry(robot.model)
-                    .ok_or(SimError::NoGeometry(id))?;
-                let base = base_frame(moment.pose, f64::from(geometry.base_height));
-                let frames = geometry
-                    .tree
-                    .link_frames(&moment.joints, base)
-                    .map_err(|source| SimError::Motion { robot: id, source })?;
-                let capsules = geometry
-                    .cones
-                    .capsules(&frames, Duration::ZERO)
-                    .map_err(|source| SimError::Capsules { robot: id, source })?;
                 let seq = self.robots[sender].seq;
                 self.robots[sender].seq = seq.wrapping_add(1);
                 for cell in &self.robots[sender].membership.cells {
@@ -559,7 +549,6 @@ impl Simulation {
                             sent_ns: now_ns,
                             state: State {
                                 cell: *cell,
-                                capsules: capsules.clone(),
                                 ..state(&self.robots[sender], moment)
                             },
                         },
@@ -569,7 +558,7 @@ impl Simulation {
                 let sender_cells = self.robots[sender].membership.cells.clone();
 
                 let wireless = self.robots[sender].script.wireless;
-                let capsules: Arc<[Capsule]> = capsules.into();
+                let sampled = state(&self.robots[sender], moment);
                 for (receiver, simulated) in self.robots.iter_mut().enumerate() {
                     if receiver == sender {
                         continue;
@@ -585,7 +574,10 @@ impl Simulation {
                                 cell: *cell,
                                 seq,
                                 sent_ns: now_ns,
-                                capsules: capsules.clone(),
+                                state: State {
+                                    cell: *cell,
+                                    ..sampled.clone()
+                                },
                             },
                         });
                     }
@@ -663,27 +655,44 @@ impl Simulated {
                     cell,
                     seq,
                     sent_ns,
-                    capsules,
+                    state,
                 } => {
                     if !self.membership.cells.contains(&cell) {
                         continue;
                     }
                     let known = self.neighbours.contains(robot);
-                    let heard = self.neighbours.state(Received {
-                        cell,
-                        robot,
-                        seq,
-                        sent_ns,
-                        received_ns: at_ns,
-                        capsules,
-                    });
+                    let Ok(heard) = crate::twin::ingest(
+                        &mut self.neighbours,
+                        &mut self.workspace,
+                        &self.models,
+                        &crate::wire::Message {
+                            robot,
+                            seq,
+                            sent_ns,
+                            body: crate::wire::Body::State(state),
+                        },
+                        at_ns,
+                    ) else {
+                        continue;
+                    };
                     if !known || heard == crate::twin::Heard::Restarted {
                         let wireless = links.iter().any(|(id, wireless)| *id == robot && *wireless);
                         self.ping(robot, at_ns, wireless, random);
                     }
                 }
                 Packet::Leave { cell, seq } => {
-                    self.neighbours.leave(robot, cell, seq);
+                    let _ = crate::twin::ingest(
+                        &mut self.neighbours,
+                        &mut self.workspace,
+                        &self.models,
+                        &crate::wire::Message {
+                            robot,
+                            seq,
+                            sent_ns: at_ns,
+                            body: crate::wire::Body::Leave { cell },
+                        },
+                        at_ns,
+                    );
                 }
                 Packet::Pong(exchange) => {
                     self.neighbours.pong(robot, exchange);
@@ -892,6 +901,56 @@ mod tests {
     }
 
     #[test]
+    fn unknown_model_recovers_only_after_known_state_and_clock() {
+        let mut simulation = simulation(1, 1.);
+        let receiver = &mut simulation.robots[0];
+        receiver.membership.cells = [0].into();
+        let known_id = simulation.scene.models[0].id();
+        for (seq, model_id) in [(1, [0; 32]), (2, known_id)] {
+            receiver.in_flight = vec![Arrival {
+                at_ns: 0,
+                robot: 2,
+                packet: Packet::State {
+                    cell: 0,
+                    seq,
+                    sent_ns: 0,
+                    state: State {
+                        model: Model::RebotArm,
+                        model_id,
+                        cell: 0,
+                        pose: Pose {
+                            x: 3.,
+                            y: 0.,
+                            yaw: 0.,
+                        },
+                        horizon_ms: 0,
+                        joints: vec![0.],
+                        plan: vec![0.],
+                    },
+                },
+            }];
+            receiver.receive(0, &[], &mut simulation.random);
+            let snapshot = receiver.neighbours.snapshot(0);
+            assert_eq!(snapshot.seen.len(), 1);
+            assert_eq!(snapshot.seen[0].state.is_some(), seq == 2);
+            assert_eq!(snapshot.seen[0].age_ns, None);
+        }
+        receiver.neighbours.ping(2, 0);
+        receiver.in_flight = vec![Arrival {
+            at_ns: 0,
+            robot: 2,
+            packet: Packet::Pong(Exchange {
+                ping_sent_ns: 0,
+                ping_received_ns: 0,
+                pong_sent_ns: 0,
+                pong_received_ns: 0,
+            }),
+        }];
+        receiver.receive(0, &[], &mut simulation.random);
+        assert_eq!(receiver.neighbours.snapshot(0).seen[0].age_ns, Some(0));
+    }
+
+    #[test]
     fn lost_leave_retains_a_neighbour_and_reordered_leave_preserves_rejoin() {
         let mut simulation = simulation(1, 1.);
         let receiver = &mut simulation.robots[0];
@@ -903,7 +962,19 @@ mod tests {
                 cell,
                 seq,
                 sent_ns: at_ns,
-                capsules: Arc::new([]),
+                state: State {
+                    model: Model::RebotArm,
+                    model_id: two_spinners().models[0].model_id,
+                    cell,
+                    pose: Pose {
+                        x: 3.,
+                        y: 0.,
+                        yaw: 0.,
+                    },
+                    horizon_ms: 0,
+                    joints: vec![0.],
+                    plan: vec![0.],
+                },
             },
         };
         receiver.in_flight = vec![state(1, 10, 0), state(2, 10, 1)];

@@ -1,6 +1,6 @@
 //! The twin daemon: one per robot. `fored --help` lists its options.
 //!
-//! It turns the joint states its robot reports into capsules and publishes them to the cell's
+//! It publishes the joints and model identity its robot reports to the cell's
 //! group every 20 ms, holds the states its neighbours publish with a bound on each one's age,
 //! and tells its robot's controller how clear the planned motion is.
 //!
@@ -13,9 +13,7 @@
 //! | bus     | 10              | a joint state on 127.0.0.1  | `read_bus`      | UDP            |
 //! | publish | 50, on one CPU  | a timer pulse every 20 ms   | `publish`       | timer pulse,   |
 //! |         |                 |                             |                 | `rt/qnx.rs`    |
-//! | receive | 10              | a datagram to its ping port | `receive`       | UDP            |
-//! | states  | 10              | a state on port 7400 when   | `receive`       | UDP multicast  |
-//! |         |                 | its ping port is another    |                 |                |
+//! | ingest  | 10              | either network socket       | `receive`       | UDP and poll   |
 //! | ping    | 10              | a timer pulse every second  | `ping`          | timer pulse    |
 //! | view    | 10              | a timer pulse every 20 ms   | `publish_views` | timer pulse    |
 //! | main    | 10              | every second                | `log_counters`  | sleep          |
@@ -27,6 +25,7 @@ use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::net::SocketAddrV4;
 use std::net::UdpSocket;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -58,21 +57,24 @@ use fore::twin;
 use fore::twin::Heard;
 use fore::twin::Neighbours;
 use fore::twin::Ponged;
-use fore::twin::Received;
 use fore::twin::Shape;
 use fore::twin::TwinError;
 use fore::wire;
-use fore::wire::Capsule;
 use fore::wire::Message;
 use fore::wire::Model;
 use fore::wire::WireError;
 use socket2::SockAddr;
 use socket2::SockRef;
 
+const INGEST_POLL_MS: libc::c_int = 20;
+
 const PROGRAM: &str = "fored";
 const USAGE: &str = "\
 fored --id <n> --model rebot-arm|rpo --cell <n> --urdf <file>
+      [--arm-urdf <file>]              other arm model (default models/ or /data on QNX)
+      [--humanoid-urdf <file>]         other humanoid model
       [--listen-cell <n>]...           another cell whose states to hear
+      [--expect <id>@<model>@<x>,<y>,<yaw>]...  initial fleet required before motion
       [--peer <id>@<address>[:<port>]]...  a robot to ping before it is heard
       [--interface <address>]          the local address multicast uses (default: the system's)
       [--port <n>]                     where pings, pongs and set-delay arrive (default 7400)
@@ -91,6 +93,25 @@ const LOG_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: u64 = 1_000;
 const LEAVE_REPEATS: u8 = 5;
 
+const LATENCY_BINS: usize = 16;
+
+#[derive(Default)]
+struct Latency {
+    bins: [AtomicU64; LATENCY_BINS],
+}
+
+impl Latency {
+    fn record(&self, ns: u64) {
+        let us = ns.div_ceil(NS_PER_US).max(1);
+        let bin = (u64::BITS - (us - 1).leading_zeros()) as usize;
+        self.bins[bin.min(LATENCY_BINS - 1)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn counts(&self) -> [u64; LATENCY_BINS] {
+        std::array::from_fn(|index| self.bins[index].load(Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     joined: AtomicU64,
@@ -106,6 +127,10 @@ struct Counters {
     publishing: AtomicBool,
     /// Neighbours' states taken in.
     heard: AtomicU64,
+    unknown_model: AtomicU64,
+    commit_delay_ns: AtomicU64,
+    ingest: Latency,
+    query_lock_wait: Latency,
     late: AtomicU64,
     duplicates: AtomicU64,
     backlog: AtomicU64,
@@ -172,16 +197,43 @@ impl Handover {
     }
 }
 
+#[derive(Default)]
+struct ControllerSession {
+    generation: Option<u64>,
+    ready: bool,
+}
+
+impl ControllerSession {
+    fn begin(&mut self, generation: u64) {
+        if self.generation != Some(generation) {
+            self.generation = Some(generation);
+            self.ready = false;
+        }
+    }
+
+    fn missing(&mut self, snapshot: &fore::twin::Snapshot, expected: &[u32]) -> Option<u32> {
+        if !self.ready {
+            if let Some(robot) = snapshot.missing_expected(expected.iter().copied()) {
+                return Some(robot);
+            }
+            self.ready = true;
+        }
+        None
+    }
+}
+
 struct Daemon {
     robot: u32,
+    expected: Vec<u32>,
     cell: u8,
     model: Model,
     interface: Ipv4Addr,
     states: UdpSocket,
-    membership: Mutex<Membership>,
+    membership: Mutex<[bool; 256]>,
     regions: Vec<cells::Cell>,
     listen_cells: BTreeSet<u8>,
     shape: Shape,
+    models: fore::bounds::Models,
     /// Sends everything, and receives what is addressed to this robot alone.
     unicast: UdpSocket,
     /// The latest joint state that passed the bus's checks. Held only to swap or copy the
@@ -218,8 +270,11 @@ fn main() -> anyhow::Result<()> {
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
     let urdf_path: String = args.required("--urdf")?;
+    let arm_urdf: Option<String> = args.optional("--arm-urdf")?;
+    let humanoid_urdf: Option<String> = args.optional("--humanoid-urdf")?;
     let listen_cells: Vec<u8> = args.all("--listen-cell")?;
     let peers: Vec<Peer> = args.all("--peer")?;
+    let expected: Vec<cli::Expected> = args.all("--expect")?;
     let interface = args
         .optional("--interface")?
         .unwrap_or(Ipv4Addr::UNSPECIFIED);
@@ -232,6 +287,10 @@ fn main() -> anyhow::Result<()> {
     let quiet = args.flag("--quiet");
     args.finish().context("fored --help lists the options")?;
 
+    anyhow::ensure!(
+        !expected.is_empty(),
+        "--expect must list the fleet, including this robot"
+    );
     anyhow::ensure!(
         port != 0 && bus_port != 0,
         "--port and --bus-port need a port, not 0"
@@ -254,6 +313,25 @@ fn main() -> anyhow::Result<()> {
     let urdf = std::fs::read_to_string(&urdf_path)
         .with_context(|| format!("reading the URDF {urdf_path}"))?;
     let shape = Shape::from_urdf(model, &urdf).with_context(|| format!("in {urdf_path}"))?;
+    let models = [Model::RebotArm, Model::Rpo]
+        .into_iter()
+        .map(|kind| {
+            if kind == model {
+                return Ok(shape.clone());
+            }
+            let path = match kind {
+                Model::RebotArm => arm_urdf.as_deref().unwrap_or(fore::bounds::ARM_URDF_PATH),
+                Model::Rpo => humanoid_urdf
+                    .as_deref()
+                    .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
+            };
+            let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+            Shape::from_urdf(kind, &text).with_context(|| format!("in {path}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let regions = cells::demo()?;
+    let expected = expected_neighbours(robot, &expected, &models, &regions, &listen_cells)?;
+    let models = fore::bounds::Models::new(models);
     let group = net::cell_group(cell)?;
     let groups = [cell]
         .iter()
@@ -262,6 +340,11 @@ fn main() -> anyhow::Result<()> {
         .collect::<Result<BTreeSet<_>, _>>()?
         .into_iter()
         .collect::<Vec<_>>();
+    let neighbours = Neighbours::new(robot);
+    let configured_peers = peers
+        .iter()
+        .map(|peer| (peer.robot, (SocketAddr::V4(peer.address), true)))
+        .collect();
     // Several daemons on one machine share the state port, and each hears the groups' states
     // there, but a datagram to one robot would reach only one of them: those need a port each.
     let (unicast, states) = match port == net::STATE_PORT {
@@ -283,25 +366,20 @@ fn main() -> anyhow::Result<()> {
     let state_socket = states.as_ref().unwrap_or(&unicast).try_clone()?;
     let daemon = Arc::new(Daemon {
         robot,
+        expected,
         cell,
         model,
         interface,
         states: state_socket,
-        membership: Mutex::new(Membership {
-            cells: [cell].into_iter().collect(),
-        }),
-        regions: cells::demo()?,
+        membership: Mutex::new(std::array::from_fn(|index| index == usize::from(cell))),
+        regions,
         listen_cells: listen_cells.into_iter().collect(),
         shape,
+        models,
         unicast,
         joints: Mutex::new(None),
-        neighbours: Mutex::new(Neighbours::new(robot)),
-        peers: Mutex::new(
-            peers
-                .iter()
-                .map(|peer| (peer.robot, (SocketAddr::V4(peer.address), true)))
-                .collect(),
-        ),
+        neighbours: Mutex::new(neighbours),
+        peers: Mutex::new(configured_peers),
         counters: Counters::default(),
         ping_seq: AtomicU32::new(0),
     });
@@ -310,17 +388,57 @@ fn main() -> anyhow::Result<()> {
     spawn("queries", &daemon, move |daemon| daemon.serve(queries))?;
     spawn("bus", &daemon, move |daemon| daemon.read_bus(&bus))?;
     spawn("publish", &daemon, move |daemon| daemon.publish(cpu))?;
-    spawn("receive", &daemon, |daemon| daemon.receive(&daemon.unicast))?;
-    if let Some(states) = states {
-        spawn("states", &daemon, move |daemon| daemon.receive(&states))?;
-    }
+    spawn("ingest", &daemon, move |daemon| {
+        daemon.receive(states.as_ref())
+    })?;
     spawn("ping", &daemon, Daemon::ping)?;
     spawn("view", &daemon, Daemon::publish_views)?;
+    eprintln!("fored: ready: sockets open and all workers started");
     let mut publishing = false;
     loop {
         thread::sleep(LOG_PERIOD);
         daemon.log_counters(quiet, &mut publishing);
     }
+}
+
+fn expected_neighbours(
+    own: u32,
+    fleet: &[cli::Expected],
+    models: &[Shape],
+    regions: &[cells::Cell],
+    listen_cells: &[u8],
+) -> anyhow::Result<Vec<u32>> {
+    let memberships = fleet
+        .iter()
+        .map(|expected| {
+            let shape = models
+                .iter()
+                .find(|shape| shape.model() == expected.model)
+                .context("expected robot model is not loaded")?;
+            let mut membership = Membership::default();
+            membership.update(
+                regions,
+                expected.base,
+                shape.reach(),
+                Limits::of(expected.model).base_speed,
+                Duration::ZERO,
+            );
+            Ok((expected.robot, membership))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut own_cells = memberships
+        .iter()
+        .find(|(robot, _)| *robot == own)
+        .context("--expect must include this robot's initial model and base")?
+        .1
+        .cells
+        .clone();
+    own_cells.extend(listen_cells);
+    Ok(memberships
+        .iter()
+        .filter(|(robot, membership)| *robot != own && !membership.cells.is_disjoint(&own_cells))
+        .map(|(robot, _)| *robot)
+        .collect())
 }
 
 /// Runs `work` on a named thread. The daemon cannot do its job without any one of its threads,
@@ -352,11 +470,11 @@ fn rejection_kind(error: &anyhow::Error) -> &'static str {
     }
     match error.downcast_ref::<TwinError>() {
         Some(TwinError::NotAState) => "not a state",
-        Some(TwinError::WrongModel { .. }) => "another model",
+        Some(TwinError::WrongModel { .. } | TwinError::ModelMismatch) => "another model",
         Some(TwinError::Kinematics(KinematicsError::OutOfLimits { .. })) => "outside limits",
         Some(TwinError::Kinematics(KinematicsError::JointCount { .. })) => "joint count",
         Some(TwinError::Kinematics(_)) => "kinematics",
-        Some(TwinError::Cone(_)) => "capsules",
+        Some(TwinError::Cone(_) | TwinError::TooManyLinks) => "capsules",
         None => "another robot",
     }
 }
@@ -364,8 +482,11 @@ fn rejection_kind(error: &anyhow::Error) -> &'static str {
 impl Daemon {
     fn serve(&self, mut queries: local::Server) -> anyhow::Result<Infallible> {
         cli::set_priority(PROGRAM, Priority::QUERY_SERVER)?;
-        match queries.serve(|_request| {
-            let answer = self.clearance();
+        let mut workspace = fore::bounds::Workspace::default();
+        let mut controller = ControllerSession::default();
+        match queries.serve_ready(|request, session| {
+            controller.begin(session);
+            let answer = self.clearance(&mut workspace, &request, &mut controller, time::now_ns);
             self.counters.queries.fetch_add(1, Ordering::Relaxed);
             let gap = match answer {
                 Answer::Measured { gap_m, .. } => gap_m,
@@ -375,34 +496,60 @@ impl Daemon {
             self.counters
                 .latest_gap
                 .store(gap.to_bits(), Ordering::Relaxed);
-            answer
+            let ready = controller.ready && !matches!(answer, Answer::Untrusted { .. });
+            (answer, ready)
         })? {}
     }
 
     /// How clear the robot's planned pose is of its neighbours' cones right now.
-    fn clearance(&self) -> Answer {
+    fn clearance(
+        &self,
+        workspace: &mut fore::bounds::Workspace,
+        request: &local::Request,
+        controller: &mut ControllerSession,
+        now_ns: impl Fn() -> u64,
+    ) -> Answer {
         let untrusted = Answer::Untrusted {
             neighbour: self.robot,
         };
-        // Nothing says where this robot is, so nothing says it is clear.
-        let Some(joints) = self.fresh_joints() else {
+        if request.model_id != self.shape.id()
+            || twin::joints_are_stale(request.sampled_ns, now_ns())
+            || request.joint_count as usize > wire::MAX_JOINTS
+        {
             return untrusted;
+        }
+        let count = request.joint_count as usize;
+        let pose = wire::Pose {
+            x: request.pose[0],
+            y: request.pose[1],
+            yaw: request.pose[2],
         };
         let planned = self
             .shape
-            .checked(&joints)
-            .and_then(|state| self.shape.capsules(state.pose, &state.plan));
+            .tree()
+            .check_positions(&request.joints[..count])
+            .map_err(TwinError::from)
+            .and_then(|()| workspace.capsules(&self.shape, pose, &request.plan[..count]));
         if planned.is_err() {
             self.counters
                 .untrusted_plans
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // The lock is held for a copy of pointers and ages; the geometry runs outside it. The
-        // clock is read with the lock held, so no state taken in since is newer than it.
-        let snapshot = {
+        // Copy bounded capsule values and ages under the lock; geometry runs outside it.
+        // Read the clock under the lock so no state taken in since is newer than it.
+        let before_lock = now_ns();
+        let (snapshot, waited_ns) = {
             let mut neighbours = locked(&self.neighbours);
-            neighbours.snapshot(time::now_ns())
+            let acquired_ns = now_ns();
+            (
+                neighbours.snapshot(acquired_ns),
+                acquired_ns.saturating_sub(before_lock),
+            )
         };
+        self.counters.query_lock_wait.record(waited_ns);
+        if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
+            return Answer::Untrusted { neighbour };
+        }
         snapshot.clearance(self.robot, planned.ok().as_deref())
     }
 
@@ -433,7 +580,7 @@ impl Daemon {
     }
 
     /// The joint state in a datagram from the robot's bus that arrived at `received_ns`, if it
-    /// is one this robot could be in. Its capsules are left to the publish thread.
+    /// is one this robot could be in.
     fn checked_joint_state(&self, datagram: &[u8], received_ns: u64) -> anyhow::Result<Message> {
         let message = Message::decode(datagram)?;
         anyhow::ensure!(
@@ -452,14 +599,14 @@ impl Daemon {
         Ok(message)
     }
 
-    /// The real-time loop: every period, the robot's latest joints as capsules, to the cell.
     fn publish(&self, cpu: usize) -> anyhow::Result<Infallible> {
         cli::set_priority(PROGRAM, Priority::PUBLISH)?;
         cli::keep_on_cpu(PROGRAM, cpu)?;
         let mut ticker = Ticker::new(PUBLISH_PERIOD, Priority::PUBLISH)?;
         let socket = SockRef::from(&self.unicast);
-        // Each period still allocates the published state's joints, plan and capsules, and
-        // the link frames they come from.
+        let mut membership = Membership {
+            cells: [self.cell].into(),
+        };
         let mut bytes = Vec::with_capacity(wire::MAX_DATAGRAM);
         let mut seq: u32 = 0;
         let mut handover = Handover::default();
@@ -483,7 +630,6 @@ impl Daemon {
             let wire::Body::State(state) = &mut message.body else {
                 continue;
             };
-            let mut membership = locked(&self.membership);
             let mut next = membership.clone();
             next.update(
                 &self.regions,
@@ -506,8 +652,11 @@ impl Daemon {
                             self.states.join_multicast_v4(&group, &self.interface)?;
                         } else {
                             self.states.leave_multicast_v4(&group, &self.interface)?;
-                            locked(&self.neighbours).leave_cell(cell);
                         }
+                    }
+                    {
+                        let mut shared = locked(&self.membership);
+                        shared[usize::from(cell)] = joining;
                     }
                     let counter = if joining {
                         &self.counters.joined
@@ -536,23 +685,65 @@ impl Daemon {
         }
     }
 
-    fn receive(&self, socket: &UdpSocket) -> anyhow::Result<Infallible> {
+    fn receive(&self, states: Option<&UdpSocket>) -> anyhow::Result<Infallible> {
         let mut datagram = [0; wire::MAX_DATAGRAM];
+        let mut refused_versions = BTreeSet::new();
+        let mut workspace = fore::bounds::Workspace::default();
+        let sockets = [Some(&self.unicast), states];
+        let mut previous = *locked(&self.membership);
         loop {
-            let (length, from) = socket
-                .recv_from(&mut datagram)
-                .context("receiving from the network")?;
-            let received_ns = time::now_ns();
-            match Message::decode(&datagram[..length]) {
-                Ok(message) => self.take_in(message, from, received_ns)?,
-                Err(_) => {
-                    self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            let current = *locked(&self.membership);
+            previous
+                .iter()
+                .zip(current)
+                .enumerate()
+                .for_each(|(cell, (was, is))| {
+                    if *was && !is && !self.listen_cells.contains(&(cell as u8)) {
+                        locked(&self.neighbours).leave_cell(cell as u8);
+                    }
+                });
+            previous = current;
+            let mut polls = sockets.map(|socket| libc::pollfd {
+                fd: socket.map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // SAFETY: polls is a live array of pollfd values for the duration of the call.
+            let result =
+                unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, INGEST_POLL_MS) };
+            if result < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            for (socket, poll) in sockets.iter().zip(polls) {
+                let Some(socket) = socket.filter(|_| poll.revents & libc::POLLIN != 0) else {
+                    continue;
+                };
+                let (length, from) = socket
+                    .recv_from(&mut datagram)
+                    .context("receiving from the network")?;
+                let received_ns = time::now_ns();
+                match Message::decode(&datagram[..length]) {
+                    Ok(message) => self.take_in(message, from, received_ns, &mut workspace)?,
+                    Err(error) => {
+                        if let WireError::UnsupportedVersion(version) = error
+                            && refused_versions.insert(version)
+                        {
+                            eprintln!("fored: {error}");
+                        }
+                        self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
     }
 
-    fn take_in(&self, message: Message, from: SocketAddr, received_ns: u64) -> anyhow::Result<()> {
+    fn take_in(
+        &self,
+        message: Message,
+        from: SocketAddr,
+        received_ns: u64,
+        workspace: &mut fore::bounds::Workspace,
+    ) -> anyhow::Result<()> {
         let Message {
             robot,
             seq,
@@ -563,25 +754,44 @@ impl Daemon {
         let count = |counter: &AtomicU64| counter.fetch_add(1, Ordering::Relaxed);
         match body {
             wire::Body::State(state) => {
-                let membership = locked(&self.membership);
-                if !membership.cells.contains(&state.cell)
+                if robot == self.robot {
+                    return Ok(());
+                }
+                if !locked(&self.membership)[usize::from(state.cell)]
                     && !self.listen_cells.contains(&state.cell)
                 {
                     return Ok(());
                 }
                 let newly_heard = !locked(&self.neighbours).contains(robot);
-                let capsules: Arc<[Capsule]> = state.capsules.into();
-                let heard = locked(&self.neighbours).state(Received {
-                    cell: state.cell,
-                    robot,
-                    seq,
-                    sent_ns,
+                let before_ingest = time::now_ns();
+                let heard = twin::ingest(
+                    &mut &self.neighbours,
+                    workspace,
+                    &self.models,
+                    &Message {
+                        robot,
+                        seq,
+                        sent_ns,
+                        body: wire::Body::State(state),
+                    },
                     received_ns,
-                    capsules,
-                });
-                drop(membership);
+                );
+                counters
+                    .ingest
+                    .record(time::now_ns().saturating_sub(before_ingest));
+                let heard = match heard {
+                    Ok(heard) => heard,
+                    Err(_) => {
+                        count(&counters.dropped);
+                        return Ok(());
+                    }
+                };
+                counters.commit_delay_ns.store(
+                    time::now_ns().saturating_sub(received_ns),
+                    Ordering::Relaxed,
+                );
                 match heard {
-                    Heard::Kept | Heard::Restarted => {
+                    Heard::Kept | Heard::Restarted | Heard::UnknownModel => {
                         count(&counters.heard);
                         // States leave from the port their sender takes pings on.
                         let mut peers = locked(&self.peers);
@@ -610,9 +820,12 @@ impl Daemon {
                         }
                     }
                 }
+                if heard == Heard::UnknownModel {
+                    count(&counters.unknown_model);
+                }
                 if robot != self.robot
                     && (newly_heard || heard == Heard::Restarted)
-                    && matches!(heard, Heard::Kept | Heard::Restarted)
+                    && matches!(heard, Heard::Kept | Heard::Restarted | Heard::UnknownModel)
                 {
                     self.ping_one(robot, from)?;
                 }
@@ -655,7 +868,19 @@ impl Daemon {
                 count(&counters.set_delays);
             }
             wire::Body::Leave { cell } => {
-                if locked(&self.neighbours).leave(robot, cell, seq) {
+                twin::ingest(
+                    &mut &self.neighbours,
+                    workspace,
+                    &self.models,
+                    &Message {
+                        robot,
+                        seq,
+                        sent_ns,
+                        body: wire::Body::Leave { cell },
+                    },
+                    received_ns,
+                )?;
+                if !locked(&self.neighbours).contains(robot) {
                     locked(&self.peers).remove(&robot);
                 }
             }
@@ -736,6 +961,7 @@ impl Daemon {
             let mut neighbours = locked(&self.neighbours);
             neighbours.snapshot(time::now_ns())
         };
+        let diagnostics = locked(&self.neighbours).diagnostics();
         let microseconds =
             |ns: Option<u64>| ns.map_or("none".to_owned(), |ns| (ns / NS_PER_US).to_string());
         let neighbours = snapshot
@@ -750,11 +976,19 @@ impl Daemon {
                 )
             })
             .collect::<String>();
+        let membership = *locked(&self.membership);
+        let cells = membership
+            .iter()
+            .enumerate()
+            .filter_map(|(cell, present)| present.then_some(cell))
+            .collect::<Vec<_>>();
         eprintln!(
             "fored: published {} missed {} send_failed {} unpublishable {} heard {} late {} \
-             duplicates {} backlog {} table_full {} restarts {} rejected {} dropped {} pongs {} queries {} \
+             duplicates {} backlog {} table_full {} restarts {} rejected {} dropped {} \
+             pongs {} queries {} \
              untrusted_plans {} gap_m {:.3} hold_ms {} set_delays {} neighbours {}{neighbours} \
-             joins {} leaves {} cells {:?}",
+             joins {} leaves {} cells {:?} unknown_model {} commit_delay_ns {} startup {:?} \
+             ingest_bins_us {:?} query_lock_wait_bins_us {:?}",
             count(&counters.published),
             count(&counters.missed),
             count(&counters.send_failed),
@@ -776,7 +1010,12 @@ impl Daemon {
             snapshot.seen.len(),
             count(&counters.joined),
             count(&counters.left),
-            locked(&self.membership).cells,
+            cells,
+            count(&counters.unknown_model),
+            count(&counters.commit_delay_ns),
+            diagnostics,
+            counters.ingest.counts(),
+            counters.query_lock_wait.counts(),
         );
     }
 
@@ -797,6 +1036,10 @@ impl Daemon {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/allocation.rs"]
+mod allocation;
 
 #[cfg(test)]
 mod handover_tests {
@@ -820,9 +1063,372 @@ mod handover_tests {
                 horizon_ms: 0,
                 joints: vec![],
                 plan: vec![],
-                capsules: vec![],
+                model_id: [0; 32],
             }),
         }
+    }
+
+    const NOW: u64 = 1_000_000_000;
+
+    fn query_fixture(shape: Shape, measured: bool) -> (Daemon, wire::State, fore::bounds::Capsule) {
+        let mut neighbours = Neighbours::new(1);
+        neighbours.ping(2, NOW);
+        assert_eq!(
+            neighbours.pong(
+                2,
+                Exchange {
+                    ping_sent_ns: NOW,
+                    ping_received_ns: NOW,
+                    pong_sent_ns: NOW,
+                    pong_received_ns: NOW,
+                }
+            ),
+            Ponged::Recorded
+        );
+        let obstacle = fore::bounds::Capsule {
+            a: [10., 0., 0.],
+            b: [10., 0., 0.],
+            radius: 1.,
+            speed: 0.,
+        };
+        assert_eq!(
+            neighbours.state(twin::Received {
+                cell: 0,
+                robot: 2,
+                seq: 1,
+                sent_ns: NOW,
+                received_ns: NOW,
+                capsules: [obstacle].into_iter().collect(),
+            }),
+            Heard::Kept
+        );
+        let daemon = Daemon {
+            robot: 1,
+            expected: if measured { vec![2] } else { vec![] },
+            cell: 0,
+            model: Model::RebotArm,
+            interface: Ipv4Addr::LOCALHOST,
+            states: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("local socket"),
+            unicast: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("local socket"),
+            membership: Mutex::new([false; 256]),
+            regions: vec![],
+            listen_cells: BTreeSet::new(),
+            models: fore::bounds::Models::new(vec![shape.clone()]),
+            shape,
+            joints: Mutex::new(None),
+            neighbours: Mutex::new(if measured {
+                neighbours
+            } else {
+                Neighbours::new(1)
+            }),
+            peers: Mutex::new(BTreeMap::new()),
+            counters: Counters::default(),
+            ping_seq: AtomicU32::new(0),
+        };
+        let state = wire::State {
+            model: Model::RebotArm,
+            cell: 0,
+            pose: wire::Pose {
+                x: 0.,
+                y: 0.,
+                yaw: 0.,
+            },
+            horizon_ms: 200,
+            joints: vec![0.; daemon.shape.tree().joint_count()],
+            plan: std::iter::once(0.25)
+                .chain(std::iter::repeat_n(
+                    0.,
+                    daemon.shape.tree().joint_count() - 1,
+                ))
+                .collect(),
+            model_id: daemon.shape.id(),
+        };
+        (daemon, state, obstacle)
+    }
+
+    #[test]
+    fn clearance_checks_query_sample_without_waiting_for_the_bus() {
+        let shape = Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm fixture");
+        let (daemon, state, obstacle) = query_fixture(shape, true);
+        let mut workspace = fore::bounds::Workspace::default();
+        let mut controller = ControllerSession::default();
+        for (seq, x) in [(42, 0.), (43, 5.)] {
+            let mut query_state = state.clone();
+            query_state.pose.x = x;
+            let request = local::Request::new(seq, NOW, &query_state).expect("bounded sample");
+            let planned = daemon
+                .shape
+                .capsules(query_state.pose, &query_state.plan)
+                .expect("planned geometry");
+            let expected = Answer::Measured {
+                gap_m: fore::bounds::gap(&planned, &[obstacle], 0.)
+                    .expect("finite gap")
+                    .distance,
+                neighbour: 2,
+                neighbour_age_ns: 0,
+            };
+            assert_eq!(
+                daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
+                expected
+            );
+            // An unrelated bus sample must not change the answer to this query.
+            *locked(&daemon.joints) = Some(Arc::new(Message {
+                robot: 1,
+                seq: seq + 10,
+                sent_ns: NOW,
+                body: wire::Body::State(state.clone()),
+            }));
+            assert_eq!(
+                daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn clearance_validates_samples_without_allocating() {
+        for measured in [false, true] {
+            let shape = Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm fixture");
+            let (daemon, state, obstacle) = query_fixture(shape, measured);
+            let request = local::Request::new(42, NOW, &state).expect("bounded sample");
+            let planned = daemon
+                .shape
+                .capsules(state.pose, &state.plan)
+                .expect("valid plan");
+            let accepted = if measured {
+                Answer::Measured {
+                    gap_m: fore::bounds::gap(&planned, &[obstacle], 0.)
+                        .expect("gap")
+                        .distance,
+                    neighbour: 2,
+                    neighbour_age_ns: 0,
+                }
+            } else {
+                Answer::NoNeighbours
+            };
+            let refused = Answer::Untrusted {
+                neighbour: daemon.robot,
+            };
+            let mut workspace = fore::bounds::Workspace::default();
+            let mut controller = ControllerSession::default();
+            assert_eq!(
+                daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
+                accepted
+            );
+            let mut check = |sample: local::Request, expected: Answer| {
+                allocation::COUNT.set(Some(0));
+                let answer = daemon.clearance(&mut workspace, &sample, &mut controller, || NOW);
+                let allocations = allocation::COUNT.replace(None);
+                assert_eq!(answer, expected, "sample {sample:?}, measured {measured}");
+                assert_eq!(allocations, Some(0));
+            };
+            check(request, accepted);
+            for joint_count in [
+                0,
+                request.joint_count - 1,
+                request.joint_count + 1,
+                wire::MAX_JOINTS as u32 + 1,
+                u32::MAX,
+            ] {
+                check(
+                    local::Request {
+                        joint_count,
+                        ..request
+                    },
+                    refused,
+                );
+            }
+            check(
+                local::Request {
+                    model_id: [0; 32],
+                    ..request
+                },
+                refused,
+            );
+            for (sampled_ns, expected) in [
+                (NOW + 1, refused),
+                (NOW - twin::MAX_JOINT_AGE_NS - 1, refused),
+                (NOW - twin::MAX_JOINT_AGE_NS, accepted),
+                (NOW - twin::MAX_JOINT_AGE_NS + 1, accepted),
+            ] {
+                check(
+                    local::Request {
+                        sampled_ns,
+                        ..request
+                    },
+                    expected,
+                );
+            }
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for component in 0..3 {
+                    let mut invalid = request;
+                    invalid.pose[component] = value;
+                    check(invalid, refused);
+                }
+                for index in 0..request.joint_count as usize {
+                    let mut invalid = request;
+                    invalid.joints[index] = value;
+                    check(invalid, refused);
+                    let mut invalid = request;
+                    invalid.plan[index] = value;
+                    check(invalid, refused);
+                }
+                let mut unused = request;
+                unused.joints[request.joint_count as usize..].fill(value);
+                unused.plan[request.joint_count as usize..].fill(value);
+                check(unused, accepted);
+            }
+            for (index, (_, joint)) in daemon.shape.tree().moving_joints().iter().enumerate() {
+                let (lower, upper) = joint.limits_as_f32();
+                for value in [lower.next_down(), upper.next_up()] {
+                    let mut invalid = request;
+                    invalid.joints[index] = value;
+                    check(invalid, refused);
+                    let mut invalid = request;
+                    invalid.plan[index] = value;
+                    check(invalid, refused);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clearance_checks_coordinate_boundaries() {
+        const URDF: &str = "<robot name='point'><link name='base'/><link name='tip'/>
+            <joint name='turn' type='revolute'><parent link='base'/><child link='tip'/>
+            <axis xyz='0 0 1'/><limit lower='-1' upper='1' effort='1' velocity='1'/>
+            </joint></robot>";
+        const SIZES: fore::cone::Sizes = fore::cone::Sizes {
+            base_height: 0.,
+            links: &[
+                fore::cone::LinkSize::new("base", 0.125, 0., None),
+                fore::cone::LinkSize::new("tip", 0.125, 0., None),
+            ],
+        };
+        let limit = fore::cone::MAX_COORDINATE as f32;
+        for measured in [false, true] {
+            let shape = Shape::new(
+                Model::RebotArm,
+                URDF,
+                &SIZES,
+                &fore::cone::Limits::of(Model::RebotArm),
+            )
+            .expect("point fixture");
+            let (daemon, state, obstacle) = query_fixture(shape, measured);
+            let request = local::Request::new(42, NOW, &state).expect("point sample");
+            let mut workspace = fore::bounds::Workspace::default();
+            let mut controller = ControllerSession::default();
+            let origin = daemon
+                .shape
+                .capsules(state.pose, &state.plan)
+                .expect("point bounds");
+            daemon.clearance(&mut workspace, &request, &mut controller, || NOW);
+            for axis in 0..2 {
+                for coordinate in [-limit, -limit.next_down(), limit.next_down(), limit] {
+                    let mut sample = request;
+                    sample.pose[axis] = coordinate;
+                    let point = [sample.pose[0], sample.pose[1], 0.];
+                    let capsule = fore::bounds::Capsule {
+                        a: point,
+                        b: point,
+                        ..origin[0]
+                    };
+                    let expected = if measured {
+                        Answer::Measured {
+                            gap_m: fore::bounds::gap(&[capsule], &[obstacle], 0.)
+                                .expect("point gap")
+                                .distance,
+                            neighbour: 2,
+                            neighbour_age_ns: 0,
+                        }
+                    } else {
+                        Answer::NoNeighbours
+                    };
+                    allocation::COUNT.set(Some(0));
+                    let answer = daemon.clearance(&mut workspace, &sample, &mut controller, || NOW);
+                    let allocations = allocation::COUNT.replace(None);
+                    assert_eq!(answer, expected);
+                    assert_eq!(allocations, Some(0));
+                }
+                for coordinate in [-limit.next_up(), limit.next_up()] {
+                    let mut sample = request;
+                    sample.pose[axis] = coordinate;
+                    allocation::COUNT.set(Some(0));
+                    let answer = daemon.clearance(&mut workspace, &sample, &mut controller, || NOW);
+                    let allocations = allocation::COUNT.replace(None);
+                    assert_eq!(allocations, Some(0));
+                    assert_eq!(
+                        answer,
+                        Answer::Untrusted {
+                            neighbour: daemon.robot
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_session_requires_departed_expected_robots_again() {
+        let mut snapshot = fore::twin::Snapshot {
+            at_ns: 0,
+            seen: [fore::twin::Seen {
+                robot: 2,
+                seq: 0,
+                state: Some((
+                    0,
+                    [fore::bounds::Capsule {
+                        a: [0.; 3],
+                        b: [0.; 3],
+                        radius: 0.,
+                        speed: 0.,
+                    }]
+                    .into_iter()
+                    .collect(),
+                )),
+                age_ns: Some(0),
+                delay_ns: Some(0),
+            }]
+            .into_iter()
+            .collect(),
+            unlisted: None,
+            hold_ns: 0,
+        };
+        let mut controller = ControllerSession::default();
+        controller.begin(1);
+        assert_eq!(controller.missing(&snapshot, &[2]), None);
+        let present = snapshot.clone();
+        snapshot.seen.clear();
+        controller.begin(1);
+        assert_eq!(controller.missing(&snapshot, &[2]), None);
+        controller.begin(2);
+        assert_eq!(controller.missing(&snapshot, &[2]), Some(2));
+        assert!(!controller.ready);
+        assert_eq!(controller.missing(&present, &[2]), None);
+        assert!(controller.ready);
+    }
+
+    #[test]
+    fn startup_expectations_include_reach_across_nominal_cell_labels() {
+        let models = [
+            Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm"),
+            Shape::from_urdf(Model::Rpo, include_str!("../cells/humanoid.urdf")).expect("humanoid"),
+        ];
+        let fleet = [
+            "1@rebot-arm@-1.7,0,0",
+            "2@rebot-arm@-0.9,0,3.1415927",
+            "3@rebot-arm@0.9,0,0",
+            "4@rebot-arm@1.7,0,3.1415927",
+            "10@rpo@-2.5,-0.8,0",
+        ]
+        .into_iter()
+        .map(|text| text.parse().expect("layout robot"))
+        .collect::<Vec<cli::Expected>>();
+        assert_eq!(
+            expected_neighbours(1, &fleet, &models, &cells::demo().expect("regions"), &[])
+                .expect("fleet"),
+            [2, 3, 10]
+        );
     }
 
     #[test]

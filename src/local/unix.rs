@@ -42,6 +42,7 @@ const SOCKET_MODE: u32 = 0o600;
 const CLIENT_STALL: Duration = Duration::from_millis(100);
 /// A `poll` with no time limit.
 const NO_TIMEOUT: libc::c_int = -1;
+const MAX_CLIENTS: usize = 64;
 
 /// The path of `<name><extension>` in the directory the sockets live in.
 fn path(name: &CStr, extension: &str) -> PathBuf {
@@ -67,7 +68,7 @@ fn os_error(call: &'static str) -> impl FnOnce(io::Error) -> LocalError {
 
 pub(super) struct Server {
     listener: UnixListener,
-    clients: Vec<UnixStream>,
+    clients: arrayvec::ArrayVec<(UnixStream, u64), MAX_CLIENTS>,
     path: PathBuf,
     /// Holds the lock on the name. Dropped last, so the socket file goes while it is held.
     _lock: File,
@@ -96,17 +97,17 @@ impl Server {
             .map_err(os_error("chmod"))?;
         Ok(Self {
             listener,
-            clients: Vec::new(),
+            clients: arrayvec::ArrayVec::new(),
             path,
             _lock: lock,
         })
     }
 
     /// Blocks until one request has arrived and `respond`'s reply to it has been sent.
-    /// `respond` also takes the request's length in bytes.
+    /// `respond` takes the received and source lengths in bytes.
     pub(super) fn exchange(
         &mut self,
-        mut respond: impl FnMut(RawRequest, usize) -> RawReply,
+        mut respond: impl FnMut(RawRequest, usize, usize, u64) -> RawReply,
     ) -> Result<(), LocalError> {
         loop {
             let Some(index) = self.ready_client()? else {
@@ -115,14 +116,23 @@ impl Server {
                     .set_read_timeout(Some(CLIENT_STALL))
                     .and_then(|()| client.set_write_timeout(Some(CLIENT_STALL)))
                     .map_err(os_error("setsockopt"))?;
-                self.clients.push(client);
+                // A full server refuses this connection; existing clients keep being served.
+                let _ = self.clients.try_push((client, super::next_generation()));
                 continue;
             };
             let mut request = [0; REQUEST_SIZE];
-            let replied = self.clients[index].read_exact(&mut request).and_then(|()| {
-                let reply = respond(RawRequest::from_bytes(request), REQUEST_SIZE);
-                self.clients[index].write_all(&reply.to_bytes())
-            });
+            let replied = self.clients[index]
+                .0
+                .read_exact(&mut request)
+                .and_then(|()| {
+                    let reply = respond(
+                        RawRequest::from_bytes(request),
+                        REQUEST_SIZE,
+                        REQUEST_SIZE,
+                        self.clients[index].1,
+                    );
+                    self.clients[index].0.write_all(&reply.to_bytes())
+                });
             if replied.is_ok() {
                 return Ok(());
             }
@@ -139,10 +149,10 @@ impl Server {
             events: libc::POLLIN,
             revents: 0,
         };
-        let mut descriptors: Vec<libc::pollfd> = self
+        let mut descriptors: arrayvec::ArrayVec<libc::pollfd, { MAX_CLIENTS + 1 }> = self
             .clients
             .iter()
-            .map(|client| descriptor(client.as_raw_fd()))
+            .map(|client| descriptor(client.0.as_raw_fd()))
             .chain(iter::once(descriptor(self.listener.as_raw_fd())))
             .collect();
         loop {
@@ -180,6 +190,7 @@ pub(super) struct Client {
     address: SocketAddr,
     name: String,
     timeout: Duration,
+    generation: u64,
 }
 
 impl Client {
@@ -190,12 +201,17 @@ impl Client {
             address,
             name: lossy(name),
             timeout,
+            generation: 0,
         };
         client.server = Some(client.open()?);
         Ok(client)
     }
 
-    fn open(&self) -> Result<UnixStream, LocalError> {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn open(&mut self) -> Result<UnixStream, LocalError> {
         let server =
             UnixStream::connect_addr(&self.address).map_err(|source| match source.kind() {
                 ErrorKind::NotFound | ErrorKind::ConnectionRefused => self.not_running(source),
@@ -208,6 +224,7 @@ impl Client {
                 .and_then(|()| server.set_write_timeout(Some(self.timeout)))
                 .map_err(os_error("setsockopt"))?;
         }
+        self.generation = super::next_generation();
         Ok(server)
     }
 

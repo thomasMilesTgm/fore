@@ -83,11 +83,21 @@ fn terminal_error(
 /// Forwards datagrams until the main loop has gone.
 fn receive(channel: Channel, socket: &UdpSocket, inputs: &Inputs) -> io::Result<()> {
     let mut datagram = [0; RECEIVE_BUFFER_LEN];
+    let mut refused_versions = std::collections::BTreeSet::new();
     loop {
         let (length, from) = socket.recv_from(&mut datagram)?;
         let at_ns = now_ns();
-        let event = Message::decode(&datagram[..length])
-            .map_or(Event::Invalid, |message| Event::heard(channel, message));
+        let event = match Message::decode(&datagram[..length]) {
+            Ok(message) => Event::heard(channel, message),
+            Err(error) => {
+                if let WireError::UnsupportedVersion(version) = error
+                    && refused_versions.insert(version)
+                {
+                    eprintln!("fore-bridge: {error}");
+                }
+                Event::Invalid
+            }
+        };
         let from = match from {
             SocketAddr::V4(from) => Some(from),
             SocketAddr::V6(_) => None,

@@ -2,30 +2,17 @@
 //!
 //! Nothing here reads a clock or a socket: every time is an argument.
 
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::time::Duration;
 
+use crate::bounds;
+use crate::bounds::Capsule;
+use crate::bounds::Capsules;
 use crate::clock;
 use crate::clock::ClockError;
 use crate::clock::ClockEstimate;
 use crate::clock::Exchange;
-use crate::cone;
-use crate::cone::ConeError;
-use crate::cone::Cones;
-use crate::cone::Limits;
-use crate::cone::Sizes;
-use crate::kinematics;
-use crate::kinematics::KinematicsError;
-use crate::kinematics::Tree;
 use crate::local::Answer;
 use crate::wire;
-use crate::wire::Capsule;
-use crate::wire::Message;
-use crate::wire::Model;
-use crate::wire::Pose;
-use crate::wire::State;
 use crate::wire::ViewEntry;
 
 /// How far below the last `seq` heard from a neighbour a state can be and still count as late.
@@ -40,7 +27,7 @@ pub const MAX_JOINT_AGE_NS: u64 = 100_000_000;
 
 /// How many received states one neighbour can have waiting out the injected delay: more than
 /// [`MAX_HOLD_MS`] of states at 50 Hz.
-const MAX_WAITING: usize = 128;
+pub const MAX_WAITING: usize = 128;
 /// How many pings can be waiting for their pongs, over all neighbours.
 const MAX_OUTSTANDING_PINGS: usize = 4 * MAX_NEIGHBOURS;
 /// How many robots the table holds anything of: [`MAX_NEIGHBOURS`] that publish, and room for
@@ -48,17 +35,8 @@ const MAX_OUTSTANDING_PINGS: usize = 4 * MAX_NEIGHBOURS;
 const MAX_HELD: usize = MAX_NEIGHBOURS + MAX_OUTSTANDING_PINGS;
 const NS_PER_MS: u64 = 1_000_000;
 
-#[derive(Debug, thiserror::Error)]
-pub enum TwinError {
-    #[error("the message is not a state")]
-    NotAState,
-    #[error("the joint state is for a {got:?}, and this robot is a {expected:?}")]
-    WrongModel { expected: Model, got: Model },
-    #[error(transparent)]
-    Kinematics(#[from] KinematicsError),
-    #[error(transparent)]
-    Cone(#[from] ConeError),
-}
+pub use crate::bounds::Shape;
+pub use crate::bounds::TwinError;
 
 /// Whether joint positions sampled at `sent_ns` are unusable at `now_ns`: older than
 /// [`MAX_JOINT_AGE_NS`], or stamped later than `now_ns`.
@@ -66,91 +44,6 @@ pub fn joints_are_stale(sent_ns: u64, now_ns: u64) -> bool {
     now_ns
         .checked_sub(sent_ns)
         .is_none_or(|age_ns| age_ns > MAX_JOINT_AGE_NS)
-}
-
-/// A robot's shape: what turns its joint positions into capsules.
-#[derive(Clone, Debug)]
-pub struct Shape {
-    model: Model,
-    tree: Tree,
-    cones: Cones,
-    base_height: f64,
-}
-
-impl Shape {
-    pub fn new(
-        model: Model,
-        tree: Tree,
-        sizes: &Sizes,
-        limits: &Limits,
-    ) -> Result<Self, TwinError> {
-        Ok(Self {
-            model,
-            cones: Cones::new(&tree, sizes, limits)?,
-            tree,
-            base_height: f64::from(sizes.base_height),
-        })
-    }
-
-    /// The shape of `model`, whose links and joints `urdf` lists.
-    pub fn from_urdf(model: Model, urdf: &str) -> Result<Self, TwinError> {
-        let tree = Tree::from_urdf(urdf)?;
-        Self::new(model, tree, Sizes::of(model), &Limits::of(model))
-    }
-
-    pub fn reach(&self) -> f64 {
-        self.cones.reach(&self.tree)
-    }
-
-    pub fn tree(&self) -> &Tree {
-        &self.tree
-    }
-
-    /// One capsule per link, holding the robot with its base at `pose` and its joints at
-    /// `joints`. Joints outside their limits are refused.
-    pub fn capsules(&self, pose: Pose, joints: &[f32]) -> Result<Vec<Capsule>, TwinError> {
-        let base = kinematics::base_frame(pose, self.base_height);
-        let frames = self.tree.link_frames(joints, base)?;
-        Ok(self.cones.capsules(&frames, Duration::ZERO)?)
-    }
-
-    /// The state in a joint state from the robot's bus, if it is of this robot's model with its
-    /// joints within their limits. The plan is not checked.
-    pub fn checked<'a>(&self, joint_state: &'a Message) -> Result<&'a State, TwinError> {
-        let wire::Body::State(state) = &joint_state.body else {
-            return Err(TwinError::NotAState);
-        };
-        if state.model != self.model {
-            return Err(TwinError::WrongModel {
-                expected: self.model,
-                got: state.model,
-            });
-        }
-        self.tree.check_positions(&state.joints)?;
-        Ok(state)
-    }
-
-    /// The message to publish to `cell` as number `seq` for a joint state from the robot's bus:
-    /// the same robot, joints, plan and `sent_ns`, with the capsules that hold the robot at
-    /// those joints. The capsules have not grown, so they are true only at that `sent_ns`.
-    pub fn published(
-        &self,
-        joint_state: &Message,
-        cell: u8,
-        seq: u32,
-    ) -> Result<Message, TwinError> {
-        let state = self.checked(joint_state)?;
-        Ok(Message {
-            robot: joint_state.robot,
-            seq,
-            sent_ns: joint_state.sent_ns,
-            body: wire::Body::State(State {
-                cell,
-                capsules: self.capsules(state.pose, &state.joints)?,
-                ..state.clone()
-            }),
-        })
-    }
 }
 
 /// A state received from a cell's group.
@@ -163,7 +56,7 @@ pub struct Received {
     pub sent_ns: u64,
     /// When the state arrived, on this robot's clock.
     pub received_ns: u64,
-    pub capsules: Arc<[Capsule]>,
+    pub capsules: Capsules,
 }
 
 /// What became of a state received from the cell's group.
@@ -171,6 +64,7 @@ pub struct Received {
 pub enum Heard {
     /// Kept, to use once the injected delay has passed.
     Kept,
+    UnknownModel,
     /// Kept, after forgetting everything known of a neighbour that has restarted.
     Restarted,
     /// This robot's own state.
@@ -202,12 +96,12 @@ struct Held {
     seq: u32,
     sent_ns: u64,
     received_ns: u64,
-    capsules: Arc<[Capsule]>,
+    capsules: Capsules,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Neighbour {
-    cells: BTreeMap<u8, u32>,
+    cells: [Option<u32>; 256],
     clock: ClockEstimate,
     /// `None` for a robot that has only answered pings.
     last_seq: Option<u32>,
@@ -215,6 +109,28 @@ struct Neighbour {
     usable: Option<Held>,
     /// States still waiting out the injected delay, oldest first.
     waiting: VecDeque<Held>,
+}
+
+impl Default for Neighbour {
+    fn default() -> Self {
+        Self {
+            cells: [None; 256],
+            clock: ClockEstimate::default(),
+            last_seq: None,
+            usable: None,
+            waiting: VecDeque::new(),
+        }
+    }
+}
+
+impl Neighbour {
+    fn reset(&mut self) {
+        self.cells.fill(None);
+        self.clock = ClockEstimate::default();
+        self.last_seq = None;
+        self.usable = None;
+        self.waiting.clear();
+    }
 }
 
 /// One neighbour as its holder takes it to be at one instant.
@@ -225,7 +141,7 @@ pub struct Seen {
     pub seq: u32,
     /// The `seq` and capsules of the state in use. `None` until the neighbour's first state has
     /// waited out the injected delay.
-    pub state: Option<(u32, Arc<[Capsule]>)>,
+    pub state: Option<(u32, Capsules)>,
     /// An upper bound on that state's age. `None` where there is no bound.
     pub age_ns: Option<u64>,
     pub delay_ns: Option<u64>,
@@ -237,7 +153,7 @@ pub struct Snapshot {
     /// The instant, on the holder's clock: the latest time the table had been given.
     pub at_ns: u64,
     /// In order of robot id.
-    pub seen: Vec<Seen>,
+    pub seen: arrayvec::ArrayVec<Seen, MAX_NEIGHBOURS>,
     /// A robot that published and could not be held.
     pub unlisted: Option<u32>,
     pub hold_ns: u64,
@@ -248,12 +164,24 @@ pub struct Snapshot {
 pub struct Neighbours {
     own: u32,
     hold_ns: u64,
-    held: BTreeMap<u32, Neighbour>,
+    held: Vec<(u32, Neighbour)>,
+    queues: Vec<VecDeque<Held>>,
     /// The neighbour and send time of each ping not yet answered, oldest first.
     pings: VecDeque<(u32, u64)>,
     unlisted: Option<u32>,
     /// The latest time on this robot's clock the table has been given.
     latest_ns: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Diagnostic {
+    pub robot: u32,
+    pub seq: Option<u32>,
+    pub sent_ns: Option<u64>,
+    pub received_ns: Option<u64>,
+    pub waiting: usize,
+    pub exchange: Option<Exchange>,
+    pub lead_ns: Option<i128>,
 }
 
 impl Neighbours {
@@ -262,8 +190,34 @@ impl Neighbours {
         Self {
             own,
             hold_ns: 0,
-            held: BTreeMap::new(),
-            pings: VecDeque::new(),
+            held: Vec::with_capacity(MAX_HELD),
+            queues: (0..MAX_NEIGHBOURS)
+                .map(|_| {
+                    let capsules = std::iter::repeat_n(
+                        Capsule {
+                            a: [0.; 3],
+                            b: [0.; 3],
+                            radius: 0.,
+                            speed: 0.,
+                        },
+                        bounds::MAX_BOUND_CAPSULES,
+                    )
+                    .collect();
+                    let mut queue = std::iter::repeat_n(
+                        Held {
+                            seq: 0,
+                            sent_ns: 0,
+                            received_ns: 0,
+                            capsules,
+                        },
+                        MAX_WAITING,
+                    )
+                    .collect::<VecDeque<_>>();
+                    queue.clear();
+                    queue
+                })
+                .collect(),
+            pings: VecDeque::with_capacity(MAX_OUTSTANDING_PINGS),
             unlisted: None,
             latest_ns: 0,
         }
@@ -277,17 +231,93 @@ impl Neighbours {
 
     /// Whether the table can take in a state from `robot` where `publishing`, or else a pong.
     fn has_room_for(&self, robot: u32, publishing: bool) -> bool {
-        let known = self.held.get(&robot);
+        let known = self
+            .held
+            .iter()
+            .find(|(id, _)| *id == robot)
+            .map(|(_, n)| n);
         let publishers = || {
             self.held
-                .values()
-                .filter(|neighbour| neighbour.last_seq.is_some())
+                .iter()
+                .map(|(_, n)| n)
+                .filter(|neighbour| neighbour.cells.iter().any(Option::is_some))
                 .count()
         };
         let may_publish = !publishing
-            || known.is_some_and(|neighbour| neighbour.last_seq.is_some())
+            || known.is_some_and(|neighbour| neighbour.cells.iter().any(Option::is_some))
             || publishers() < MAX_NEIGHBOURS;
         may_publish && (known.is_some() || self.held.len() < MAX_HELD)
+    }
+
+    fn neighbour(&mut self, robot: u32) -> Option<&mut Neighbour> {
+        let index = match self.held.binary_search_by_key(&robot, |(id, _)| *id) {
+            Ok(index) => index,
+            Err(index) => {
+                self.held.insert(index, (robot, Neighbour::default()));
+                index
+            }
+        };
+        Some(&mut self.held[index].1)
+    }
+
+    fn publisher(&mut self, robot: u32) {
+        let needs_queue = self
+            .neighbour(robot)
+            .is_some_and(|n| n.waiting.capacity() == 0);
+        if needs_queue
+            && let Some(queue) = self.queues.pop()
+            && let Some(neighbour) = self.neighbour(robot)
+        {
+            neighbour.waiting = queue;
+        }
+    }
+
+    fn admission(&mut self, robot: u32, cell: u8, seq: u32) -> Result<(), Heard> {
+        if robot == self.own {
+            return Err(Heard::Own);
+        }
+        if !self.has_room_for(robot, true) {
+            self.unlisted = Some(robot);
+            return Err(Heard::TableFull);
+        }
+        if let Some((_, neighbour)) = self.held.iter_mut().find(|(id, _)| *id == robot)
+            && let Some(behind) = neighbour.last_seq.and_then(|last| last.checked_sub(seq))
+            && behind <= REORDER_WINDOW
+        {
+            let last = &mut neighbour.cells[usize::from(cell)];
+            *last = Some(last.unwrap_or(seq).max(seq));
+            return Err(if behind == 0 {
+                Heard::Duplicate
+            } else {
+                Heard::Late
+            });
+        }
+        self.publisher(robot);
+        if let Some(neighbour) = self.neighbour(robot) {
+            let last = &mut neighbour.cells[usize::from(cell)];
+            *last = Some(last.unwrap_or(seq).max(seq));
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, received: Received, known: bool) -> Heard {
+        let robot = received.robot;
+        if !known && let Some(neighbour) = self.neighbour(robot) {
+            neighbour.usable = None;
+            neighbour.waiting.clear();
+            neighbour.clock = ClockEstimate::default();
+        }
+        let result = self.state(received);
+        if !known && matches!(result, Heard::Kept | Heard::Restarted) {
+            if let Some(neighbour) = self.neighbour(robot) {
+                neighbour.usable = None;
+                neighbour.waiting.clear();
+                neighbour.clock = ClockEstimate::default();
+            }
+            self.pings.retain(|(id, _)| *id != robot);
+            return Heard::UnknownModel;
+        }
+        result
     }
 
     /// Takes in a state published by another robot.
@@ -300,38 +330,20 @@ impl Neighbours {
             received_ns,
             capsules,
         } = received;
-        if robot == self.own {
-            return Heard::Own;
+        if let Err(heard) = self.admission(robot, cell, seq) {
+            return heard;
         }
         self.latest_ns = self.latest_ns.max(received_ns);
-        if !self.has_room_for(robot, true) {
-            self.unlisted = Some(robot);
+        let Some(neighbour) = self.neighbour(robot) else {
             return Heard::TableFull;
-        }
-        let neighbour = self.held.entry(robot).or_default();
-        let behind = neighbour.last_seq.and_then(|last| last.checked_sub(seq));
-        let restarted = match behind {
-            Some(behind) if behind <= REORDER_WINDOW => {
-                neighbour
-                    .cells
-                    .entry(cell)
-                    .and_modify(|last| *last = (*last).max(seq))
-                    .or_insert(seq);
-                return if behind == 0 {
-                    Heard::Duplicate
-                } else {
-                    Heard::Late
-                };
-            }
-            Some(_) => true,
-            None => false,
         };
+        let restarted = neighbour.last_seq.is_some_and(|last| seq < last);
         if restarted {
-            *neighbour = Neighbour::default();
+            neighbour.reset();
         } else if neighbour.waiting.len() >= MAX_WAITING {
             return Heard::Backlog;
         }
-        neighbour.cells.insert(cell, seq);
+        neighbour.cells[usize::from(cell)] = Some(seq);
         neighbour.last_seq = Some(seq);
         neighbour.waiting.push_back(Held {
             seq,
@@ -347,30 +359,61 @@ impl Neighbours {
         Heard::Kept
     }
 
+    pub fn forget(&mut self, robot: u32) {
+        if let Ok(index) = self.held.binary_search_by_key(&robot, |(id, _)| *id) {
+            let (_, mut neighbour) = self.held.remove(index);
+            neighbour.reset();
+            if neighbour.waiting.capacity() != 0 {
+                self.queues.push(std::mem::take(&mut neighbour.waiting));
+            }
+        }
+        self.pings.retain(|(to, _)| *to != robot);
+        if self.unlisted == Some(robot) {
+            self.unlisted = None;
+        }
+    }
+
     pub fn contains(&self, robot: u32) -> bool {
         self.held
-            .get(&robot)
-            .is_some_and(|held| held.last_seq.is_some())
+            .iter()
+            .find(|(id, _)| *id == robot)
+            .map(|(_, n)| n)
+            .is_some_and(|held| held.cells.iter().any(Option::is_some))
     }
 
     pub fn leave(&mut self, robot: u32, cell: u8, seq: u32) -> bool {
-        let Some(neighbour) = self.held.get_mut(&robot) else {
+        let Some(neighbour) = self
+            .held
+            .iter_mut()
+            .find(|(id, _)| *id == robot)
+            .map(|(_, n)| n)
+        else {
             return false;
         };
-        if !neighbour.cells.get(&cell).is_some_and(|last| seq >= *last) {
+        if !neighbour.cells[usize::from(cell)].is_some_and(|last| seq >= last) {
             return false;
         }
-        neighbour.cells.remove(&cell);
-        if !neighbour.cells.is_empty() {
+        neighbour.cells[usize::from(cell)] = None;
+        if neighbour.cells.iter().any(Option::is_some) {
             return false;
         }
-        self.held.remove(&robot);
+        if let Ok(index) = self.held.binary_search_by_key(&robot, |(id, _)| *id) {
+            let (_, mut neighbour) = self.held.remove(index);
+            neighbour.reset();
+            if neighbour.waiting.capacity() != 0 {
+                self.queues.push(std::mem::take(&mut neighbour.waiting));
+            }
+        }
         self.pings.retain(|(to, _)| *to != robot);
         true
     }
 
     pub fn leave_cell(&mut self, cell: u8) {
-        let robots = self.held.keys().copied().collect::<Vec<_>>();
+        let robots = self
+            .held
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<arrayvec::ArrayVec<_, MAX_HELD>>();
         robots.into_iter().for_each(|robot| {
             self.leave(robot, cell, u32::MAX);
         });
@@ -404,10 +447,32 @@ impl Neighbours {
         if !self.has_room_for(robot, false) {
             return Ponged::TableFull;
         }
-        match self.held.entry(robot).or_default().clock.record(exchange) {
+        let Some(neighbour) = self.neighbour(robot) else {
+            return Ponged::TableFull;
+        };
+        match neighbour.clock.record(exchange) {
             Ok(()) => Ponged::Recorded,
             Err(error) => Ponged::Refused(error),
         }
+    }
+
+    pub fn diagnostics(&self) -> arrayvec::ArrayVec<Diagnostic, MAX_NEIGHBOURS> {
+        self.held
+            .iter()
+            .filter(|(_, n)| n.cells.iter().any(Option::is_some))
+            .map(|(robot, n)| {
+                let (exchange, lead_ns) = n.clock.diagnostics();
+                Diagnostic {
+                    robot: *robot,
+                    seq: n.usable.as_ref().map(|held| held.seq),
+                    sent_ns: n.usable.as_ref().map(|held| held.sent_ns),
+                    received_ns: n.usable.as_ref().map(|held| held.received_ns),
+                    waiting: n.waiting.len(),
+                    exchange,
+                    lead_ns,
+                }
+            })
+            .collect()
     }
 
     /// What this robot holds at `now_ns`, with each age as of then. A `now_ns` earlier than a
@@ -421,7 +486,7 @@ impl Neighbours {
             .held
             .iter_mut()
             // A robot that has answered a ping and published nothing here is not a neighbour.
-            .filter(|(_, neighbour)| neighbour.last_seq.is_some())
+            .filter(|(_, neighbour)| neighbour.cells.iter().any(Option::is_some))
             .map(|(robot, neighbour)| {
                 let released = neighbour
                     .waiting
@@ -435,7 +500,7 @@ impl Neighbours {
                 Seen {
                     robot: *robot,
                     seq: usable.map_or(neighbour.last_seq.unwrap_or_default(), |held| held.seq),
-                    state: usable.map(|held| (held.seq, Arc::clone(&held.capsules))),
+                    state: usable.map(|held| (held.seq, held.capsules.clone())),
                     age_ns: usable
                         .and_then(|held| neighbour.clock.age_ns(now_ns, held.sent_ns).ok()),
                     delay_ns: neighbour.clock.latest_delay_ns(),
@@ -451,7 +516,69 @@ impl Neighbours {
     }
 }
 
+pub trait NeighbourStore {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Neighbours) -> R) -> R;
+}
+
+impl NeighbourStore for Neighbours {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Neighbours) -> R) -> R {
+        f(self)
+    }
+}
+
+impl NeighbourStore for &std::sync::Mutex<Neighbours> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Neighbours) -> R) -> R {
+        f(&mut self
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+/// Calls sharing a table, including departures, must be serialized across each complete ingest.
+pub fn ingest(
+    table: &mut impl NeighbourStore,
+    workspace: &mut bounds::Workspace,
+    models: &bounds::Models,
+    message: &wire::Message,
+    received_ns: u64,
+) -> Result<Heard, TwinError> {
+    let wire::Body::State(state) = &message.body else {
+        if let wire::Body::Leave { cell } = message.body {
+            table.with(|table| table.leave(message.robot, cell, message.seq));
+        }
+        return Ok(Heard::Own);
+    };
+    if let Err(heard) = table.with(|table| table.admission(message.robot, state.cell, message.seq))
+    {
+        return Ok(heard);
+    }
+    let capsules = workspace.prepare(models, state)?;
+    let known = capsules.is_some();
+    Ok(table.with(|table| {
+        table.commit(
+            Received {
+                cell: state.cell,
+                robot: message.robot,
+                seq: message.seq,
+                sent_ns: message.sent_ns,
+                received_ns,
+                capsules: capsules.unwrap_or_default(),
+            },
+            known,
+        )
+    }))
+}
+
 impl Snapshot {
+    pub fn missing_expected(&self, expected: impl IntoIterator<Item = u32>) -> Option<u32> {
+        expected.into_iter().find(|robot| {
+            !self
+                .seen
+                .iter()
+                .any(|seen| seen.robot == *robot && seen.state.is_some() && seen.age_ns.is_some())
+        })
+    }
+
     /// The smallest gap between `own` capsules and every neighbour's capsules grown by its age.
     ///
     /// `own` is `None` where the robot's own capsules are not known, which makes the answer
@@ -477,12 +604,12 @@ impl Snapshot {
                 let (Some((_, capsules)), Some(age_ns)) = (&seen.state, seen.age_ns) else {
                     return Err(untrusted);
                 };
-                cone::gap(own, capsules, clock::seconds_up(age_ns))
+                bounds::gap(own, capsules, clock::seconds_up(age_ns))
                     .filter(|gap| gap.distance.is_finite())
                     .map(|gap| (gap.distance, seen.robot, age_ns))
                     .ok_or(untrusted)
             })
-            .collect::<Result<Vec<_>, _>>();
+            .collect::<Result<arrayvec::ArrayVec<_, MAX_NEIGHBOURS>, _>>();
         match gaps {
             Err(untrusted) => untrusted,
             Ok(gaps) => gaps
@@ -518,8 +645,16 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
+    use crate::cone::Limits;
     use crate::cone::LinkSize;
+    use crate::cone::Sizes;
+    use crate::kinematics::KinematicsError;
+    use crate::wire::Message;
+    use crate::wire::Model;
+    use crate::wire::Pose;
+    use crate::wire::State;
 
     const OWN: u32 = 1;
     const OTHER: u32 = 2;
@@ -528,8 +663,8 @@ mod tests {
     const PING_NS: u64 = 1_000_000_000;
 
     /// A point capsule at `x` on the X axis.
-    fn ball(x: f32, radius: f32, speed: f32) -> Arc<[Capsule]> {
-        Arc::new([Capsule {
+    fn ball(x: f32, radius: f32, speed: f32) -> Capsules {
+        Capsules::from_iter([Capsule {
             a: [x, 0., 0.],
             b: [x, 0., 0.],
             radius,
@@ -563,9 +698,9 @@ mod tests {
     #[test]
     fn leave_before_new_state_starts_untrusted_and_old_leave_cannot_remove_it() {
         let mut table = Neighbours::new(1);
-        assert_eq!(table.state(received(2, 10, Arc::new([]))), Heard::Kept);
+        assert_eq!(table.state(received(2, 10, Capsules::new())), Heard::Kept);
         assert!(table.leave(2, 0, 11));
-        assert_eq!(table.state(received(2, 12, Arc::new([]))), Heard::Kept);
+        assert_eq!(table.state(received(2, 12, Capsules::new())), Heard::Kept);
         assert!(!table.leave(2, 0, 11));
         assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
     }
@@ -573,7 +708,7 @@ mod tests {
     #[test]
     fn later_arrival_on_a_second_cell_keeps_that_membership() {
         let mut table = Neighbours::new(1);
-        let state = received(2, 10, Arc::new([]));
+        let state = received(2, 10, Capsules::new());
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
@@ -592,7 +727,7 @@ mod tests {
     fn leaves_preserve_other_cells_and_discard_clock_and_pending_states() {
         let mut table = Neighbours::new(1);
         table.set_hold(100);
-        let state = received(2, 5, Arc::new([]));
+        let state = received(2, 5, Capsules::new());
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
@@ -606,7 +741,7 @@ mod tests {
         assert!(table.contains(2));
         table.ping(2, PING_NS);
         assert!(table.leave(2, 1, 6));
-        assert_eq!(table.snapshot(PING_NS).seen, []);
+        assert_eq!(table.snapshot(PING_NS).seen.as_slice(), []);
         assert!(table.pings.is_empty());
         assert_eq!(table.state(Received { seq: 7, ..state }), Heard::Kept);
         assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
@@ -615,7 +750,7 @@ mod tests {
     }
 
     /// A state from `robot`, sent and received at [`PING_NS`].
-    fn received(robot: u32, seq: u32, capsules: Arc<[Capsule]>) -> Received {
+    fn received(robot: u32, seq: u32, capsules: Capsules) -> Received {
         Received {
             cell: 0,
             robot,
@@ -646,7 +781,7 @@ mod tests {
     fn own_states_are_not_held() {
         let mut table = Neighbours::new(OWN);
         assert_eq!(table.state(received(OWN, 1, ball(0., 1., 0.))), Heard::Own);
-        assert_eq!(table.snapshot(PING_NS).seen, []);
+        assert_eq!(table.snapshot(PING_NS).seen.as_slice(), []);
     }
 
     #[test]
@@ -656,14 +791,14 @@ mod tests {
         assert_eq!(
             table.state(Received {
                 received_ns: PING_NS + 300,
-                ..received(OTHER, 7, Arc::clone(&capsules))
+                ..received(OTHER, 7, capsules.clone())
             }),
             Heard::Kept
         );
         // 1 ms after the ping, drift adds 200 ns to the bound, and dividing by one less the
         // drift 201 ns more.
         assert_eq!(
-            table.snapshot(PING_NS + 1_000_000).seen,
+            table.snapshot(PING_NS + 1_000_000).seen.as_slice(),
             [Seen {
                 robot: OTHER,
                 seq: 7,
@@ -872,7 +1007,7 @@ mod tests {
     fn robot_that_only_answers_pings_is_not_a_neighbour_and_its_clock_is_ready_when_it_is() {
         let mut table = synchronised(&[OTHER]);
         let before = table.snapshot(PING_NS);
-        assert_eq!(before.seen, []);
+        assert_eq!(before.seen.as_slice(), []);
         assert_eq!(
             before.clearance(OWN, Some(&ball(0., 1., 0.))),
             Answer::NoNeighbours
@@ -979,7 +1114,7 @@ mod tests {
             table.pong(OWN, instant_exchange(PING_NS)),
             Ponged::Unmatched
         );
-        assert_eq!(table.snapshot(PING_NS).seen, []);
+        assert_eq!(table.snapshot(PING_NS).seen.as_slice(), []);
     }
 
     #[test]
@@ -1061,7 +1196,7 @@ mod tests {
         waiting.state(received(OTHER, 1, ball(4., 0.25, 2.)));
 
         let mut shapeless = synchronised(&[OTHER]);
-        shapeless.state(received(OTHER, 1, Arc::new([])));
+        shapeless.state(received(OTHER, 1, Capsules::new()));
 
         for (case, mut table) in [("waiting", waiting), ("shapeless", shapeless)] {
             assert_eq!(
@@ -1177,13 +1312,12 @@ mod tests {
     };
 
     fn shape() -> Shape {
-        let tree = Tree::from_urdf(ONE_JOINT_ARM).expect("the test's URDF is well formed");
         let limits = Limits {
             base_speed: 0.,
             base_turn_rate: 0.,
             joint_turn_rate: 1.,
         };
-        Shape::new(Model::RebotArm, tree, &ONE_JOINT_SIZES, &limits)
+        Shape::new(Model::RebotArm, ONE_JOINT_ARM, &ONE_JOINT_SIZES, &limits)
             .expect("the test's sizes name every link")
     }
 
@@ -1205,31 +1339,276 @@ mod tests {
                 horizon_ms: 200,
                 joints: vec![joint],
                 plan: vec![0.5],
-                capsules: Vec::new(),
+                model_id: shape().id(),
             }),
         }
     }
 
+    fn ingest(
+        table: &mut Neighbours,
+        models: &bounds::Models,
+        message: &wire::Message,
+        received_ns: u64,
+    ) -> Heard {
+        super::ingest(
+            table,
+            &mut bounds::Workspace::default(),
+            models,
+            message,
+            received_ns,
+        )
+        .expect("valid state")
+    }
+
     #[test]
-    fn published_state_keeps_the_joint_state_and_its_time_and_adds_a_capsule_per_link() {
+    fn wire_preparation_has_independent_sample_time_bounds() {
+        const RADIUS: f32 = 0.125 + 1. / 1_048_576.;
+        let shape = shape();
+        let models = bounds::Models::new([shape.clone()]);
+        let mut workspace = bounds::Workspace::default();
+        let message = wire::Message::decode(
+            &joint_state(Model::RebotArm, 0.)
+                .encode()
+                .expect("state encodes"),
+        )
+        .expect("state decodes");
+        let wire::Body::State(mut state) = message.body else {
+            panic!("state fixture");
+        };
+        let expected = [
+            Capsule {
+                a: [2., 0., 0.5],
+                b: [2., 0., 0.5],
+                radius: RADIUS,
+                speed: 0.,
+            },
+            Capsule {
+                a: [2., 0., 0.5],
+                b: [3., 0., 0.5],
+                radius: RADIUS,
+                speed: 1.125,
+            },
+        ];
+        assert_eq!(
+            workspace
+                .prepare(&models, &state)
+                .expect("known model")
+                .expect("known identity")
+                .as_slice(),
+            expected
+        );
+        for joint in [-1., 1.] {
+            state.joints[0] = joint;
+            assert_eq!(
+                workspace
+                    .prepare(&models, &state)
+                    .expect("boundary pose")
+                    .expect("known identity")
+                    .as_slice(),
+                shape
+                    .capsules(state.pose, &state.joints)
+                    .expect("independent allocating path")
+            );
+        }
+        state.model = Model::Rpo;
+        assert!(matches!(
+            workspace.prepare(&models, &state),
+            Err(TwinError::WrongModel { .. })
+        ));
+        state.model = Model::RebotArm;
+        state.joints[0] = 2.;
+        assert!(matches!(
+            workspace.prepare(&models, &state),
+            Err(TwinError::Kinematics(_))
+        ));
+        state.model_id[0] ^= 1;
+        assert_eq!(
+            workspace
+                .prepare(&models, &state)
+                .expect("unknown identity"),
+            None
+        );
+    }
+
+    #[test]
+    fn unknown_identity_holds_controller_until_known_state_and_clock_recover() {
+        let models = bounds::Models::new([shape()]);
+        for previously_known in [false, true] {
+            let mut table = synchronised(&[OTHER]);
+            let mut message = joint_state(Model::RebotArm, 0.);
+            message.robot = OTHER;
+            message.sent_ns = PING_NS;
+            if previously_known {
+                assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
+                table.snapshot(PING_NS);
+            }
+            message.seq += 1;
+            if let wire::Body::State(state) = &mut message.body {
+                state.model_id[0] ^= 1;
+            }
+            assert_eq!(
+                ingest(&mut table, &models, &message, PING_NS),
+                Heard::UnknownModel
+            );
+            let own = ball(0., 1., 0.);
+            assert_eq!(
+                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                Answer::Untrusted { neighbour: OTHER }
+            );
+            assert!(table.contains(OTHER));
+            message.seq += 1;
+            if let wire::Body::State(state) = &mut message.body {
+                state.model_id = shape().id();
+            }
+            assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
+            assert_eq!(
+                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                Answer::Untrusted { neighbour: OTHER }
+            );
+            table.ping(OTHER, PING_NS);
+            assert_eq!(
+                table.pong(OTHER, instant_exchange(PING_NS)),
+                Ponged::Recorded
+            );
+            assert!(matches!(
+                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                Answer::Measured {
+                    neighbour: OTHER,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn fresh_state_replaces_held_sample_and_duplicate_only_adds_membership() {
+        let mut table = synchronised(&[OTHER]);
+        table.state(received(OTHER, 1, ball(0., 1., 0.)));
+        table.snapshot(PING_NS);
+        table.admission(OTHER, 0, 2).expect("new sample");
+        let mut fresh = received(OTHER, 2, ball(1., 1., 0.));
+        fresh.sent_ns = PING_NS + 10;
+        fresh.received_ns = PING_NS + 20;
+        assert_eq!(table.commit(fresh, true), Heard::Kept);
+        assert_eq!(table.admission(OTHER, 1, 2), Err(Heard::Duplicate));
+        table.snapshot(PING_NS + 30);
+        assert_eq!(
+            table.diagnostics().as_slice(),
+            [Diagnostic {
+                robot: OTHER,
+                seq: Some(2),
+                sent_ns: Some(PING_NS + 10),
+                received_ns: Some(PING_NS + 20),
+                waiting: 0,
+                exchange: Some(instant_exchange(PING_NS)),
+                lead_ns: Some(0),
+            }]
+        );
+        assert!(!table.leave(OTHER, 0, 2));
+        assert!(table.contains(OTHER));
+        assert!(table.leave(OTHER, 1, 2));
+    }
+
+    #[test]
+    fn serial_ingest_preserves_discovery_cells_sequences_and_departures() {
+        let models = bounds::Models::new([shape()]);
+        let mut table = Neighbours::new(OWN);
+        let mut message = joint_state(Model::RebotArm, 0.);
+        message.robot = OTHER;
+        message.seq = 2;
+        assert_eq!(ingest(&mut table, &models, &message, 0), Heard::Kept);
+        if let wire::Body::State(state) = &mut message.body {
+            state.cell = 1;
+        }
+        assert_eq!(ingest(&mut table, &models, &message, 0), Heard::Duplicate);
+        assert!(!table.leave(OTHER, 0, 3));
+        assert!(table.contains(OTHER));
+        message.seq = 3;
+        assert_eq!(ingest(&mut table, &models, &message, 0), Heard::Kept);
+        message.seq = 2;
+        assert_eq!(ingest(&mut table, &models, &message, 0), Heard::Late);
+        assert_eq!(table.snapshot(0).seen[0].seq, 3);
+        assert!(table.leave(OTHER, 1, 3));
+        assert_eq!(table.snapshot(0).seen.len(), 0);
+        // First discovery and the first additional cell both commit before a queued LEAVE.
+        for unknown in [false, true] {
+            message.seq = 4;
+            if let wire::Body::State(state) = &mut message.body {
+                state.cell = 0;
+                state.model_id = if unknown { [0; 32] } else { shape().id() };
+            }
+            let expected = if unknown {
+                Heard::UnknownModel
+            } else {
+                Heard::Kept
+            };
+            assert_eq!(ingest(&mut table, &models, &message, 0), expected);
+            if let wire::Body::State(state) = &mut message.body {
+                state.cell = 1;
+            }
+            message.seq = 5;
+            assert_eq!(ingest(&mut table, &models, &message, 0), expected);
+            assert!(!table.leave(OTHER, 1, 6));
+            assert!(table.leave(OTHER, 0, 6));
+            assert_eq!(table.snapshot(0).seen.len(), 0);
+        }
+    }
+
+    #[test]
+    fn discovery_is_untrusted_during_preparation_and_unrelated_commits_cannot_erase_it() {
+        let mut table = Neighbours::new(OWN);
+        table.admission(OTHER, 0, 1).expect("admission");
+        assert_eq!(
+            table.snapshot(0).clearance(OWN, Some(&ball(0., 1., 0.))),
+            Answer::Untrusted { neighbour: OTHER }
+        );
+        table.state(received(OTHER + 1, 1, ball(3., 1., 0.)));
+        assert_eq!(
+            table.commit(received(OTHER, 1, ball(0., 1., 0.)), true),
+            Heard::Kept
+        );
+        assert_eq!(table.snapshot(PING_NS).seen.len(), 2);
+    }
+
+    #[test]
+    fn missing_controller_and_partial_fleet_cannot_pass_readiness() {
+        let mut table = synchronised(&[OTHER, OTHER + 1]);
+        assert_eq!(
+            table.snapshot(PING_NS).missing_expected([OTHER, OTHER + 1]),
+            Some(OTHER)
+        );
+        table.state(received(OTHER, 1, ball(0., 1., 0.)));
+        assert_eq!(
+            table.snapshot(PING_NS).missing_expected([OTHER, OTHER + 1]),
+            Some(OTHER + 1)
+        );
+        table.state(received(OTHER + 1, 1, ball(3., 1., 0.)));
+        assert_eq!(
+            table.snapshot(PING_NS).missing_expected([OTHER, OTHER + 1]),
+            None
+        );
+    }
+
+    #[test]
+    fn local_model_hash_mismatch_is_refused() {
+        let mut message = joint_state(Model::RebotArm, 0.);
+        if let wire::Body::State(state) = &mut message.body {
+            state.model_id[0] ^= 1;
+        }
+        assert!(matches!(
+            shape().checked(&message),
+            Err(TwinError::ModelMismatch)
+        ));
+    }
+
+    #[test]
+    fn published_state_keeps_the_joints_model_and_sample_time() {
         let published = shape()
             .published(&joint_state(Model::RebotArm, 0.), 3, 4)
             .expect("the joint is within its limits");
         let wire::Body::State(state) = published.body else {
             panic!("a state is published: {published:?}");
         };
-        let ends = state
-            .capsules
-            .iter()
-            .map(|capsule| (capsule.a, capsule.b))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            ends,
-            [
-                ([2., 0., 0.5], [2., 0., 0.5]),
-                ([2., 0., 0.5], [3., 0., 0.5])
-            ]
-        );
         let wire::Body::State(sampled) = joint_state(Model::RebotArm, 0.).body else {
             panic!("the test's joint state is a state");
         };
@@ -1237,13 +1616,7 @@ mod tests {
             (published.robot, published.seq, published.sent_ns),
             (OWN, 4, JOINT_STATE_NS)
         );
-        assert_eq!(
-            State {
-                capsules: Vec::new(),
-                ..state
-            },
-            State { cell: 3, ..sampled }
-        );
+        assert_eq!(state, State { cell: 3, ..sampled });
     }
 
     #[test]

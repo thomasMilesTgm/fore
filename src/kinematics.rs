@@ -101,8 +101,8 @@ pub enum KinematicsError {
     JointCount { expected: usize, got: usize },
     #[error("a joint position or the base's frame is not finite")]
     NotFinite,
-    #[error("joint `{joint}` is at {position}, outside its limits")]
-    OutOfLimits { joint: String, position: f32 },
+    #[error("joint index {joint} is at {position}, outside its limits")]
+    OutOfLimits { joint: usize, position: f32 },
 }
 
 impl Tree {
@@ -234,13 +234,13 @@ impl Tree {
                 let joint = link.joint.as_ref()?;
                 Some((joint, joint.motion.as_ref()?))
             })
-            .try_for_each(|(joint, motion)| {
+            .try_for_each(|(_, motion)| {
                 let position = positions[motion.index];
                 let (lower, upper) = motion.limits_as_f32();
                 match (lower..=upper).contains(&position) {
                     true => Ok(()),
                     false => Err(KinematicsError::OutOfLimits {
-                        joint: joint.name.clone(),
+                        joint: motion.index,
                         position,
                     }),
                 }
@@ -256,12 +256,23 @@ impl Tree {
         positions: &[f32],
         base: Isometry3,
     ) -> Result<Vec<Isometry3>, KinematicsError> {
+        let mut frames = Vec::with_capacity(self.links.len());
+        self.link_frames_into(positions, base, &mut frames)?;
+        Ok(frames)
+    }
+
+    pub fn link_frames_into(
+        &self,
+        positions: &[f32],
+        base: Isometry3,
+        frames: &mut Vec<Isometry3>,
+    ) -> Result<(), KinematicsError> {
         self.check_positions(positions)?;
         if !base.is_finite() {
             return Err(KinematicsError::NotFinite);
         }
-        let frames = Vec::with_capacity(self.links.len());
-        Ok(self.links.iter().fold(frames, |mut frames, link| {
+        frames.clear();
+        self.links.iter().for_each(|link| {
             frames.push(match &link.joint {
                 None => base,
                 Some(joint) => {
@@ -272,8 +283,8 @@ impl Tree {
                     frames[joint.parent] * joint.origin * moved
                 }
             });
-            frames
-        }))
+        });
+        Ok(())
     }
 }
 
@@ -750,7 +761,7 @@ mod tests {
                 matches!(
                     tree.link_frames(&[beyond], Isometry3::IDENTITY),
                     Err(KinematicsError::OutOfLimits { joint, position })
-                        if joint == "slide" && position == beyond
+                        if joint == 0 && position == beyond
                 ),
                 "{beyond}"
             );
