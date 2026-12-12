@@ -197,7 +197,7 @@ export function createUi(handlers, colorOf) {
       slider.max = String(hello.max_delay_ms ?? 200);
       el("claim").querySelector(".fault")?.remove();
       if (hello.fault != null) {
-        el("claim-note").after(make("p", "fault",
+        el("claim-details").after(make("p", "fault",
           `Fault injected: ${robotName(hello.fault)} is being driven past its speed cap, to show the check can fail.`));
       }
       commanded.clear();

@@ -51,7 +51,8 @@
     <h2>Legend</h2>
     <div class="scale" aria-hidden="true"></div>
     <div class="ticks at" aria-hidden="true"><span style="left: 0">0</span><span style="left: 20%">30</span><span style="left: 53.3%">80</span><span style="left: 100%">150+ ms</span></div>
-    <p>Cone colour is the age of the state it was grown from: green to 30 ms, amber at 80 ms, red from 150 ms.</p>
+    <p>Older news → wider cones. Colour shows the state’s age.</p>
+    <p class="sr-only">Green through 30 ms, amber at 80 ms, red from 150 ms.</p>
     <ul>
       <li><span class="swatch ghost"></span>the robot's true pose, inside its cone</li>
       <li><span class="swatch fog"></span>fog: nothing heard, or no bound on its age</li>
@@ -64,14 +65,20 @@
     <h2>The claim</h2>
     <p class="statement">A robot is always inside the space its neighbors think it could be in.</p>
     <div class="hero"><output id="violations" aria-live="off" class="num">–</output><span>cap violations</span></div>
+    <p class="hint">Checked at sampled poses against states reported in robot views.</p>
     <dl>
       <div><dt>Links checked</dt><dd class="num" id="checked">–</dd></div>
-      <div><dt title="The least any moving link has been inside a cone. A cone starts exactly as big as the robot, so this is small by design.">Closest to cap edge</dt><dd class="num" id="margin">–</dd></div>
+    </dl>
+    <details id="claim-details">
+      <summary>Details</summary>
+      <dl>
+      <div><dt title="A cone starts robot-sized; a small margin is expected.">Smallest cap margin</dt><dd class="num" id="margin">–</dd></div>
       <div><dt title="A held state was not heard by the bridge, or truth predates it. Unbounded beliefs are not tested.">Not checkable</dt><dd class="num" id="unchecked">–</dd></div>
     </dl>
     <p class="hint" id="claim-note">Link checks outside the robot-clock cap cone, not incidents. Only states appearing in a view are checked; states held between views can be missed.</p>
     <p class="hint">Cap check · clock bounds: <span id="cap-bounds">–</span></p>
     <p class="hint">Belief check · 2 ms transit assumption: <span id="belief">–</span></p>
+    </details>
     <div id="failures" hidden>
       <h3 id="failures-title">What failed</h3>
       <table>
@@ -88,7 +95,7 @@
     <input id="delay" type="range" min="0" max="200" step="5" value="0" list="delay-ticks">
     <datalist id="delay-ticks"><option value="0"><option value="50"><option value="100"><option value="150"><option value="200"></datalist>
     <div class="ticks" aria-hidden="true"><span>0</span><span>50</span><span>100</span><span>150</span><span>200 ms</span></div>
-    <p class="hint">Makes this robot hold every state it receives before using it. This delay is injected by the demo, not measured: older states, wider cones.</p>
+    <p class="hint">This robot holds incoming states before using them. More delay → wider cones.</p>
     <table id="neighbors">
       <caption>What this robot holds of each other robot</caption>
       <thead><tr>

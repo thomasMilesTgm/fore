@@ -133,3 +133,7 @@ tr.fog td { color: var(--muted); }
 #replay-controls[hidden] { display: none; }
 #replay-controls label { display: flex; align-items: center; gap: 6px; }
 #replay-controls input { width: min(25vw, 240px); }
+
+#claim details { margin-top: 10px; }
+#claim summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; }
+#claim details dl { margin-top: 8px; }
