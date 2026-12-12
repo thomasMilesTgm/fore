@@ -13,11 +13,19 @@ pub const VERSION: u8 = 1;
 pub const MAX_DATAGRAM: usize = 1400;
 pub const MAX_JOINTS: usize = 48;
 pub const MAX_CAPSULES: usize = 30;
+pub const MAX_VIEW_ENTRIES: usize = 16;
+/// A [`ViewEntry::age_ns`] with no bound: the neighbor's cone covers everything.
+pub const AGE_UNBOUNDED: u64 = u64::MAX;
+/// A [`ViewEntry::delay_ns`] before the first ping has been answered.
+pub const DELAY_UNKNOWN: u32 = u32::MAX;
 
 const HEADER_LEN: usize = 24;
 const STATE_FIXED_LEN: usize = 20;
 const CAPSULE_LEN: usize = 32;
 const PONG_LEN: usize = 16;
+const VIEW_FIXED_LEN: usize = 4;
+const VIEW_ENTRY_LEN: usize = 24;
+const SET_DELAY_LEN: usize = 4;
 
 const _: () = assert!(
     HEADER_LEN + STATE_FIXED_LEN + 8 * MAX_JOINTS + CAPSULE_LEN * MAX_CAPSULES <= MAX_DATAGRAM
@@ -26,6 +34,8 @@ const _: () = assert!(
 const KIND_STATE: u8 = 1;
 const KIND_PING: u8 = 2;
 const KIND_PONG: u8 = 3;
+const KIND_VIEW: u8 = 4;
+const KIND_SET_DELAY: u8 = 5;
 
 /// What kind of robot sent a message, which fixes the order of its joints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +143,22 @@ impl State {
     }
 }
 
+/// One neighbor state a robot holds, and how old the robot takes it to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewEntry {
+    /// The neighbor's id.
+    pub robot: u32,
+    /// The `seq` of the neighbor's state being held.
+    pub seq: u32,
+    /// The age the holder takes that state to be when the view was computed, or
+    /// [`AGE_UNBOUNDED`].
+    pub age_ns: u64,
+    /// The latest ping round trip to the neighbor, saturating, or [`DELAY_UNKNOWN`].
+    pub delay_ns: u32,
+    /// How long the holder keeps a received state before using it, saturating.
+    pub injected_ns: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Body {
     State(State),
@@ -143,6 +169,12 @@ pub enum Body {
         ping_sent_ns: u64,
         /// When the ping arrived, on the answering robot's clock.
         ping_received_ns: u64,
+    },
+    /// What the sender holds about its neighbors. The message's `sent_ns` is when it was computed.
+    View(Vec<ViewEntry>),
+    /// Tells the receiver to hold every state it receives for `hold_ms` before using it.
+    SetDelay {
+        hold_ms: u32,
     },
 }
 
@@ -171,6 +203,8 @@ pub enum WireError {
     UnknownModel(u8),
     #[error("more than {MAX_JOINTS} joints or {MAX_CAPSULES} capsules")]
     BadCount,
+    #[error("more than {MAX_VIEW_ENTRIES} view entries")]
+    TooManyEntries,
     #[error("plan and joints differ in length")]
     PlanLength,
     #[error("a value is not finite, or a radius or speed is negative")]
@@ -183,7 +217,7 @@ impl Message {
     /// # Errors
     ///
     /// [`WireError::BadCount`], [`WireError::PlanLength`] or [`WireError::BadValue`] where a state
-    /// breaks the rule that error names.
+    /// breaks the rule that error names, and [`WireError::TooManyEntries`] for a view.
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let (kind, body_len) = match &self.body {
             Body::State(state) => {
@@ -193,6 +227,13 @@ impl Message {
             }
             Body::Ping => (KIND_PING, 0),
             Body::Pong { .. } => (KIND_PONG, PONG_LEN),
+            Body::View(entries) => {
+                if entries.len() > MAX_VIEW_ENTRIES {
+                    return Err(WireError::TooManyEntries);
+                }
+                (KIND_VIEW, VIEW_FIXED_LEN + VIEW_ENTRY_LEN * entries.len())
+            }
+            Body::SetDelay { .. } => (KIND_SET_DELAY, SET_DELAY_LEN),
         };
         let mut out = Vec::with_capacity(HEADER_LEN + body_len);
         out.extend_from_slice(&MAGIC);
@@ -235,6 +276,18 @@ impl Message {
                 out.extend_from_slice(&ping_sent_ns.to_le_bytes());
                 out.extend_from_slice(&ping_received_ns.to_le_bytes());
             }
+            Body::View(entries) => {
+                let count = u8::try_from(entries.len()).map_err(|_| WireError::TooManyEntries)?;
+                out.extend_from_slice(&[count, 0, 0, 0]);
+                entries.iter().for_each(|entry| {
+                    out.extend_from_slice(&entry.robot.to_le_bytes());
+                    out.extend_from_slice(&entry.seq.to_le_bytes());
+                    out.extend_from_slice(&entry.age_ns.to_le_bytes());
+                    out.extend_from_slice(&entry.delay_ns.to_le_bytes());
+                    out.extend_from_slice(&entry.injected_ns.to_le_bytes());
+                });
+            }
+            Body::SetDelay { hold_ms } => out.extend_from_slice(&hold_ms.to_le_bytes()),
         }
         Ok(out)
     }
@@ -302,6 +355,28 @@ impl Message {
             KIND_PONG => Body::Pong {
                 ping_sent_ns: u64::from_le_bytes(r.take()?),
                 ping_received_ns: u64::from_le_bytes(r.take()?),
+            },
+            KIND_VIEW => {
+                let count = usize::from(r.u8()?);
+                if count > MAX_VIEW_ENTRIES {
+                    return Err(WireError::TooManyEntries);
+                }
+                r.take::<3>()?;
+                let entries = (0..count)
+                    .map(|_| {
+                        Ok(ViewEntry {
+                            robot: u32::from_le_bytes(r.take()?),
+                            seq: u32::from_le_bytes(r.take()?),
+                            age_ns: u64::from_le_bytes(r.take()?),
+                            delay_ns: u32::from_le_bytes(r.take()?),
+                            injected_ns: u32::from_le_bytes(r.take()?),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WireError>>()?;
+                Body::View(entries)
+            }
+            KIND_SET_DELAY => Body::SetDelay {
+                hold_ms: u32::from_le_bytes(r.take()?),
             },
             other => return Err(WireError::UnknownKind(other)),
         };
@@ -412,6 +487,131 @@ mod tests {
         0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0x80, 0x3f,
         0, 0, 0, 0x3f,  0, 0, 0, 0x40,
     ];
+
+    #[rustfmt::skip]
+    const VIEW_BYTES: [u8; 76] = [
+        b'F', b'O', b'R', b'E', 1, 4, 0, 0,
+        1, 0, 0, 0,
+        2, 0, 0, 0,
+        3, 0, 0, 0, 0, 0, 0, 0,
+        // count, reserved
+        2, 0, 0, 0,
+        // robot 2, seq 0x0102_0304, age, delay, injected
+        2, 0, 0, 0,
+        0x04, 0x03, 0x02, 0x01,
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
+        0x24, 0x23, 0x22, 0x21,
+        0x34, 0x33, 0x32, 0x31,
+        // robot 10, seq 7, no age bound, delay unknown, nothing injected
+        10, 0, 0, 0,
+        7, 0, 0, 0,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff,
+        0, 0, 0, 0,
+    ];
+
+    #[rustfmt::skip]
+    const SET_DELAY_BYTES: [u8; 28] = [
+        b'F', b'O', b'R', b'E', 1, 5, 0, 0,
+        0, 0, 0, 0,
+        2, 0, 0, 0,
+        3, 0, 0, 0, 0, 0, 0, 0,
+        // hold 80 ms
+        80, 0, 0, 0,
+    ];
+
+    fn view(entries: Vec<ViewEntry>) -> Message {
+        Message {
+            robot: 1,
+            seq: 2,
+            sent_ns: 3,
+            body: Body::View(entries),
+        }
+    }
+
+    #[test]
+    fn a_view_has_the_documented_bytes() {
+        let sent = view(vec![
+            ViewEntry {
+                robot: 2,
+                seq: 0x0102_0304,
+                age_ns: 0x1112_1314_1516_1718,
+                delay_ns: 0x2122_2324,
+                injected_ns: 0x3132_3334,
+            },
+            ViewEntry {
+                robot: 10,
+                seq: 7,
+                age_ns: AGE_UNBOUNDED,
+                delay_ns: DELAY_UNKNOWN,
+                injected_ns: 0,
+            },
+        ]);
+        assert_eq!(sent.encode().expect("a view of two encodes"), VIEW_BYTES);
+        assert_eq!(Message::decode(&VIEW_BYTES), Ok(sent));
+    }
+
+    #[test]
+    fn an_empty_view_round_trips() {
+        let sent = view(Vec::new());
+        let bytes = sent.encode().expect("an empty view encodes");
+        assert_eq!(bytes.len(), 28);
+        assert_eq!(Message::decode(&bytes), Ok(sent));
+    }
+
+    #[test]
+    fn a_view_holds_at_most_sixteen_entries() {
+        let entry = ViewEntry {
+            robot: 2,
+            seq: 1,
+            age_ns: 5,
+            delay_ns: 6,
+            injected_ns: 7,
+        };
+        let full = view(vec![entry; MAX_VIEW_ENTRIES]);
+        let bytes = full.encode().expect("a full view encodes");
+        assert_eq!(bytes.len(), 24 + 4 + 16 * 24);
+        assert_eq!(Message::decode(&bytes), Ok(full));
+
+        let over = view(vec![entry; MAX_VIEW_ENTRIES + 1]);
+        assert_eq!(over.encode(), Err(WireError::TooManyEntries));
+        let mut claims_more = VIEW_BYTES;
+        claims_more[24] = 17;
+        assert_eq!(
+            Message::decode(&claims_more),
+            Err(WireError::TooManyEntries)
+        );
+    }
+
+    #[test]
+    fn a_view_cut_short_is_reported() {
+        (0..VIEW_BYTES.len()).for_each(|len| {
+            assert_eq!(
+                Message::decode(&VIEW_BYTES[..len]),
+                Err(WireError::Truncated),
+                "at {len}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_set_delay_has_the_documented_bytes() {
+        let sent = Message {
+            robot: 0,
+            seq: 2,
+            sent_ns: 3,
+            body: Body::SetDelay { hold_ms: 80 },
+        };
+        assert_eq!(
+            sent.encode().expect("a set-delay always encodes"),
+            SET_DELAY_BYTES
+        );
+        assert_eq!(Message::decode(&SET_DELAY_BYTES), Ok(sent));
+        assert_eq!(
+            Message::decode(&SET_DELAY_BYTES[..27]),
+            Err(WireError::Truncated)
+        );
+    }
 
     #[test]
     fn a_pong_has_the_documented_bytes() {
