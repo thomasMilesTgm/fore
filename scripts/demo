@@ -170,32 +170,51 @@ start)
             [ "$peer_cell" = "$cell" ] || [ "$peer_cell" = "$hear" ] || continue
             peers+=(--peer "$peer_id@${ip[$peer_node]}:$peer_port")
         done <<<"$robots"
+        expected=()
+        while read -r _ expected_id expected_model _ _ expected_base _; do
+            expected+=(--expect "$expected_id@$expected_model@$expected_base")
+        done <<<"$robots"
         options=()
         [ "$hear" = - ] || options+=(--listen-cell "$hear")
         [ "$cpu" = - ] || options+=(--cpu "$cpu")
         urdf=$(urdf_of "$model")
         common="--id $id --model $model --cell $cell --urdf $urdf --interface ${ip[$node]} \
             --bus-port $bus"
-        # Everything is redirected, so that ssh returns while the programs run on. A program
-        # that stops within a second, for a bad option or a port in use, shows its log.
+        # Start every daemon on both nodes before any controller publishes samples.
         "$vm" ssh "$node" "
             [ -x /data/fored ] && [ -x /data/fore-robot ] && [ -f $urdf ] ||
                 { echo 'the programs or the URDFs are not on this node' >&2; exit 1; }
             mkdir -p /data/log
-            /data/fored $common --arm-urdf /data/ReBot_Arm_DM.urdf --humanoid-urdf /data/rpo.urdf --port $port ${peers[*]:-} ${options[*]:-} \
+            /data/fored $common --arm-urdf /data/ReBot_Arm_DM.urdf \
+                --humanoid-urdf /data/rpo.urdf --port $port \
+                ${peers[*]:-} ${expected[*]:-} ${options[*]:-} \
                 >/data/log/fored-$id.log 2>&1 </dev/null &
             fored=\$!
+            attempt=0
+            while kill -0 \$fored 2>/dev/null && [ \$attempt -lt 10 ]; do
+                grep -q 'fored: ready:' /data/log/fored-$id.log && exit 0
+                sleep 1
+                attempt=\$((attempt + 1))
+            done
+            head -n 10 /data/log/fored-$id.log
+            exit 1
+        " </dev/null || die "daemon $id on $node did not become ready (scripts/demo push?)"
+        echo "ready daemon $id ($model) on $node"
+    done <<<"$robots"
+    while read -r node id model cell hear base script seed port bus cpu; do
+        urdf=$(urdf_of "$model")
+        common="--id $id --model $model --cell $cell --urdf $urdf --interface ${ip[$node]} \
+            --bus-port $bus"
+        "$vm" ssh "$node" "
             /data/fore-robot $common --base $base --script $script --seed $seed \
                 ${FORE_ROBOT_ARGS:-} >/data/log/fore-robot-$id.log 2>&1 </dev/null &
             robot=\$!
             sleep 1
-            kill -0 \$fored 2>/dev/null && kill -0 \$robot 2>/dev/null && exit 0
-            for log in /data/log/fored-$id.log /data/log/fore-robot-$id.log; do
-                echo \"== \$log\"; head -n 5 \$log
-            done
+            kill -0 \$robot 2>/dev/null && exit 0
+            head -n 10 /data/log/fore-robot-$id.log
             exit 1
-        " </dev/null || die "robot $id on $node did not start (scripts/demo push?)"
-        echo "started robot $id ($model) on $node"
+        " </dev/null || die "controller $id on $node did not start"
+        echo "started controller $id ($model) on $node"
     done <<<"$robots"
     ;;
 stop)

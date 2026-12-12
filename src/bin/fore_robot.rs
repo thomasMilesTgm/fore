@@ -48,6 +48,68 @@ const RECONNECT_PERIOD: Duration = Duration::from_secs(1);
 const STATUS_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: f64 = 1_000.;
 
+const STARTUP_TIMEOUT_NS: u64 = 10_000_000_000;
+
+struct Startup {
+    started_ns: u64,
+    released: bool,
+    generation: Option<u64>,
+}
+
+impl Startup {
+    fn new(started_ns: u64) -> Self {
+        Self {
+            started_ns,
+            released: false,
+            generation: None,
+        }
+    }
+
+    fn connection(&mut self, now_ns: u64, generation: Option<u64>) {
+        if self.generation != generation {
+            *self = Self::new(now_ns);
+            self.generation = generation;
+        }
+    }
+
+    fn sample(
+        &self,
+        motion: &mut Motion,
+        elapsed_ns: u64,
+        speed_scale: f64,
+        ignore_twin: bool,
+    ) -> Vec<f32> {
+        let allowed = if !self.released {
+            0.
+        } else if ignore_twin {
+            1.
+        } else {
+            speed_scale
+        };
+        motion.step(elapsed_ns, allowed);
+        motion.plan()
+    }
+
+    fn answer(&mut self, now_ns: u64, generation: Option<u64>, answered: Option<&Answered>) -> f64 {
+        self.connection(now_ns, generation);
+        self.update(answered.is_some_and(|answered| answered.ready));
+        if self.released {
+            answered.map_or(0., |answered| motion::speed_scale(answered.answer))
+        } else {
+            0.
+        }
+    }
+
+    fn timed_out(&self, now_ns: u64) -> bool {
+        !self.released && now_ns.saturating_sub(self.started_ns) >= STARTUP_TIMEOUT_NS
+    }
+
+    fn update(&mut self, ready: bool) -> bool {
+        self.released |= ready;
+        self.released
+    }
+}
+
 /// The controller's connection to the twin daemon, kept or retried.
 struct Twin {
     name: String,
@@ -59,6 +121,7 @@ struct Twin {
 /// What one answered query told the controller.
 struct Answered {
     answer: Answer,
+    ready: bool,
     server_priority: Priority,
     round_trip_ns: u64,
 }
@@ -90,6 +153,7 @@ impl Twin {
         }
         Some(reply.map(|reply| Answered {
             answer: reply.answer,
+            ready: reply.ready,
             server_priority: reply.server_priority,
             round_trip_ns,
         }))
@@ -102,6 +166,7 @@ struct Status {
     slowest: f64,
     queries: u64,
     unanswered: u64,
+    self_untrusted: u64,
     latest_error: Option<LocalError>,
     round_trip_sum_ns: u64,
     round_trip_max_ns: u64,
@@ -115,6 +180,7 @@ impl Status {
             slowest: 1.,
             queries: 0,
             unanswered: 0,
+            self_untrusted: 0,
             latest_error: None,
             round_trip_sum_ns: 0,
             round_trip_max_ns: 0,
@@ -197,7 +263,8 @@ fn main() -> anyhow::Result<()> {
     let mut ticker = Ticker::new(motion::CONTROL_PERIOD, Priority::CONTROL)?;
     let mut status = Status::new();
     let mut status_due_ns = time::now_ns().saturating_add(duration_ns(STATUS_PERIOD));
-    // Held until the daemon first answers.
+    let mut startup = Startup::new(time::now_ns());
+    // Samples continue while the startup barrier holds motion.
     let mut speed_scale = 0.;
     let mut sampled_ns = None;
     let mut seq: u32 = 0;
@@ -206,17 +273,17 @@ fn main() -> anyhow::Result<()> {
         let tick = ticker.wait()?;
         status.missed += tick.missed;
         let now_ns = tick.woke_ns;
-        if let Some(before_ns) = sampled_ns.replace(now_ns) {
-            let allowed = if ignore_twin { 1. } else { speed_scale };
-            motion.step(now_ns - before_ns, allowed);
-        }
+        let elapsed_ns = sampled_ns
+            .replace(now_ns)
+            .map_or(0, |before| now_ns - before);
+        let plan = startup.sample(&mut motion, elapsed_ns, speed_scale, ignore_twin);
         let state = State {
             model,
             cell,
             pose: motion.pose(),
             horizon_ms: motion::HORIZON_MS,
             joints: motion.joints().to_vec(),
-            plan: motion.plan(),
+            plan,
             model_id,
         };
         let request = local::Request::new(seq, now_ns, &state)?;
@@ -226,7 +293,6 @@ fn main() -> anyhow::Result<()> {
             sent_ns: now_ns,
             body: wire::Body::State(state),
         };
-        seq = seq.wrapping_add(1);
         joint_state
             .encode_into(&mut bytes)
             .context("encoding a joint state")?;
@@ -240,6 +306,9 @@ fn main() -> anyhow::Result<()> {
         let answered = match twin.ask(now_ns, request, quiet) {
             Some(Ok(answered)) => {
                 status.queries += 1;
+                if answered.answer == (Answer::Untrusted { neighbour: robot }) {
+                    status.self_untrusted += 1;
+                }
                 status.round_trip_sum_ns += answered.round_trip_ns;
                 status.round_trip_max_ns = status.round_trip_max_ns.max(answered.round_trip_ns);
                 Some(answered)
@@ -254,9 +323,19 @@ fn main() -> anyhow::Result<()> {
                 None
             }
         };
-        speed_scale = answered
-            .as_ref()
-            .map_or(0., |answered| motion::speed_scale(answered.answer));
+        seq = seq.wrapping_add(1);
+        let was_released = startup.released;
+        speed_scale = startup.answer(
+            now_ns,
+            twin.client.as_ref().map(local::Client::generation),
+            answered.as_ref(),
+        );
+        if startup.released && !was_released && !quiet {
+            log(format_args!(
+                "startup released: expected neighbours have states and clock bounds"
+            ));
+        }
+
         status.slowest = status.slowest.min(speed_scale);
         if now_ns >= status_due_ns {
             // From now, so that a stalled loop prints one line, not a burst.
@@ -271,6 +350,13 @@ fn main() -> anyhow::Result<()> {
                         )
                     },
                 );
+                let startup_status = if startup.timed_out(now_ns) {
+                    " startup FAILED: readiness timeout; holding"
+                } else if !startup.released {
+                    " startup waiting; holding"
+                } else {
+                    ""
+                };
                 let holding = status
                     .latest_error
                     .as_ref()
@@ -278,7 +364,7 @@ fn main() -> anyhow::Result<()> {
                 log(format_args!(
                     "seq {seq} speed {speed_scale:.2} slowest {:.2} {twin_says} queries {} \
                      unanswered {} round trip mean_us {:.1} max_us {:.1} missed {} unsent \
-                     {}{holding}",
+                     {} self_untrusted {}{holding}{startup_status}",
                     status.slowest,
                     status.queries,
                     status.unanswered,
@@ -286,9 +372,168 @@ fn main() -> anyhow::Result<()> {
                     status.round_trip_max_ns as f64 / NS_PER_US,
                     status.missed,
                     status.unsent,
+                    status.self_untrusted,
                 ));
             }
             status = Status::new();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_stationary_pose_does_not_release_an_obstructed_plan() {
+        use fore::bounds::Capsule;
+        use fore::bounds::gap;
+
+        const TICK_NS: u64 = 10_000_000;
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF).expect("arm fixture");
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let mut motion =
+            Motion::new(Model::RebotArm, &tree, pose, "reach", 0, 1.).expect("reach joints exist");
+        let mut startup = Startup::new(0);
+        let mut speed = 0.;
+        // Advance the script clock while keeping the joints held.
+        for _ in 0..200 {
+            startup.sample(&mut motion, TICK_NS, speed, false);
+        }
+        let stationary = motion.joints().to_vec();
+        // A point on a synthetic linear axis driven by joint1, with an obstacle at its plan.
+        let point = |x| Capsule {
+            a: [x, 0., 0.],
+            b: [x, 0., 0.],
+            radius: 0.,
+            speed: 0.,
+        };
+        let obstacle = [point(motion.plan()[0])];
+        let answer = |joints: &[f32]| Answer::Measured {
+            gap_m: gap(&[point(joints[0])], &obstacle, 0.)
+                .expect("finite gap")
+                .distance,
+            neighbour: 2,
+            neighbour_age_ns: 0,
+        };
+        assert_eq!(motion::speed_scale(answer(&stationary)), 1.);
+        for tick in 1..=3 {
+            let plan = startup.sample(&mut motion, TICK_NS, speed, false);
+            let answered = Answered {
+                answer: answer(&plan),
+                ready: true,
+                server_priority: Priority(0),
+                round_trip_ns: 0,
+            };
+            speed = startup.answer(tick * TICK_NS, Some(1), Some(&answered));
+            assert_eq!(speed, 0.);
+            assert_eq!(motion.joints(), stationary);
+            assert_eq!(motion.pose(), pose);
+        }
+    }
+
+    #[cfg(not(target_os = "qnx"))]
+    #[test]
+    fn internal_transport_reconnect_rearms_controller_and_changes_server_session() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        let name = format!("fore-controller-reconnect-{}", std::process::id());
+        let mut server = local::Server::bind(&name).expect("unique server name");
+        let (release, gate) = mpsc::channel();
+        let serving = thread::spawn(move || {
+            let mut sessions = Vec::new();
+            server
+                .serve_ready_one(|_, session| {
+                    sessions.push(session);
+                    (Answer::NoNeighbours, true)
+                })
+                .expect("initial query");
+            let mut gated = true;
+            while sessions.len() < 3 {
+                server
+                    .serve_ready_one(|_, session| {
+                        sessions.push(session);
+                        if gated {
+                            gated = false;
+                            gate.recv().expect("test releases timed out request");
+                        }
+                        (Answer::NoNeighbours, false)
+                    })
+                    .expect("reconnected query");
+            }
+            sessions
+        });
+        let mut twin = Twin {
+            name: name.clone(),
+            client: Some(
+                local::Client::connect(&name, Duration::from_millis(100)).expect("server bound"),
+            ),
+            retry_at_ns: 0,
+        };
+        let request = local::Request {
+            model_id: [0; 32],
+            sample_seq: 42,
+            sampled_ns: 123,
+            pose: [0.; 3],
+            joint_count: 0,
+            joints: [0.; wire::MAX_JOINTS],
+            plan: [0.; wire::MAX_JOINTS],
+        };
+        let mut startup = Startup::new(0);
+        let first = twin
+            .ask(0, request, true)
+            .expect("connected")
+            .expect("ready reply");
+        let generation = twin.client.as_ref().map(local::Client::generation);
+        assert_eq!(startup.answer(0, generation, Some(&first)), 1.);
+        assert!(matches!(
+            twin.ask(1, request, true),
+            Some(Err(LocalError::TimedOut))
+        ));
+        assert!(twin.client.is_some());
+        assert_eq!(startup.answer(1, generation, None), 0.);
+        release.send(()).expect("release server gate");
+        let next = twin
+            .ask(2, request, true)
+            .expect("still connected")
+            .expect("new session reply");
+        let reconnected = twin.client.as_ref().map(local::Client::generation);
+        assert_ne!(generation, reconnected);
+        assert_eq!(startup.answer(2, reconnected, Some(&next)), 0.);
+        assert!(!startup.released);
+        let sessions = serving.join().expect("server finished");
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions[0], sessions[1]);
+        assert_ne!(sessions[1], sessions[2]);
+    }
+
+    #[test]
+    fn timeout_with_no_neighbours_keeps_holding() {
+        let mut startup = Startup::new(0);
+        assert!(!startup.update(false));
+        assert!(startup.timed_out(STARTUP_TIMEOUT_NS));
+        assert!(!startup.update(false));
+    }
+
+    #[test]
+    fn long_disconnect_does_not_release_reconnected_controller() {
+        let mut startup = Startup::new(0);
+        let measured = true;
+        assert!(startup.update(measured));
+        startup.connection(1, Some(1));
+        startup.update(measured);
+        startup.connection(2, None);
+        startup.connection(STARTUP_TIMEOUT_NS * 3, None);
+        assert!(startup.timed_out(STARTUP_TIMEOUT_NS * 3));
+        startup.connection(STARTUP_TIMEOUT_NS * 3, Some(2));
+        assert!(!startup.timed_out(STARTUP_TIMEOUT_NS * 3));
+        assert!(!startup.update(false));
+        assert!(!startup.update(false));
+        assert!(startup.update(measured));
     }
 }

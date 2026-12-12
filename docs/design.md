@@ -255,9 +255,24 @@ This argument depends on all of the following, in addition to the cone and clock
   This includes scheduling, send failures, network transit, packet loss, and receive backlog.
   An injected hold still registers a neighbour immediately as untrusted. Unbounded packet loss
   cannot satisfy this discovery guarantee; multicast membership alone is not a delivery proof.
-- Startup is coordinated: robots remain stationary until every relevant daemon is listening and
-  has received initial states. Restarting a daemon requires the same barrier. `NoNeighbours`
-  alone is not a startup clearance certificate, and the demo does not enforce this barrier.
+- Startup uses an explicit fleet barrier. Every daemon receives repeated
+  `--expect id@model@x,y,yaw` options describing the initial fleet, including itself. Each daemon
+  computes initial shared cells from those bases and models with the publisher's reach rule.
+  `scripts/demo` fills these from the layout and starts all daemons before controllers. Each
+  controller publishes its current pose and prospective motion plan while holding still until its
+  daemon has a committed usable state and a usable clock bound for every expected other robot in a
+  cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
+  neighbour. Once established, ordinary clearance and explicit departures apply. The local query
+  protocol is version 5; the reply includes readiness and the checked sample's sequence and time.
+  The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
+  without readiness reports startup failure on the status line and keeps holding; it never treats
+  timeout as discovery. The transport exposes a connection generation; each new generation re-arms
+  the controller barrier, including Unix reconnects after timeouts. The daemon revalidates the
+  configured expected fleet for every controller session. A legitimate departure is respected
+  within a ready session; a new session holds until every configured expected robot is usable
+  again. If an expected robot has departed permanently, update the layout and restart the daemon.
+  The layout must describe all robots initially sharing cells; unlisted robots cannot be
+  discovered by configuration alone.
 - LEAVE and state sequences are ordered within a run. A delayed LEAVE older than the last state
   on that cell is ignored. Runs must not overlap, sequence wrap must not occur during a run,
   and old packets must drain before robot IDs are reused after restart. There is no session ID.
