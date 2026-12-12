@@ -96,3 +96,10 @@ assert.equal(time(), 0.125);
 elements.get('replay-play').onclick(); tick(9125);
 assert.equal(time(), 0.25);
 console.log('replay: 45 assertions passed');
+
+// New frames omit the legacy centre-line metric and identify the displacement certificate.
+const golfHello = { ...hello, claim_check: 'golf_displacement' };
+const golfFrames = structuredClone(frames);
+for (const frame of golfFrames) delete frame.metrics.centre_line_violations;
+assert.deepEqual(parseRecording(encode(golfHello, golfFrames)), { hello: golfHello, frames: golfFrames });
+assert.throws(() => parseRecording(encode({ ...hello, claim_check: 'unknown' }, frames)));

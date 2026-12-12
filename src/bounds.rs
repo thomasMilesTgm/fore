@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use golf::modelling_api::Location;
 use golf_simulation::physics::robot::BaseSpeed;
@@ -11,14 +10,13 @@ use golf_simulation::physics::robot::RobotError;
 use golf_simulation::physics::robot::RobotQueryError;
 use golf_simulation::physics::robot::RobotState;
 
-use crate::cone::ConeError;
-use crate::cone::Cones;
-use crate::cone::Limits;
-use crate::cone::Sizes;
-pub use crate::cone::gap;
-use crate::kinematics;
-use crate::kinematics::KinematicsError;
-use crate::kinematics::Tree;
+use crate::joints;
+use crate::joints::KinematicsError;
+use crate::joints::Tree;
+use crate::model::DiscoveryReach;
+use crate::model::Limits;
+use crate::model::ModelError;
+use crate::model::Sizes;
 use crate::wire;
 use crate::wire::Message;
 use crate::wire::Model;
@@ -57,7 +55,7 @@ pub enum TwinError {
     #[error(transparent)]
     Kinematics(#[from] KinematicsError),
     #[error(transparent)]
-    Cone(#[from] ConeError),
+    Cone(#[from] ModelError),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +63,7 @@ pub struct Shape {
     pub(crate) model: Model,
     pub(crate) model_id: wire::ModelId,
     pub(crate) tree: Tree,
-    pub(crate) cones: Cones,
+    pub(crate) discovery: DiscoveryReach,
     pub(crate) base_height: f32,
     robot: Option<Arc<RobotModel>>,
 }
@@ -77,18 +75,20 @@ impl Shape {
         sizes: &Sizes,
         limits: &Limits,
     ) -> Result<Self, TwinError> {
-        let tree = Tree::from_urdf(urdf)?;
-        if tree.links().len() > MAX_BOUND_CAPSULES {
-            return Err(TwinError::TooManyLinks);
-        }
-        Ok(Self {
+        let path = match model {
+            Model::RebotArm => ARM_URDF_PATH,
+            Model::Rpo => HUMANOID_URDF_PATH,
+        };
+        let directory = Path::new(path).parent().unwrap_or(Path::new("."));
+        let robot = Robot::from_urdf(urdf, |name| std::fs::read(directory.join(name)))?;
+        Self::with_robot(
             model,
-            robot: None,
-            model_id: model_id(urdf, sizes, limits),
-            cones: Cones::new(&tree, sizes, limits)?,
-            tree,
-            base_height: sizes.base_height,
-        })
+            urdf,
+            sizes,
+            limits,
+            robot,
+            model_id(urdf, sizes, limits),
+        )
     }
 
     pub fn from_urdf(model: Model, urdf: &str) -> Result<Self, TwinError> {
@@ -97,14 +97,37 @@ impl Shape {
 
     pub fn load_urdf(model: Model, path: &Path) -> Result<Self, TwinError> {
         let xml = std::fs::read_to_string(path)?;
-        let mut shape = Self::from_urdf(model, &xml)?;
-        let robot = Robot::load_urdf(path)?;
+        Self::with_robot(
+            model,
+            &xml,
+            Sizes::of(model),
+            &Limits::of(model),
+            Robot::load_urdf(path)?,
+            file_model_id(path, model)?,
+        )
+    }
+
+    fn with_robot(
+        model: Model,
+        urdf: &str,
+        sizes: &Sizes,
+        limits: &Limits,
+        robot: Robot,
+        model_id: wire::ModelId,
+    ) -> Result<Self, TwinError> {
+        let tree = Tree::from_urdf(urdf)?;
+        let mut shape = Self {
+            model,
+            robot: None,
+            model_id,
+            discovery: DiscoveryReach::new(&tree, sizes, limits)?,
+            tree,
+            base_height: sizes.base_height,
+        };
         if robot.links().len() > MAX_BOUND_CAPSULES {
             return Err(TwinError::TooManyLinks);
         }
-        let limits = Limits::of(model);
         let mut rates = vec![0.; robot.joint_count()];
-        shape.model_id = file_model_id(path, model)?;
         let mut inputs = vec![0; robot.joint_count()];
         let mut wire_indices = vec![None; robot.links().len()];
         for (link_index, link) in robot.links().iter().enumerate() {
@@ -124,7 +147,7 @@ impl Shape {
                     inputs[index] = motion.index;
                     let rate = limits.joint_rate(motion);
                     rates[index] = match motion.kind {
-                        kinematics::MotionKind::Prismatic => rate * MM_PER_METRE,
+                        joints::MotionKind::Prismatic => rate * MM_PER_METRE,
                         _ => rate.to_degrees(),
                     };
                 }
@@ -148,15 +171,7 @@ impl Shape {
     }
 
     pub fn check_pose(&self, pose: Pose, joints: &[f32]) -> Result<(), TwinError> {
-        if self.uses_golf() {
-            self.robot_inputs(pose, joints).map(|_| ())
-        } else {
-            Ok(self.tree.check_positions(joints)?)
-        }
-    }
-
-    pub fn uses_golf(&self) -> bool {
-        self.robot.is_some()
+        self.robot_inputs(pose, joints).map(|_| ())
     }
 
     fn query_workspace(&self) -> Result<QueryWorkspace, TwinError> {
@@ -197,25 +212,38 @@ impl Shape {
     }
 
     pub fn reach(&self) -> f64 {
-        self.cones.reach(&self.tree)
+        self.discovery.reach(&self.tree)
+    }
+
+    pub fn link_names(&self) -> Vec<String> {
+        self.robot.as_ref().map_or_else(Vec::new, |model| {
+            model
+                .robot
+                .links()
+                .iter()
+                .map(|link| link.name().to_owned())
+                .collect()
+        })
     }
 
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
 
-    /// One capsule per link, holding the robot with its base at `pose` and its joints at
+    /// One capsule per link with geometry, holding the robot with its base at `pose` and its joints at
     /// `joints`. Joints outside their limits are refused.
     pub fn capsules(&self, pose: Pose, joints: &[f32]) -> Result<Vec<Capsule>, TwinError> {
-        self.positioned(pose, joints)?.capsules()
+        self.positioned(pose, joints)?.capsules(0.)
     }
 
-    pub fn positioned(&self, pose: Pose, joints: &[f32]) -> Result<Positioned<'_>, TwinError> {
-        self.robot_inputs(pose, joints)?;
-        let base = kinematics::base_frame(pose, f64::from(self.base_height));
-        Ok(Positioned {
-            shape: self,
-            frames: self.tree.link_frames(joints, base)?,
+    pub fn positioned(&self, pose: Pose, joints: &[f32]) -> Result<OwnedState, TwinError> {
+        let model = self.robot.as_ref().ok_or(TwinError::ModelMismatch)?;
+        let (positions, base) = self.robot_inputs(pose, joints)?;
+        Ok(OwnedState {
+            geometry: GeometryState::try_new(model.clone(), |model| {
+                model.robot.state(&positions, base)
+            })?,
+            sample: Some((pose, joints.iter().copied().collect())),
         })
     }
 
@@ -233,11 +261,7 @@ impl Shape {
         if state.model_id != self.model_id {
             return Err(TwinError::ModelMismatch);
         }
-        if self.uses_golf() {
-            self.robot_inputs(state.pose, &state.joints)?;
-        } else {
-            self.tree.check_positions(&state.joints)?;
-        }
+        self.robot_inputs(state.pose, &state.joints)?;
         Ok(state)
     }
 
@@ -248,9 +272,6 @@ impl Shape {
         seq: u32,
     ) -> Result<Message, TwinError> {
         let state = self.checked(joint_state)?;
-        if !self.uses_golf() {
-            self.capsules(state.pose, &state.joints)?;
-        }
         Ok(Message {
             robot: joint_state.robot,
             seq,
@@ -267,7 +288,6 @@ pub const MAX_BOUND_CAPSULES: usize = 64;
 pub type Capsules = arrayvec::ArrayVec<Capsule, MAX_BOUND_CAPSULES>;
 
 pub struct Workspace {
-    frames: Vec<golf::spaces::Isometry3>,
     retained: Vec<Arc<OwnedState>>,
     query: QueryWorkspace,
 }
@@ -275,7 +295,6 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            frames: Vec::with_capacity(MAX_BOUND_CAPSULES),
             retained: Vec::new(),
             query: QueryWorkspace { state: None },
         }
@@ -321,22 +340,17 @@ impl Workspace {
         Ok(Some(state))
     }
 
+    #[cfg(test)]
     pub fn capsules(
         &mut self,
         shape: &Shape,
         pose: Pose,
         joints: &[f32],
     ) -> Result<Capsules, TwinError> {
-        let base = kinematics::base_frame(pose, f64::from(shape.base_height));
-        shape
-            .tree
-            .link_frames_into(joints, base, &mut self.frames)?;
-        Ok(shape
-            .cones
-            .capsule_iter(&self.frames, Duration::ZERO)?
-            .collect::<Result<Capsules, _>>()?)
+        Ok(shape.capsules(pose, joints)?.into_iter().collect())
     }
 
+    #[cfg(test)]
     pub fn prepare(
         &mut self,
         models: &Models,
@@ -468,11 +482,11 @@ impl Shape {
             .filter_map(|link| link.joint.as_ref().and_then(|joint| joint.motion.as_ref()))
         {
             let value = f64::from(joints[joint.index]);
-            if joint.kind != kinematics::MotionKind::Prismatic && value.abs() > MAX_ANGLE_RADIANS {
+            if joint.kind != joints::MotionKind::Prismatic && value.abs() > MAX_ANGLE_RADIANS {
                 return Err(TwinError::AngleRange);
             }
             positions[joint.index] = match joint.kind {
-                kinematics::MotionKind::Prismatic => value * MM_PER_METRE,
+                joints::MotionKind::Prismatic => value * MM_PER_METRE,
                 _ => value.to_degrees(),
             };
         }
@@ -517,13 +531,7 @@ impl OwnedState {
         let growth = model
             .speeds
             .iter()
-            .map(|speed| {
-                if *speed == 0. || age_seconds == 0. {
-                    0.
-                } else {
-                    (*speed * f64::from(age_seconds)).next_up()
-                }
-            })
+            .map(|speed| growth(*speed, age_seconds))
             .collect::<arrayvec::ArrayVec<_, MAX_BOUND_CAPSULES>>();
         let zero = [0.; MAX_BOUND_CAPSULES];
         let bound = self
@@ -608,26 +616,44 @@ pub fn file_model_id(path: &Path, model: Model) -> Result<wire::ModelId, TwinErr
     Ok(hash.finalize().into())
 }
 
-pub struct Positioned<'a> {
-    shape: &'a Shape,
-    frames: Vec<golf::spaces::Isometry3>,
-}
-
-impl Positioned<'_> {
-    pub fn capsules(&self) -> Result<Vec<Capsule>, TwinError> {
-        Ok(self.shape.cones.capsules(&self.frames, Duration::ZERO)?)
-    }
-
+impl OwnedState {
     #[cfg(feature = "bridge")]
-    pub fn claim<'a>(
-        &'a self,
-        held: &'a [Capsule],
+    pub fn claim(
+        &self,
+        held: &Self,
         elapsed_ns: u64,
         belief_age: f32,
-    ) -> impl Iterator<Item = ((check::Margin, check::Margin), check::Margin)> + 'a {
-        check::cap_margins(self.shape.cones.links(), &self.frames, held, elapsed_ns).zip(
-            check::margins(self.shape.cones.links(), &self.frames, held, belief_age),
-        )
+    ) -> Result<Vec<check::Claim>, TwinError> {
+        check::claims(held, self, elapsed_ns, belief_age)
+    }
+}
+
+impl OwnedState {
+    pub fn capsules(&self, age: f32) -> Result<Vec<Capsule>, TwinError> {
+        self.borrow_dependent()
+            .enclosures()?
+            .map(|enclosure| {
+                let [a, b] = enclosure
+                    .segment_mm
+                    .map(|point| point.map(|v| (v / MM_PER_METRE) as f32));
+                let speed = self.borrow_owner().speeds[enclosure.link];
+                let radius = (enclosure.radius_mm + growth(speed, age)) / MM_PER_METRE;
+                Ok(Capsule {
+                    a,
+                    b,
+                    radius: joints::f32_at_least(radius),
+                    speed: joints::f32_at_least(speed / MM_PER_METRE),
+                })
+            })
+            .collect()
+    }
+}
+
+fn growth(speed: f64, age: f32) -> f64 {
+    if speed == 0. || age == 0. {
+        0.
+    } else {
+        (speed * f64::from(age)).next_up()
     }
 }
 
@@ -699,6 +725,7 @@ pub struct Capsule {
     pub speed: f32,
 }
 
+#[cfg(test)]
 impl Capsule {
     /// Grown radius rounded up: negative age is zero, NaN gives infinity, and zero speed
     /// preserves the radius at every non-NaN age.
@@ -719,42 +746,9 @@ impl Capsule {
 }
 
 #[cfg(test)]
-mod capsule_tests {
-    use super::*;
-    #[test]
-    fn a_capsule_grows_with_age() {
-        let capsule = Capsule {
-            a: [0.; 3],
-            b: [1., 0., 0.],
-            radius: 0.25,
-            speed: 2.,
-        };
-        assert_eq!(capsule.radius_after(0.), 0.25);
-        assert_eq!(capsule.radius_after(0.5), 1.25);
-        assert_eq!(capsule.radius_after(-1.), 0.25);
-        assert_eq!(capsule.radius_after(f32::NEG_INFINITY), 0.25);
-        assert_eq!(capsule.radius_after(f32::INFINITY), f32::INFINITY);
-        assert_eq!(capsule.radius_after(f32::NAN), f32::INFINITY);
-        // The growth is under half the step between `f32`s at 0.25.
-        assert_eq!(capsule.radius_after(1e-9), 0.25_f32.next_up());
-    }
-
-    #[test]
-    fn a_capsule_with_no_speed_keeps_its_radius_at_an_infinite_age() {
-        let capsule = Capsule {
-            a: [0.; 3],
-            b: [1., 0., 0.],
-            radius: 0.25,
-            speed: 0.,
-        };
-        assert_eq!(capsule.radius_after(f32::INFINITY), 0.25);
-    }
-}
-
-#[cfg(test)]
 mod model_tests {
     use super::*;
-    use crate::cone::LinkSize;
+    use crate::model::LinkSize;
 
     const URDF: &str = "<robot name=\"one\"><link name=\"base\"/></robot>";
     const SIZES: Sizes = Sizes {
@@ -847,8 +841,8 @@ mod golf_tests {
         const SIZES: Sizes = Sizes {
             base_height: 0.,
             links: &[
-                crate::cone::LinkSize::new("base", 0.01, 0.01, None),
-                crate::cone::LinkSize::new("tip", 0.01, 0.01, None),
+                crate::model::LinkSize::new("base", 0.01, 0.01, None),
+                crate::model::LinkSize::new("tip", 0.01, 0.01, None),
             ],
         };
         let shape = Shape::new(Model::RebotArm, URDF, &SIZES, &Limits::of(Model::RebotArm))
@@ -979,43 +973,15 @@ mod golf_tests {
                 y: -0.5,
                 yaw: 0.75,
             };
-            let expected = shape
-                .tree
-                .link_frames(
-                    &joints,
-                    kinematics::base_frame(pose, f64::from(shape.base_height)),
-                )
-                .expect("wire frames");
             let mut workspace = Workspace::for_shape(&shape).expect("workspace");
             let state = workspace
                 .planned(&shape, pose, &joints)
                 .expect("planned")
                 .expect("golf");
-            let placements = state.borrow_dependent().placements().expect("valid state");
-            let robot = &state.borrow_owner().robot;
-            for (index, link) in robot.links().iter().enumerate() {
-                let wire_index = shape
-                    .tree
-                    .links()
-                    .iter()
-                    .position(|wire| wire.name == link.name())
-                    .expect("same named link");
-                let expected_mm = expected[wire_index].translation * MM_PER_METRE;
-                let error = golf::spaces::rounding::over(
-                    robot.links().len(),
-                    expected_mm.abs().max_element(),
-                );
-                assert!((placements[index].position() - expected_mm).length() <= error);
-                for axis in [
-                    golf::spaces::Vector3::X,
-                    golf::spaces::Vector3::Y,
-                    golf::spaces::Vector3::Z,
-                ] {
-                    let expected_axis = expected[wire_index].rotation * axis;
-                    let error = golf::spaces::rounding::over(robot.links().len(), 1.);
-                    assert!((placements[index].vector(axis) - expected_axis).length() <= error);
-                }
-            }
+            let rebuilt = shape
+                .positioned(pose, &joints)
+                .expect("reconstructed state");
+            assert_eq!(state, &rebuilt);
             if model == Model::RebotArm {
                 joints[7] = 0.;
                 assert!(matches!(

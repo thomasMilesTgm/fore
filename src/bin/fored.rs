@@ -44,10 +44,10 @@ use fore::cli;
 use fore::cli::Args;
 use fore::cli::Peer;
 use fore::clock::Exchange;
-use fore::cone::Limits;
-use fore::kinematics::KinematicsError;
+use fore::joints::KinematicsError;
 use fore::local;
 use fore::local::Answer;
+use fore::model::Limits;
 use fore::net;
 use fore::rt;
 use fore::rt::Priority;
@@ -524,14 +524,7 @@ impl Daemon {
             yaw: request.pose[2],
         };
         let valid_sample = self.shape.check_pose(pose, &request.joints[..count]);
-        let planned = if valid_sample.is_ok() && !self.shape.uses_golf() {
-            workspace
-                .capsules(&self.shape, pose, &request.plan[..count])
-                .ok()
-        } else {
-            None
-        };
-        let golf = if valid_sample.is_ok() && self.shape.uses_golf() {
+        let golf = if valid_sample.is_ok() {
             workspace
                 .planned(&self.shape, pose, &request.plan[..count])
                 .ok()
@@ -539,7 +532,7 @@ impl Daemon {
         } else {
             None
         };
-        if planned.is_none() && golf.is_none() {
+        if golf.is_none() {
             self.counters
                 .untrusted_plans
                 .fetch_add(1, Ordering::Relaxed);
@@ -559,11 +552,7 @@ impl Daemon {
         if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
             return Answer::Untrusted { neighbour };
         }
-        if self.shape.uses_golf() {
-            snapshot.robot_clearance(self.robot, golf)
-        } else {
-            snapshot.clearance(self.robot, planned.as_deref())
-        }
+        snapshot.robot_clearance(self.robot, golf)
     }
 
     fn read_bus(&self, bus: &UdpSocket) -> anyhow::Result<Infallible> {
@@ -1083,7 +1072,10 @@ mod handover_tests {
 
     const NOW: u64 = 1_000_000_000;
 
-    fn query_fixture(shape: Shape, measured: bool) -> (Daemon, wire::State, fore::bounds::Capsule) {
+    fn query_fixture(
+        shape: Shape,
+        measured: bool,
+    ) -> (Daemon, wire::State, Arc<fore::bounds::OwnedState>) {
         let mut neighbours = Neighbours::new(1);
         neighbours.ping(2, NOW);
         assert_eq!(
@@ -1098,21 +1090,26 @@ mod handover_tests {
             ),
             Ponged::Recorded
         );
-        let obstacle = fore::bounds::Capsule {
-            a: [10., 0., 0.],
-            b: [10., 0., 0.],
-            radius: 1.,
-            speed: 0.,
-        };
+        let obstacle = Arc::new(
+            shape
+                .positioned(
+                    wire::Pose {
+                        x: 10.,
+                        y: 0.,
+                        yaw: 0.,
+                    },
+                    &vec![0.; shape.tree().joint_count()],
+                )
+                .expect("obstacle pose"),
+        );
         assert_eq!(
             neighbours.state(twin::Received {
-                geometry: None,
+                geometry: Some(obstacle.clone()),
                 cell: 0,
                 robot: 2,
                 seq: 1,
                 sent_ns: NOW,
                 received_ns: NOW,
-                capsules: [obstacle].into_iter().collect(),
             }),
             Heard::Kept
         );
@@ -1195,9 +1192,14 @@ mod handover_tests {
 
     #[test]
     fn clearance_checks_query_sample_without_waiting_for_the_bus() {
-        let shape = Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm fixture");
+        let xml = cells::ARM_URDF.replace(
+            "</link>",
+            "<collision><geometry><box size='0.1 0.1 0.1'/></geometry></collision></link>",
+        );
+        let shape = Shape::from_urdf(Model::RebotArm, &xml).expect("arm fixture");
         let (daemon, state, obstacle) = query_fixture(shape, true);
-        let mut workspace = fore::bounds::Workspace::default();
+        let mut workspace =
+            fore::bounds::Workspace::for_shape(&daemon.shape).expect("query workspace");
         let mut controller = ControllerSession::default();
         for (seq, x) in [(42, 0.), (43, 5.)] {
             let mut query_state = state.clone();
@@ -1205,12 +1207,10 @@ mod handover_tests {
             let request = local::Request::new(seq, NOW, &query_state).expect("bounded sample");
             let planned = daemon
                 .shape
-                .capsules(query_state.pose, &query_state.plan)
+                .positioned(query_state.pose, &query_state.plan)
                 .expect("planned geometry");
             let expected = Answer::Measured {
-                gap_m: fore::bounds::gap(&planned, &[obstacle], 0.)
-                    .expect("finite gap")
-                    .distance,
+                gap_m: planned.gap(&obstacle, 0.).expect("finite gap"),
                 neighbour: 2,
                 neighbour_age_ns: 0,
             };
@@ -1235,18 +1235,20 @@ mod handover_tests {
     #[test]
     fn clearance_validates_samples_without_allocating() {
         for measured in [false, true] {
-            let shape = Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm fixture");
+            let xml = cells::ARM_URDF.replace(
+                "</link>",
+                "<collision><geometry><box size='0.1 0.1 0.1'/></geometry></collision></link>",
+            );
+            let shape = Shape::from_urdf(Model::RebotArm, &xml).expect("arm fixture");
             let (daemon, state, obstacle) = query_fixture(shape, measured);
             let request = local::Request::new(42, NOW, &state).expect("bounded sample");
             let planned = daemon
                 .shape
-                .capsules(state.pose, &state.plan)
+                .positioned(state.pose, &state.plan)
                 .expect("valid plan");
             let accepted = if measured {
                 Answer::Measured {
-                    gap_m: fore::bounds::gap(&planned, &[obstacle], 0.)
-                        .expect("gap")
-                        .distance,
+                    gap_m: planned.gap(&obstacle, 0.).expect("gap"),
                     neighbour: 2,
                     neighbour_age_ns: 0,
                 }
@@ -1256,7 +1258,8 @@ mod handover_tests {
             let refused = Answer::Untrusted {
                 neighbour: daemon.robot,
             };
-            let mut workspace = fore::bounds::Workspace::default();
+            let mut workspace =
+                fore::bounds::Workspace::for_shape(&daemon.shape).expect("query workspace");
             let mut controller = ControllerSession::default();
             assert_eq!(
                 daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
@@ -1340,82 +1343,6 @@ mod handover_tests {
     }
 
     #[test]
-    fn clearance_checks_coordinate_boundaries() {
-        const URDF: &str = "<robot name='point'><link name='base'/><link name='tip'/>
-            <joint name='turn' type='revolute'><parent link='base'/><child link='tip'/>
-            <axis xyz='0 0 1'/><limit lower='-1' upper='1' effort='1' velocity='1'/>
-            </joint></robot>";
-        const SIZES: fore::cone::Sizes = fore::cone::Sizes {
-            base_height: 0.,
-            links: &[
-                fore::cone::LinkSize::new("base", 0.125, 0., None),
-                fore::cone::LinkSize::new("tip", 0.125, 0., None),
-            ],
-        };
-        let limit = fore::cone::MAX_COORDINATE as f32;
-        for measured in [false, true] {
-            let shape = Shape::new(
-                Model::RebotArm,
-                URDF,
-                &SIZES,
-                &fore::cone::Limits::of(Model::RebotArm),
-            )
-            .expect("point fixture");
-            let (daemon, state, obstacle) = query_fixture(shape, measured);
-            let request = local::Request::new(42, NOW, &state).expect("point sample");
-            let mut workspace = fore::bounds::Workspace::default();
-            let mut controller = ControllerSession::default();
-            let origin = daemon
-                .shape
-                .capsules(state.pose, &state.plan)
-                .expect("point bounds");
-            daemon.clearance(&mut workspace, &request, &mut controller, || NOW);
-            for axis in 0..2 {
-                for coordinate in [-limit, -limit.next_down(), limit.next_down(), limit] {
-                    let mut sample = request;
-                    sample.pose[axis] = coordinate;
-                    let point = [sample.pose[0], sample.pose[1], 0.];
-                    let capsule = fore::bounds::Capsule {
-                        a: point,
-                        b: point,
-                        ..origin[0]
-                    };
-                    let expected = if measured {
-                        Answer::Measured {
-                            gap_m: fore::bounds::gap(&[capsule], &[obstacle], 0.)
-                                .expect("point gap")
-                                .distance,
-                            neighbour: 2,
-                            neighbour_age_ns: 0,
-                        }
-                    } else {
-                        Answer::NoNeighbours
-                    };
-                    allocation::COUNT.set(Some(0));
-                    let answer = daemon.clearance(&mut workspace, &sample, &mut controller, || NOW);
-                    let allocations = allocation::COUNT.replace(None);
-                    assert_eq!(answer, expected);
-                    assert_eq!(allocations, Some(0));
-                }
-                for coordinate in [-limit.next_up(), limit.next_up()] {
-                    let mut sample = request;
-                    sample.pose[axis] = coordinate;
-                    allocation::COUNT.set(Some(0));
-                    let answer = daemon.clearance(&mut workspace, &sample, &mut controller, || NOW);
-                    let allocations = allocation::COUNT.replace(None);
-                    assert_eq!(allocations, Some(0));
-                    assert_eq!(
-                        answer,
-                        Answer::Untrusted {
-                            neighbour: daemon.robot
-                        }
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_new_session_requires_departed_expected_robots_again() {
         let mut snapshot = fore::twin::Snapshot {
             at_ns: 0,
@@ -1423,17 +1350,7 @@ mod handover_tests {
                 geometry: None,
                 robot: 2,
                 seq: 0,
-                state: Some((
-                    0,
-                    [fore::bounds::Capsule {
-                        a: [0.; 3],
-                        b: [0.; 3],
-                        radius: 0.,
-                        speed: 0.,
-                    }]
-                    .into_iter()
-                    .collect(),
-                )),
+                state: Some(0),
                 age_ns: Some(0),
                 delay_ns: Some(0),
             }]

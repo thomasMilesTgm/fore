@@ -12,9 +12,9 @@ use std::f64::consts::PI;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-use crate::cone::Limits;
-use crate::kinematics::Tree;
+use crate::joints::Tree;
 use crate::local::Answer;
+use crate::model::Limits;
 use crate::time::NANOSECONDS_PER_SECOND;
 use crate::wire::Model;
 use crate::wire::Pose;
@@ -724,7 +724,7 @@ mod tests {
                 );
                 if tick % PLAN_EVERY == 0 {
                     let plan = motion.plan();
-                    tree.link_frames(&plan, golf::spaces::Isometry3::IDENTITY)
+                    tree.check_positions(&plan)
                         .expect("the plan keeps every joint inside its limits");
                     plan.iter().zip(motion.joints()).zip(&caps).for_each(
                         |((planned, now), cap)| {
@@ -936,19 +936,38 @@ mod tests {
 
     #[test]
     fn a_neighbour_whose_age_saturates_stops_the_robot() {
-        use crate::bounds::Capsule;
         use crate::clock::Exchange;
         use crate::twin::Neighbours;
         use crate::twin::Received;
-
         const OWN: u32 = 1;
         const OTHER: u32 = 2;
-        let ball = |x: f32| Capsule {
-            a: [x, 0., 0.],
-            b: [x, 0., 0.],
-            radius: 0.25,
-            speed: 2.,
-        };
+        let shape = crate::bounds::Shape::load_urdf(
+            Model::RebotArm,
+            std::path::Path::new(crate::bounds::ARM_URDF_PATH),
+        )
+        .expect("arm model");
+        let geometry = std::sync::Arc::new(
+            shape
+                .positioned(
+                    Pose {
+                        x: 0.,
+                        y: 0.,
+                        yaw: 0.,
+                    },
+                    &vec![0.; shape.tree().joint_count()],
+                )
+                .expect("arm pose"),
+        );
+        let own = shape
+            .positioned(
+                Pose {
+                    x: 10.,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                &vec![0.; shape.tree().joint_count()],
+            )
+            .expect("own pose");
         let mut table = Neighbours::new(OWN);
         table.ping(OTHER, 0);
         table.pong(
@@ -961,15 +980,18 @@ mod tests {
             },
         );
         table.state(Received {
-            geometry: None,
+            geometry: Some(geometry.clone()),
             cell: 0,
             robot: OTHER,
             seq: 1,
             sent_ns: 0,
             received_ns: 0,
-            capsules: [ball(4.)].into_iter().collect(),
         });
-        let answer = table.snapshot(u64::MAX).clearance(OWN, Some(&[ball(0.)]));
+        assert_eq!(
+            speed_scale(table.snapshot(0).robot_clearance(OWN, Some(&own))),
+            1.
+        );
+        let answer = table.snapshot(u64::MAX).robot_clearance(OWN, Some(&own));
         assert_eq!(speed_scale(answer), 0., "{answer:?}");
     }
 
@@ -1044,7 +1066,7 @@ mod tests {
                 .expect("the model has the script's joints");
             (0..LONG_RUN_TICKS).for_each(|tick| {
                 motion.step(TICK_NS, uneven_scale(tick));
-                tree.link_frames(motion.joints(), golf::spaces::Isometry3::IDENTITY)
+                tree.check_positions(motion.joints())
                     .expect("the script keeps every joint inside its limits");
             });
         }

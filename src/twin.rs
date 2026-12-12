@@ -1,12 +1,10 @@
-//! One robot's twin: its own capsules, the neighbour states it holds, and what it answers.
+//! One robot's twin: its own geometry, the neighbour states it holds, and what it answers.
 //!
 //! Nothing here reads a clock or a socket: every time is an argument.
 
 use std::collections::VecDeque;
 
 use crate::bounds;
-use crate::bounds::Capsule;
-use crate::bounds::Capsules;
 use crate::clock;
 use crate::clock::ClockError;
 use crate::clock::ClockEstimate;
@@ -56,7 +54,6 @@ pub struct Received {
     pub sent_ns: u64,
     /// When the state arrived, on this robot's clock.
     pub received_ns: u64,
-    pub capsules: Capsules,
     pub geometry: Option<std::sync::Arc<bounds::OwnedState>>,
 }
 
@@ -97,7 +94,6 @@ struct Held {
     seq: u32,
     sent_ns: u64,
     received_ns: u64,
-    capsules: Capsules,
     geometry: Option<std::sync::Arc<bounds::OwnedState>>,
 }
 
@@ -141,9 +137,9 @@ pub struct Seen {
     pub robot: u32,
     /// The state in use, or the last heard sequence while the first state is held.
     pub seq: u32,
-    /// The `seq` and capsules of the state in use. `None` until the neighbour's first state has
+    /// The sequence of the state in use. `None` until the neighbour's first state has
     /// waited out the injected delay.
-    pub state: Option<(u32, Capsules)>,
+    pub state: Option<u32>,
     pub geometry: Option<std::sync::Arc<bounds::OwnedState>>,
     /// An upper bound on that state's age. `None` where there is no bound.
     pub age_ns: Option<u64>,
@@ -196,23 +192,12 @@ impl Neighbours {
             held: Vec::with_capacity(MAX_HELD),
             queues: (0..MAX_NEIGHBOURS)
                 .map(|_| {
-                    let capsules = std::iter::repeat_n(
-                        Capsule {
-                            a: [0.; 3],
-                            b: [0.; 3],
-                            radius: 0.,
-                            speed: 0.,
-                        },
-                        bounds::MAX_BOUND_CAPSULES,
-                    )
-                    .collect();
                     let mut queue = std::iter::repeat_n(
                         Held {
                             geometry: None,
                             seq: 0,
                             sent_ns: 0,
                             received_ns: 0,
-                            capsules,
                         },
                         MAX_WAITING,
                     )
@@ -348,7 +333,6 @@ impl Neighbours {
             seq,
             sent_ns,
             received_ns,
-            capsules,
         } = received;
         if let Err(heard) = self.admission(robot, cell, seq) {
             return heard;
@@ -370,7 +354,6 @@ impl Neighbours {
             seq,
             sent_ns,
             received_ns,
-            capsules,
         });
         if restarted {
             // A pong from before the restart is on a clock that may have started again.
@@ -522,7 +505,7 @@ impl Neighbours {
                     robot: *robot,
                     seq: usable.map_or(neighbour.last_seq.unwrap_or_default(), |held| held.seq),
                     geometry: usable.and_then(|held| held.geometry.clone()),
-                    state: usable.map(|held| (held.seq, held.capsules.clone())),
+                    state: usable.map(|held| held.seq),
                     age_ns: usable
                         .and_then(|held| neighbour.clock.age_ns(now_ns, held.sent_ns).ok()),
                     delay_ns: neighbour.clock.latest_delay_ns(),
@@ -597,11 +580,6 @@ pub fn ingest(
             return Err(error);
         }
     };
-    let capsules = if geometry.is_some() {
-        Capsules::new()
-    } else {
-        workspace.prepare(models, state)?.unwrap_or_default()
-    };
     let known = shape.is_some();
     Ok(table.with(|table| {
         table.commit(
@@ -611,7 +589,6 @@ pub fn ingest(
                 seq: message.seq,
                 sent_ns: message.sent_ns,
                 received_ns,
-                capsules,
                 geometry,
             },
             known,
@@ -629,30 +606,7 @@ impl Snapshot {
         })
     }
 
-    /// The smallest gap between `own` capsules and every neighbour's capsules grown by its age.
-    ///
-    /// `own` is `None` where the robot's own capsules are not known, which makes the answer
-    /// [`Answer::Untrusted`] naming `own_robot`. A neighbour with no usable state, no bound on
-    /// its age, no capsules, or a cone that reaches everywhere makes it untrusted naming that
-    /// neighbour. A measured gap is always finite.
-    pub fn clearance(&self, own_robot: u32, own: Option<&[Capsule]>) -> Answer {
-        self.clearance_with(own_robot, own, |own, seen, age| {
-            bounds::gap(own, &seen.state.as_ref()?.1, age).map(|gap| gap.distance)
-        })
-    }
-
     pub fn robot_clearance(&self, own_robot: u32, own: Option<&bounds::OwnedState>) -> Answer {
-        self.clearance_with(own_robot, own, |own, seen, age| {
-            own.gap(seen.geometry.as_deref()?, age)
-        })
-    }
-
-    fn clearance_with<T: ?Sized>(
-        &self,
-        own_robot: u32,
-        own: Option<&T>,
-        gap: impl Fn(&T, &Seen, f32) -> Option<f32>,
-    ) -> Answer {
         if let Some(neighbour) = self.unlisted {
             return Answer::Untrusted { neighbour };
         }
@@ -671,7 +625,9 @@ impl Snapshot {
                 let (Some(_), Some(age_ns)) = (&seen.state, seen.age_ns) else {
                     return Err(untrusted);
                 };
-                gap(own, seen, clock::seconds_up(age_ns))
+                seen.geometry
+                    .as_deref()
+                    .and_then(|other| own.gap(other, clock::seconds_up(age_ns)))
                     .filter(|gap| gap.is_finite())
                     .map(|gap| (gap, seen.robot, age_ns))
                     .ok_or(untrusted)
@@ -714,10 +670,10 @@ impl Snapshot {
 mod tests {
 
     use super::*;
-    use crate::cone::Limits;
-    use crate::cone::LinkSize;
-    use crate::cone::Sizes;
-    use crate::kinematics::KinematicsError;
+    use crate::joints::KinematicsError;
+    use crate::model::Limits;
+    use crate::model::LinkSize;
+    use crate::model::Sizes;
     use crate::wire::Message;
     use crate::wire::Model;
     use crate::wire::Pose;
@@ -729,14 +685,31 @@ mod tests {
     /// When the tests' ping to a neighbour leaves, on a clock both robots share.
     const PING_NS: u64 = 1_000_000_000;
 
-    /// A point capsule at `x` on the X axis.
-    fn ball(x: f32, radius: f32, speed: f32) -> Capsules {
-        Capsules::from_iter([Capsule {
-            a: [x, 0., 0.],
-            b: [x, 0., 0.],
-            radius,
-            speed,
-        }])
+    fn ball(x: f32, radius: f32, speed: f32) -> std::sync::Arc<bounds::OwnedState> {
+        const SIZES: &[LinkSize] = &[LinkSize::new("ball", 1., 1., None)];
+        let urdf = format!(
+            r#"<robot name="ball"><link name="ball"><collision><geometry>
+            <sphere radius="{radius}"/></geometry></collision></link></robot>"#
+        );
+        let shape = Shape::new(
+            Model::RebotArm,
+            &urdf,
+            &Sizes {
+                base_height: 0.,
+                links: SIZES,
+            },
+            &Limits {
+                base_speed: f64::from(speed),
+                base_turn_rate: 0.,
+                joint_turn_rate: 0.,
+            },
+        )
+        .expect("sphere model");
+        std::sync::Arc::new(
+            shape
+                .positioned(Pose { x, y: 0., yaw: 0. }, &[])
+                .expect("sphere pose"),
+        )
     }
 
     /// An exchange with a neighbour on the same clock, over a network that takes no time.
@@ -765,9 +738,9 @@ mod tests {
     #[test]
     fn leave_before_new_state_starts_untrusted_and_old_leave_cannot_remove_it() {
         let mut table = Neighbours::new(1);
-        assert_eq!(table.state(received(2, 10, Capsules::new())), Heard::Kept);
+        assert_eq!(table.state(received(2, 10, ball(0., 1., 0.))), Heard::Kept);
         assert!(table.leave(2, 0, 11));
-        assert_eq!(table.state(received(2, 12, Capsules::new())), Heard::Kept);
+        assert_eq!(table.state(received(2, 12, ball(0., 1., 0.))), Heard::Kept);
         assert!(!table.leave(2, 0, 11));
         assert_eq!(table.snapshot(PING_NS).seen[0].age_ns, None);
     }
@@ -775,7 +748,7 @@ mod tests {
     #[test]
     fn later_arrival_on_a_second_cell_keeps_that_membership() {
         let mut table = Neighbours::new(1);
-        let state = received(2, 10, Capsules::new());
+        let state = received(2, 10, ball(0., 1., 0.));
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
@@ -795,7 +768,7 @@ mod tests {
     fn leaves_preserve_other_cells_and_discard_clock_and_pending_states() {
         let mut table = Neighbours::new(1);
         table.set_hold(100);
-        let state = received(2, 5, Capsules::new());
+        let state = received(2, 5, ball(0., 1., 0.));
         assert_eq!(table.state(state.clone()), Heard::Kept);
         assert_eq!(
             table.state(Received {
@@ -826,24 +799,19 @@ mod tests {
     }
 
     /// A state from `robot`, sent and received at [`PING_NS`].
-    fn received(robot: u32, seq: u32, capsules: Capsules) -> Received {
+    fn received(robot: u32, seq: u32, geometry: std::sync::Arc<bounds::OwnedState>) -> Received {
         Received {
-            geometry: None,
+            geometry: Some(geometry),
             cell: 0,
             robot,
             seq,
             sent_ns: PING_NS,
             received_ns: PING_NS,
-            capsules,
         }
     }
 
     fn seqs(snapshot: &Snapshot) -> Vec<Option<u32>> {
-        snapshot
-            .seen
-            .iter()
-            .map(|seen| seen.state.as_ref().map(|(seq, _)| *seq))
-            .collect()
+        snapshot.seen.iter().map(|seen| seen.state).collect()
     }
 
     #[test]
@@ -864,12 +832,12 @@ mod tests {
     #[test]
     fn age_counts_from_when_the_state_was_stamped() {
         let mut table = synchronised(&[OTHER]);
-        let capsules = ball(0., 1., 0.);
+        let geometry = ball(0., 1., 0.);
         assert_eq!(
             table.state(Received {
                 geometry: None,
                 received_ns: PING_NS + 300,
-                ..received(OTHER, 7, capsules.clone())
+                ..received(OTHER, 7, geometry)
             }),
             Heard::Kept
         );
@@ -881,7 +849,7 @@ mod tests {
                 geometry: None,
                 robot: OTHER,
                 seq: 7,
-                state: Some((7, capsules)),
+                state: Some(7),
                 age_ns: Some(1_000_401),
                 delay_ns: Some(0),
             }]
@@ -1095,7 +1063,7 @@ mod tests {
         let before = table.snapshot(PING_NS);
         assert_eq!(before.seen.as_slice(), []);
         assert_eq!(
-            before.clearance(OWN, Some(&ball(0., 1., 0.))),
+            before.robot_clearance(OWN, Some(&ball(0., 1., 0.))),
             Answer::NoNeighbours
         );
         table.state(received(OTHER, 1, ball(0., 1., 0.)));
@@ -1163,7 +1131,7 @@ mod tests {
         let snapshot = table.snapshot(PING_NS);
         assert_eq!(snapshot.seen.len(), MAX_NEIGHBOURS);
         assert_eq!(
-            snapshot.clearance(OWN, Some(&ball(0., 1., 0.))),
+            snapshot.robot_clearance(OWN, Some(&ball(0., 1., 0.))),
             Answer::Untrusted {
                 neighbour: one_more
             }
@@ -1207,7 +1175,7 @@ mod tests {
     fn clearance_with_nothing_heard_is_no_neighbours() {
         let snapshot = Neighbours::new(OWN).snapshot(PING_NS);
         assert_eq!(
-            snapshot.clearance(OWN, Some(&ball(0., 1., 0.))),
+            snapshot.robot_clearance(OWN, Some(&ball(0., 1., 0.))),
             Answer::NoNeighbours
         );
         assert_eq!(snapshot.view(), []);
@@ -1223,9 +1191,11 @@ mod tests {
         let mut snapshot = table.snapshot(PING_NS);
         snapshot.seen[0].age_ns = Some(AGE_NS);
         assert_eq!(
-            snapshot.clearance(OWN, Some(&ball(0., 0.5, 0.))),
+            snapshot.robot_clearance(OWN, Some(&ball(0., 0.5, 0.))),
             Answer::Measured {
-                gap_m: 2.75,
+                gap_m: ball(0., 0.5, 0.)
+                    .gap(&ball(4., 0.25, 2.), 0.25)
+                    .expect("gap"),
                 neighbour: OTHER,
                 neighbour_age_ns: AGE_NS,
             }
@@ -1235,13 +1205,15 @@ mod tests {
     #[test]
     fn clearance_is_untrusted_until_a_ping_is_answered() {
         // Surfaces 3.25 apart, less 2 m/s for 3 ns, which rounds to the next `f32` below.
-        const GAP_AFTER_3_NS: f32 = 3.25_f32.next_down();
+        let gap_after_3_ns = ball(0., 0.5, 0.)
+            .gap(&ball(4., 0.25, 2.), clock::seconds_up(3))
+            .expect("gap");
         let mut table = Neighbours::new(OWN);
         table.state(received(OTHER, 1, ball(4., 0.25, 2.)));
         let unsynchronised = table.snapshot(PING_NS + 1);
         assert_eq!(unsynchronised.seen[0].age_ns, None);
         assert_eq!(
-            unsynchronised.clearance(OWN, Some(&ball(0., 0.5, 0.))),
+            unsynchronised.robot_clearance(OWN, Some(&ball(0., 0.5, 0.))),
             Answer::Untrusted { neighbour: OTHER }
         );
 
@@ -1250,9 +1222,9 @@ mod tests {
         assert_eq!(
             table
                 .snapshot(PING_NS + 2)
-                .clearance(OWN, Some(&ball(0., 0.5, 0.))),
+                .robot_clearance(OWN, Some(&ball(0., 0.5, 0.))),
             Answer::Measured {
-                gap_m: GAP_AFTER_3_NS,
+                gap_m: gap_after_3_ns,
                 neighbour: OTHER,
                 neighbour_age_ns: 3,
             }
@@ -1270,7 +1242,7 @@ mod tests {
         assert_eq!(
             table
                 .snapshot(PING_NS)
-                .clearance(OWN, Some(&ball(0., 0.5, 0.))),
+                .robot_clearance(OWN, Some(&ball(0., 0.5, 0.))),
             Answer::Untrusted { neighbour: OTHER }
         );
     }
@@ -1283,11 +1255,16 @@ mod tests {
         waiting.state(received(OTHER, 1, ball(4., 0.25, 2.)));
 
         let mut shapeless = synchronised(&[OTHER]);
-        shapeless.state(received(OTHER, 1, Capsules::new()));
+        shapeless.state(Received {
+            geometry: None,
+            ..received(OTHER, 1, ball(0., 1., 0.))
+        });
 
         for (case, mut table) in [("waiting", waiting), ("shapeless", shapeless)] {
             assert_eq!(
-                table.snapshot(PING_NS + 1_000).clearance(OWN, Some(&own)),
+                table
+                    .snapshot(PING_NS + 1_000)
+                    .robot_clearance(OWN, Some(&own)),
                 Answer::Untrusted { neighbour: OTHER },
                 "{case}"
             );
@@ -1296,16 +1273,18 @@ mod tests {
         let mut everywhere = synchronised(&[OTHER]);
         everywhere.state(received(OTHER, 1, ball(4., 0.25, 2.)));
         let mut snapshot = everywhere.snapshot(PING_NS);
-        // The fastest speed an `f32` holds, for this long, is farther than an `f32` holds.
+        // This speed and age produce a gap beyond finite f32 metres.
         snapshot.seen[0].age_ns = Some(u64::MAX);
-        snapshot.seen[0].state = Some((1, ball(4., 0.25, f32::MAX)));
+        snapshot.seen[0].geometry = Some(ball(4., 0.25, f32::MAX));
         assert_eq!(
-            snapshot.clearance(OWN, Some(&own)),
+            snapshot.robot_clearance(OWN, Some(&own)),
             Answer::Untrusted { neighbour: OTHER }
         );
 
         assert_eq!(
-            synchronised(&[]).snapshot(PING_NS).clearance(OWN, None),
+            synchronised(&[])
+                .snapshot(PING_NS)
+                .robot_clearance(OWN, None),
             Answer::Untrusted { neighbour: OWN }
         );
     }
@@ -1383,8 +1362,12 @@ mod tests {
     /// A shoulder turning about Z between −1 and 1, with an arm 1 m long along X.
     const ONE_JOINT_ARM: &str = r#"
         <robot name="one">
-          <link name="base"/>
-          <link name="arm"/>
+          <link name="base"><collision><geometry>
+            <box size="0.25 0.25 0.25"/>
+          </geometry></collision></link>
+          <link name="arm"><collision><geometry>
+            <box size="1 0.25 0.25"/>
+          </geometry></collision></link>
           <joint name="shoulder" type="revolute">
             <parent link="base"/> <child link="arm"/>
             <axis xyz="0 0 1"/>
@@ -1538,7 +1521,6 @@ mod tests {
 
     #[test]
     fn wire_preparation_has_independent_sample_time_bounds() {
-        const RADIUS: f32 = 0.125 + 1. / 1_048_576.;
         let shape = shape();
         let models = bounds::Models::new([shape.clone()]);
         let mut workspace = bounds::Workspace::default();
@@ -1551,28 +1533,6 @@ mod tests {
         let wire::Body::State(mut state) = message.body else {
             panic!("state fixture");
         };
-        let expected = [
-            Capsule {
-                a: [2., 0., 0.5],
-                b: [2., 0., 0.5],
-                radius: RADIUS,
-                speed: 0.,
-            },
-            Capsule {
-                a: [2., 0., 0.5],
-                b: [3., 0., 0.5],
-                radius: RADIUS,
-                speed: 1.125,
-            },
-        ];
-        assert_eq!(
-            workspace
-                .prepare(&models, &state)
-                .expect("known model")
-                .expect("known identity")
-                .as_slice(),
-            expected
-        );
         for joint in [-1., 1.] {
             state.joints[0] = joint;
             assert_eq!(
@@ -1608,7 +1568,18 @@ mod tests {
 
     #[test]
     fn unknown_identity_holds_controller_until_known_state_and_clock_recover() {
-        let models = bounds::Models::new([shape()]);
+        let own_shape = shape();
+        let own = own_shape
+            .positioned(
+                Pose {
+                    x: 0.,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                &[0.],
+            )
+            .expect("own pose");
+        let models = bounds::Models::new([own_shape]);
         for previously_known in [false, true] {
             let mut table = synchronised(&[OTHER]);
             let mut message = joint_state(Model::RebotArm, 0.);
@@ -1626,9 +1597,8 @@ mod tests {
                 ingest(&mut table, &models, &message, PING_NS),
                 Heard::UnknownModel
             );
-            let own = ball(0., 1., 0.);
             assert_eq!(
-                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                table.snapshot(PING_NS).robot_clearance(OWN, Some(&own)),
                 Answer::Untrusted { neighbour: OTHER }
             );
             assert!(table.contains(OTHER));
@@ -1638,7 +1608,7 @@ mod tests {
             }
             assert_eq!(ingest(&mut table, &models, &message, PING_NS), Heard::Kept);
             assert_eq!(
-                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                table.snapshot(PING_NS).robot_clearance(OWN, Some(&own)),
                 Answer::Untrusted { neighbour: OTHER }
             );
             table.ping(OTHER, PING_NS);
@@ -1647,7 +1617,7 @@ mod tests {
                 Ponged::Recorded
             );
             assert!(matches!(
-                table.snapshot(PING_NS).clearance(OWN, Some(&own)),
+                table.snapshot(PING_NS).robot_clearance(OWN, Some(&own)),
                 Answer::Measured {
                     neighbour: OTHER,
                     ..
@@ -1735,7 +1705,9 @@ mod tests {
         let mut table = Neighbours::new(OWN);
         table.admission(OTHER, 0, 1).expect("admission");
         assert_eq!(
-            table.snapshot(0).clearance(OWN, Some(&ball(0., 1., 0.))),
+            table
+                .snapshot(0)
+                .robot_clearance(OWN, Some(&ball(0., 1., 0.))),
             Answer::Untrusted { neighbour: OTHER }
         );
         table.state(received(OTHER + 1, 1, ball(3., 1., 0.)));

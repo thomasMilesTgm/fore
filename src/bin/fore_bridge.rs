@@ -195,22 +195,14 @@ fn run() -> anyhow::Result<()> {
     if let Some(path) = &options.replay {
         return replay(path, options.port);
     }
-    let urdf = |path: &PathBuf| {
-        fs::read_to_string(path).with_context(|| {
-            format!(
-                "could not read {} (scripts/fetch-models downloads the robot models)",
-                path.display()
-            )
-        })
-    };
-    let mut scene = Scene::demo(&urdf(&options.arm_urdf)?, &urdf(&options.humanoid_urdf)?)?;
-    scene.models = [
+    let models = [
         (fore::wire::Model::RebotArm, &options.arm_urdf),
         (fore::wire::Model::Rpo, &options.humanoid_urdf),
     ]
     .into_iter()
     .map(|(model, path)| fore::bounds::Shape::load_urdf(model, path))
     .collect::<Result<_, _>>()?;
+    let scene = Scene::with_models(models)?;
     const INPUT_CAPACITY: usize = 4096;
     let (sender, inputs) = mpsc::sync_channel(INPUT_CAPACITY);
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -402,8 +394,8 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
         .count();
     format!(
         "{:.0} s  {} msg/s  {live}/{} robots live  {} views  {viewers} viewers  \
-         checked {}  violations {}  centre-line {}  unchecked {}  worst margin {}  invalid {} \
-         belief outside {} uncertain {} inside {}  dropped {} cap passed {} uncertain {} \
+         checked {}  cap certificate failed {}  unchecked {}  worst margin {}  invalid {} \
+         belief certificate failed {} uncertain {} certified {}  dropped {} cap passed {} uncertain {} \
          unknown_model {}",
         frame.t,
         metrics.messages_per_s,
@@ -411,7 +403,6 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
         frame.views.len(),
         metrics.checked,
         metrics.violations,
-        metrics.centre_line_violations,
         metrics.unchecked,
         metrics
             .worst_margin_mm

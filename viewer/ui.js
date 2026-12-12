@@ -22,14 +22,23 @@ const STALE_MS = 100;
 // that the slider does not jump back while the command is on its way.
 const SLIDER_SETTLE_MS = 1000;
 
-const length = (mm) => {
+export const length = (mm) => {
   const size = Math.abs(mm);
+  if (size > 0 && size < 0.0005) return `${mm.toExponential(2)} mm`;
   if (size < 1) return `${(mm * 1000).toFixed(0)} µm`;
   return size < 1000 ? `${mm.toFixed(size < 10 ? 1 : 0)} mm` : `${(mm / 1000).toFixed(2)} m`;
 };
 
 // handlers: onSelect(id or null), onDelay(id, ms), onFollow(on), onTwins(on), onReset().
 // colorOf(ms) is the CSS colour of a cone that old.
+export function claimWords(claimCheck) {
+  return claimCheck === "golf_displacement"
+    ? { failed: "certificate failed", passed: "certified", title: "cap certificate failed",
+        note: "Failed link displacement certificates do not prove geometry escaped." }
+    : { failed: "outside", passed: "inside", title: "cap violations",
+        note: "Link checks outside the robot-clock cap cone, not incidents." };
+}
+
 export function createUi(handlers, colorOf) {
   let scene = { robots: [], cells: [] };
   let selected = null;
@@ -142,12 +151,13 @@ export function createUi(handlers, colorOf) {
 
   function updateClaim(frame) {
     const { metrics, violations } = frame;
+    const words = claimWords(scene.claim_check);
     write(el("violations"), count.format(metrics.violations));
     write(el("checked"), count.format(metrics.checked));
     write(el("margin"), metrics.worst_margin_mm == null ? "–" : length(metrics.worst_margin_mm));
     write(el("unchecked"), count.format(metrics.unchecked));
-    write(el("cap-bounds"), `${count.format(metrics.cap_passed)} inside · ${count.format(metrics.cap_uncertain)} uncertain`);
-    write(el("belief"), `${count.format(metrics.belief_violations)} outside · ${count.format(metrics.belief_uncertain)} uncertain · ${count.format(metrics.belief_passed)} inside`);
+    write(el("cap-bounds"), `${count.format(metrics.cap_passed)} ${words.passed} · ${count.format(metrics.cap_uncertain)} uncertain`);
+    write(el("belief"), `${count.format(metrics.belief_violations)} ${words.failed} · ${count.format(metrics.belief_uncertain)} uncertain · ${count.format(metrics.belief_passed)} ${words.passed}`);
     const fresh = violations.filter(v => !announced.has(`${v.viewer}/${v.robot}/${v.link}`));
     for (const v of fresh) announced.add(`${v.viewer}/${v.robot}/${v.link}`);
     if (fresh.length) write(el("announcements"), fresh.map(v => `${robotName(v.robot)} ${v.link}: cap failure in ${robotName(v.viewer)}'s view`).join(". "));
@@ -195,9 +205,14 @@ export function createUi(handlers, colorOf) {
     // Rebuilds what depends on the bridge's hello.
     setScene(hello) {
       scene = hello;
+      const words = claimWords(hello.claim_check);
+      write(el("claim-title"), words.title);
+      write(el("claim-note"), `${words.note} Only states appearing in a view are checked; states held between views can be missed.`);
       write(el("intro-check"), hello.recorded
-        ? "This replay shows checks from the recorded run."
-        : "The bridge checks the claim as ground truth arrives.");
+        ? (hello.claim_check === "golf_displacement"
+          ? "This replay shows golf displacement checks from the recorded run."
+          : "This replay shows legacy capsule checks from the recorded run.")
+        : "Golf checks certified link displacement as ground truth arrives.");
       announced.clear();
       buttons = new Map();
       const list = el("robot-list");

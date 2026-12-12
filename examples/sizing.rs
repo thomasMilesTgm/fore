@@ -323,7 +323,6 @@ impl Robot {
                 seq: 1,
                 sent_ns,
                 received_ns: sent_ns,
-                capsules: fore::bounds::Capsules::new(),
             });
         }
         let postures = (0..POSTURES)

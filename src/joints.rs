@@ -1,12 +1,10 @@
-//! A robot's joints read from its URDF, and forward kinematics.
+//! A robot's joints read from its URDF, and controller joint limits.
 //!
 //! Lengths are in metres and angles in radians, as in a URDF.
 
 use golf::spaces::Isometry3;
 use golf::spaces::Rotation3;
 use golf::spaces::Vector3;
-
-use crate::wire::Pose;
 
 /// A robot's links and the joints between them.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +195,7 @@ impl Tree {
             .filter(move |joint| joint.parent == link)
     }
 
-    /// How many joints move, which is how many positions [`Tree::link_frames`] takes.
+    /// Number of positions in a wire joint state, including dependent joints.
     pub fn joint_count(&self) -> usize {
         self.joint_count
     }
@@ -246,46 +244,6 @@ impl Tree {
                 }
             })
     }
-
-    /// Each link's frame in the world, in the order of [`Tree::links`], with the root link's frame
-    /// at `base`.
-    ///
-    /// `positions` passes [`Tree::check_positions`].
-    pub fn link_frames(
-        &self,
-        positions: &[f32],
-        base: Isometry3,
-    ) -> Result<Vec<Isometry3>, KinematicsError> {
-        let mut frames = Vec::with_capacity(self.links.len());
-        self.link_frames_into(positions, base, &mut frames)?;
-        Ok(frames)
-    }
-
-    pub fn link_frames_into(
-        &self,
-        positions: &[f32],
-        base: Isometry3,
-        frames: &mut Vec<Isometry3>,
-    ) -> Result<(), KinematicsError> {
-        self.check_positions(positions)?;
-        if !base.is_finite() {
-            return Err(KinematicsError::NotFinite);
-        }
-        frames.clear();
-        self.links.iter().for_each(|link| {
-            frames.push(match &link.joint {
-                None => base,
-                Some(joint) => {
-                    let moved = match &joint.motion {
-                        None => Isometry3::IDENTITY,
-                        Some(motion) => motion.at(f64::from(positions[motion.index])),
-                    };
-                    frames[joint.parent] * joint.origin * moved
-                }
-            });
-        });
-        Ok(())
-    }
 }
 
 impl Motion {
@@ -296,24 +254,6 @@ impl Motion {
     pub fn limits_as_f32(&self) -> (f32, f32) {
         (f32_at_most(self.lower), f32_at_least(self.upper))
     }
-
-    /// The child link's frame at `position`, in its frame at position zero.
-    pub fn at(&self, position: f64) -> Isometry3 {
-        match self.kind {
-            MotionKind::Revolute | MotionKind::Continuous => {
-                Isometry3::from_rotation(Rotation3::from_axis_angle(self.axis, position))
-            }
-            MotionKind::Prismatic => Isometry3::from_translation(self.axis * position),
-        }
-    }
-}
-
-/// The frame of a robot's root link in the world: on the floor at `pose`, `height` above it.
-pub fn base_frame(pose: Pose, height: f64) -> Isometry3 {
-    Isometry3::from_parts(
-        Vector3::new(f64::from(pose.x), f64::from(pose.y), height),
-        Rotation3::from_rotation_z(f64::from(pose.yaw)),
-    )
 }
 
 /// The largest `f32` that is not above `value`.
@@ -480,15 +420,8 @@ fn numbers<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
-    use std::f32::consts::FRAC_PI_3;
-    use std::f32::consts::FRAC_PI_6;
 
     use super::*;
-
-    /// How far a position computed through a few frames of metre-sized links may be from its
-    /// closed form by rounding.
-    const POSITION_ROUNDING: f64 = 1e-12;
 
     /// A shoulder and an elbow turning about Z, with an upper arm 1 m and a forearm 0.5 m long
     /// along X.
@@ -517,119 +450,6 @@ mod tests {
 
     fn tree(urdf: &str) -> Tree {
         Tree::from_urdf(urdf).expect("the test's URDF is well formed")
-    }
-
-    fn origins(tree: &Tree, positions: &[f32], base: Isometry3) -> Vec<Vector3> {
-        tree.link_frames(positions, base)
-            .expect("the test passes one position per joint")
-            .iter()
-            .map(|frame| frame.translation)
-            .collect()
-    }
-
-    fn assert_close(actual: Vector3, expected: Vector3) {
-        assert!(
-            (actual - expected).length() <= POSITION_ROUNDING,
-            "{actual} is not {expected}"
-        );
-    }
-
-    #[test]
-    fn planar_arm_reaches_its_closed_form() {
-        let (shoulder, elbow) = (FRAC_PI_6, FRAC_PI_3);
-        let origins = origins(&tree(PLANAR_ARM), &[shoulder, elbow], Isometry3::IDENTITY);
-        let (first, both) = (f64::from(shoulder), f64::from(shoulder) + f64::from(elbow));
-        let elbow_at = Vector3::new(first.cos(), first.sin(), 0.);
-        let hand_at = elbow_at + 0.5 * Vector3::new(both.cos(), both.sin(), 0.);
-        assert_eq!(origins[0], Vector3::ZERO);
-        assert_eq!(origins[1], Vector3::ZERO);
-        assert_close(origins[2], elbow_at);
-        assert_close(origins[3], hand_at);
-    }
-
-    #[test]
-    fn base_pose_places_and_turns_the_robot() {
-        let pose = Pose {
-            x: 1.,
-            y: 2.,
-            yaw: FRAC_PI_2,
-        };
-        let origins = origins(&tree(PLANAR_ARM), &[0., 0.], base_frame(pose, 0.25));
-        let yaw = f64::from(FRAC_PI_2);
-        let along = Vector3::new(yaw.cos(), yaw.sin(), 0.);
-        assert_eq!(origins[0], Vector3::new(1., 2., 0.25));
-        assert_close(origins[3], Vector3::new(1., 2., 0.25) + 1.5 * along);
-    }
-
-    #[test]
-    fn origin_turns_by_roll_then_pitch_then_yaw_about_fixed_axes() {
-        // Roll and yaw of a quarter turn take the child's Y to the parent's Z. Applied in the
-        // other order they would take it to the parent's −X.
-        let tree = tree(
-            r#"<robot name="turned">
-                 <link name="base"/> <link name="turned"/> <link name="marker"/>
-                 <joint name="turn" type="fixed">
-                   <origin xyz="0 0 0" rpy="1.5707963267948966 0 1.5707963267948966"/>
-                   <parent link="base"/> <child link="turned"/>
-                 </joint>
-                 <joint name="mark" type="fixed">
-                   <origin xyz="0 1 0"/>
-                   <parent link="turned"/> <child link="marker"/>
-                 </joint>
-               </robot>"#,
-        );
-        assert_close(
-            origins(&tree, &[], Isometry3::IDENTITY)[2],
-            Vector3::new(0., 0., 1.),
-        );
-    }
-
-    #[test]
-    fn joint_turns_about_its_axis_in_the_frame_its_origin_turned() {
-        // The origin's roll takes the joint's Z axis to the parent's −Y, about which a quarter
-        // turn takes the parent's X to its Z.
-        let tree = tree(
-            r#"<robot name="rolled">
-                 <link name="base"/> <link name="arm"/> <link name="marker"/>
-                 <joint name="turn" type="revolute">
-                   <origin rpy="1.5707963267948966 0 0"/>
-                   <parent link="base"/> <child link="arm"/>
-                   <axis xyz="0 0 1"/>
-                   <limit lower="-2" upper="2" velocity="1"/>
-                 </joint>
-                 <joint name="mark" type="fixed">
-                   <origin xyz="1 0 0"/>
-                   <parent link="arm"/> <child link="marker"/>
-                 </joint>
-               </robot>"#,
-        );
-        let turn = f64::from(FRAC_PI_2);
-        assert_close(
-            origins(&tree, &[FRAC_PI_2], Isometry3::IDENTITY)[2],
-            Vector3::new(turn.cos(), 0., turn.sin()),
-        );
-    }
-
-    #[test]
-    fn joint_without_an_axis_turns_about_x() {
-        let tree = tree(
-            r#"<robot name="plain">
-                 <link name="base"/> <link name="arm"/> <link name="marker"/>
-                 <joint name="turn" type="revolute">
-                   <parent link="base"/> <child link="arm"/>
-                   <limit lower="-2" upper="2" velocity="1"/>
-                 </joint>
-                 <joint name="mark" type="fixed">
-                   <origin xyz="0 1 0"/>
-                   <parent link="arm"/> <child link="marker"/>
-                 </joint>
-               </robot>"#,
-        );
-        let turn = f64::from(FRAC_PI_2);
-        assert_close(
-            origins(&tree, &[FRAC_PI_2], Isometry3::IDENTITY)[2],
-            Vector3::new(0., turn.cos(), turn.sin()),
-        );
     }
 
     /// Two fingers sliding apart on a palm, and a thumb turning on it. The URDF lists the thumb's
@@ -680,23 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn each_branch_moves_by_its_own_joint() {
-        let thumb = FRAC_PI_2;
-        // Positions in joint order: tip, left, thumb, right.
-        let origins = origins(
-            &tree(HAND),
-            &[1., 0.03125, thumb, 0.015625],
-            Isometry3::IDENTITY,
-        );
-        let thumb = f64::from(thumb);
-        assert_eq!(origins[1], Vector3::new(0., 0.03125, 0.));
-        assert_eq!(origins[2], Vector3::ZERO);
-        // The thumb turns its +Z toward +X.
-        assert_close(origins[3], 0.1 * Vector3::new(thumb.sin(), 0., thumb.cos()));
-        assert_eq!(origins[4], Vector3::new(0., -0.015625, 0.));
-    }
-
-    #[test]
     fn limits_are_read_and_a_continuous_joint_has_none() {
         let tree = tree(HAND);
         let limits = tree
@@ -719,14 +522,14 @@ mod tests {
     fn wrong_number_of_positions_is_refused() {
         let tree = tree(PLANAR_ARM);
         assert!(matches!(
-            tree.link_frames(&[0.; 3], Isometry3::IDENTITY),
+            tree.check_positions(&[0.; 3]),
             Err(KinematicsError::JointCount {
                 expected: 2,
                 got: 3
             })
         ));
         assert!(matches!(
-            tree.link_frames(&[0.], Isometry3::IDENTITY),
+            tree.check_positions(&[0.]),
             Err(KinematicsError::JointCount {
                 expected: 2,
                 got: 1
@@ -751,15 +554,12 @@ mod tests {
         );
         assert!(f64::from(UPPER) > 0.05 && f64::from(LOWER) < -0.3);
         for within in [UPPER, UPPER.next_down(), LOWER, LOWER.next_up()] {
-            assert_eq!(
-                origins(&tree, &[within], Isometry3::IDENTITY)[1],
-                Vector3::new(f64::from(within), 0., 0.)
-            );
+            assert!(tree.check_positions(&[within]).is_ok());
         }
         for beyond in [UPPER.next_up(), LOWER.next_down()] {
             assert!(
                 matches!(
-                    tree.link_frames(&[beyond], Isometry3::IDENTITY),
+                    tree.check_positions(&[beyond]),
                     Err(KinematicsError::OutOfLimits { joint, position })
                         if joint == 0 && position == beyond
                 ),
@@ -786,31 +586,8 @@ mod tests {
     #[test]
     fn continuous_joint_takes_any_finite_position() {
         // Positions in joint order: tip, left, thumb, right.
-        let frames = tree(HAND).link_frames(&[f32::MAX, 0., 0., 0.], Isometry3::IDENTITY);
+        let frames = tree(HAND).check_positions(&[f32::MAX, 0., 0., 0.]);
         assert!(frames.is_ok(), "{frames:?}");
-    }
-
-    #[test]
-    fn positions_and_base_that_are_not_finite_are_refused() {
-        let tree = tree(PLANAR_ARM);
-        let lost = Pose {
-            x: f32::NAN,
-            y: 0.,
-            yaw: 0.,
-        };
-        for (positions, base) in [
-            ([0., f32::NAN], Isometry3::IDENTITY),
-            ([f32::INFINITY, 0.], Isometry3::IDENTITY),
-            ([0., 0.], base_frame(lost, 0.)),
-        ] {
-            assert!(
-                matches!(
-                    tree.link_frames(&positions, base),
-                    Err(KinematicsError::NotFinite)
-                ),
-                "{positions:?} {base:?}"
-            );
-        }
     }
 
     /// A robot of links `a` and `b`, and `c` where a joint names it, with `joints` between them.

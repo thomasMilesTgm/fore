@@ -95,7 +95,6 @@ const metrics = v => object(v) &&
   uint(v.dropped) &&
   uint(v.checked) &&
   uint(v.violations) &&
-  uint(v.centre_line_violations) &&
   uint(v.unchecked) &&
   uint(v.messages_per_s) &&
   uint(v.invalid) &&
@@ -108,6 +107,7 @@ const frame = v => object(v) &&
   metrics(v.metrics) &&
   violations(v.violations);
 const hello = v => object(v) &&
+  (v.claim_check === undefined || v.claim_check === "golf_displacement") &&
   models(v.models) &&
   robots(v.robots) &&
   cells(v.cells) &&

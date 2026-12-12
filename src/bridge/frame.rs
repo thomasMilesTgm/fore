@@ -16,7 +16,7 @@ pub const MAX_DELAY_MS: u32 = 200;
 
 const NS_PER_US: u64 = 1_000;
 const US_PER_MS: f64 = 1e3;
-const MM_PER_M: f64 = 1e3;
+pub(crate) const MM_PER_M: f64 = 1e3;
 const UM_PER_M: f64 = 1e6;
 
 pub fn milliseconds(ns: u64) -> f64 {
@@ -35,6 +35,7 @@ pub struct Hello {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Scene {
+    pub claim_check: &'static str,
     pub models: BTreeMap<&'static str, Model>,
     pub robots: Vec<Robot>,
     pub cells: Vec<Cell>,
@@ -149,7 +150,6 @@ pub struct Metrics {
     pub dropped: u64,
     pub checked: u64,
     pub violations: u64,
-    pub centre_line_violations: u64,
     pub unchecked: u64,
     pub worst_margin_mm: Option<f64>,
     pub messages_per_s: u32,

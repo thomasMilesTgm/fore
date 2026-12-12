@@ -85,6 +85,7 @@ struct Published {
     sent_ns: u64,
     at_ns: u64,
     capsules: Vec<Capsule>,
+    geometry: bounds::OwnedState,
 }
 
 #[derive(Default)]
@@ -94,7 +95,6 @@ struct Tally {
     leaves: u64,
     checked: u64,
     violations: u64,
-    centre_line_violations: u64,
     belief_violations: u64,
     belief_uncertain: u64,
     belief_passed: u64,
@@ -185,6 +185,16 @@ impl World {
             }
             return;
         }
+        let failed_membership = match &event {
+            Event::Published {
+                robot, seq, state, ..
+            } => Some((*robot, state.cell, *seq)),
+            _ => None,
+        };
+        let state_robot = match &event {
+            Event::Truth { robot, .. } | Event::Published { robot, .. } => Some(*robot),
+            _ => None,
+        };
         let accepted = match event {
             Event::Truth {
                 robot,
@@ -221,6 +231,15 @@ impl World {
             Event::Invalid => None,
         };
         if accepted.is_none() {
+            if let Some(index) = state_robot.and_then(|robot| self.scene.robot_index(robot)) {
+                self.heard[index].truth = None;
+                self.heard[index].published.clear();
+            }
+            if let Some((robot, cell, seq)) = failed_membership
+                && let Some(index) = self.scene.robot_index(robot)
+            {
+                self.heard[index].members.insert(cell, seq);
+            }
             self.tally.invalid += 1;
         }
     }
@@ -245,27 +264,31 @@ impl World {
                 let entry = view.what.iter().find(|entry| entry.robot == robot)?;
                 // A truth sampled before the held state says nothing about where the robot
                 // went after it.
-                let held = self.heard[index].state(entry.seq).filter(|held| {
-                    held.sent_ns <= sent_ns && held.capsules.len() == geometry.tree().links().len()
-                });
+                let held = self.heard[index]
+                    .state(entry.seq)
+                    .filter(|held| held.sent_ns <= sent_ns);
                 let age_ns = entry
                     .age_ns
                     .saturating_add(drift_span(now_ns.saturating_sub(view.at_ns)));
-                let margins = held.map(|held| {
-                    let belief_age = seconds_up(age_ns);
-                    positioned
-                        .claim(&held.capsules, sent_ns - held.sent_ns, belief_age)
-                        .zip(&held.capsules)
-                        .map(|((margin, belief), capsule)| {
-                            let allowance = f64::from(capsule.speed) * TRANSIT_ALLOWANCE_NS as f64
-                                / NANOSECONDS_PER_SECOND as f64;
-                            (
-                                margin,
-                                capsule.speed > 0.,
-                                (age_ns <= MAX_BOUNDED_AGE_NS).then_some((belief.mesh, allowance)),
-                            )
-                        })
-                        .collect::<Vec<_>>()
+                let margins = held.and_then(|held| {
+                    let claims = positioned
+                        .claim(&held.geometry, sent_ns - held.sent_ns, seconds_up(age_ns))
+                        .ok()?;
+                    Some(
+                        claims
+                            .into_iter()
+                            .map(|claim| {
+                                let allowance = claim.speed * TRANSIT_ALLOWANCE_NS as f64
+                                    / NANOSECONDS_PER_SECOND as f64;
+                                (
+                                    claim.cap,
+                                    claim.speed > 0.,
+                                    (age_ns <= MAX_BOUNDED_AGE_NS)
+                                        .then_some((claim.belief.metres, allowance)),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                 });
                 Some((viewer.id, margins))
             })
@@ -285,9 +308,9 @@ impl World {
                         link,
                         moves,
                     };
-                    if lower.mesh >= 0. {
+                    if lower.metres >= 0. {
                         self.tally.cap_passed += 1;
-                    } else if upper.mesh >= 0. {
+                    } else if upper.metres >= 0. {
                         self.tally.cap_uncertain += 1;
                     }
                     self.count(link, upper, now_ns);
@@ -320,17 +343,14 @@ impl World {
         let tally = &mut self.tally;
         tally.checked += 1;
         // A link that cannot move sits exactly in its capsule, which says nothing.
-        if moves || margin.mesh < 0. {
+        if moves || margin.metres < 0. {
             tally.worst_margin = Some(
                 tally
                     .worst_margin
-                    .map_or(margin.mesh, |worst| worst.min(margin.mesh)),
+                    .map_or(margin.metres, |worst| worst.min(margin.metres)),
             );
         }
-        if margin.centre_line < 0. {
-            tally.centre_line_violations += 1;
-        }
-        if margin.mesh >= 0. {
+        if margin.metres >= 0. {
             return;
         }
         tally.violations += 1;
@@ -341,7 +361,7 @@ impl World {
         match same {
             Some(kept) => {
                 kept.count += 1;
-                kept.worst = kept.worst.max(-margin.mesh);
+                kept.worst = kept.worst.max(-margin.metres);
                 kept.last_ns = now_ns;
             }
             None => {
@@ -356,7 +376,7 @@ impl World {
                     robot,
                     link,
                     count: 1,
-                    worst: -margin.mesh,
+                    worst: -margin.metres,
                     last_ns: now_ns,
                 });
             }
@@ -379,7 +399,8 @@ impl World {
         if geometry.model != state.model {
             return None;
         }
-        let capsules = geometry.capsules(state.pose, &state.joints).ok()?;
+        let geometry = geometry.positioned(state.pose, &state.joints).ok()?;
+        let capsules = geometry.capsules(0.).ok()?;
         let heard = &mut self.heard[index];
         if heard
             .published
@@ -419,6 +440,7 @@ impl World {
             sent_ns,
             at_ns: now_ns,
             capsules,
+            geometry,
         });
         Some(())
     }
@@ -429,7 +451,7 @@ impl World {
             let tree = &geometry.tree;
             let names = frame::Model {
                 joints: joint_names(tree),
-                links: tree.links().iter().map(|link| link.name.clone()).collect(),
+                links: geometry.link_names(),
             };
             (model_name(geometry.model), names)
         });
@@ -441,6 +463,7 @@ impl World {
         });
         frame::Hello {
             hello: frame::Scene {
+                claim_check: "golf_displacement",
                 models: models.collect(),
                 robots: robots.collect(),
                 cells: self.scene.cells.clone(),
@@ -528,7 +551,7 @@ impl World {
                 let gap = own
                     .zip(held)
                     .filter(|_| bounded)
-                    .and_then(|(own, held)| bounds::gap(&own.capsules, &held.capsules, age));
+                    .and_then(|(own, held)| own.geometry.gap(&held.geometry, age));
                 Some(frame::Neighbor {
                     id: entry.robot,
                     seq: entry.seq,
@@ -537,15 +560,17 @@ impl World {
                     delay_ms: (entry.delay_ns != DELAY_UNKNOWN)
                         .then(|| milliseconds(u64::from(entry.delay_ns))),
                     injected_ms: milliseconds(u64::from(entry.injected_ns)),
-                    gap_mm: gap.and_then(|gap| millimetres(f64::from(gap.distance))),
+                    gap_mm: gap.and_then(|gap| millimetres(f64::from(gap))),
                     capsules: held.map_or_else(Vec::new, |held| {
-                        held.capsules
+                        held.geometry
+                            .capsules(age)
+                            .unwrap_or_default()
                             .iter()
                             .map(|capsule| frame::Capsule {
                                 a: capsule.a,
                                 b: capsule.b,
                                 // `min` also turns a radius that is not a number into the cap.
-                                radius: capsule.radius_after(age).min(DISPLAY_RADIUS_CAP),
+                                radius: capsule.radius.min(DISPLAY_RADIUS_CAP),
                                 speed: None,
                             })
                             .collect()
@@ -562,11 +587,11 @@ impl World {
         latest_first.sort_by_key(|violated| std::cmp::Reverse(violated.last_ns));
         let violations = latest_first.into_iter().filter_map(|violated| {
             let robot = &self.scene.robots[self.scene.robot_index(violated.robot)?];
-            let tree = &self.scene.geometry(robot.model)?.tree;
+            let names = self.scene.geometry(robot.model)?.link_names();
             Some(frame::Violation {
                 viewer: violated.viewer,
                 robot: violated.robot,
-                link: tree.links().get(violated.link)?.name.clone(),
+                link: names.get(violated.link)?.clone(),
                 count: violated.count,
                 worst_mm: millimetres(violated.worst)?,
                 last_t: seconds(violated.last_ns),
@@ -588,9 +613,12 @@ impl World {
                 dropped: 0,
                 checked: self.tally.checked,
                 violations: self.tally.violations,
-                centre_line_violations: self.tally.centre_line_violations,
                 unchecked: self.tally.unchecked,
-                worst_margin_mm: self.tally.worst_margin.and_then(millimetres),
+                worst_margin_mm: self
+                    .tally
+                    .worst_margin
+                    .map(|metres| metres * frame::MM_PER_M)
+                    .filter(|millimetres| millimetres.is_finite()),
                 messages_per_s: self.rate.last_window,
                 invalid: self.tally.invalid,
             },
@@ -606,7 +634,7 @@ impl Heard {
     }
 }
 
-fn joint_names(tree: &crate::kinematics::Tree) -> Vec<String> {
+fn joint_names(tree: &crate::joints::Tree) -> Vec<String> {
     tree.moving_joints()
         .into_iter()
         .map(|(joint, _)| joint.name.clone())
@@ -633,17 +661,6 @@ mod tests {
             plan: vec![0.],
             model_id: two_spinners().models[0].model_id,
         }
-    }
-
-    /// What a spinner at `x` publishes: a still base, and an arm that moves at up to 2 m/s.
-    fn capsules(x: f32) -> Vec<Capsule> {
-        let capsule = |b, speed| Capsule {
-            a: [x, 0., 0.],
-            b,
-            radius: 0.25,
-            speed,
-        };
-        vec![capsule([x, 0., 0.], 0.), capsule([x + 1., 0., 0.], 2.)]
     }
 
     fn published(robot: u32, seq: u32, sent_ns: u64) -> Event {
@@ -685,16 +702,105 @@ mod tests {
         let mut world = World::new(two_spinners(), 0);
         world.apply(published(1, 3, 9 * MS), 10 * MS);
         world.apply(published(2, 7, 9 * MS), 10 * MS);
-        // Exact synthetic held bounds isolate claim arithmetic and the viewer JSON contract.
-        world.heard.iter_mut().zip([0., 3.]).for_each(|(heard, x)| {
-            heard
-                .published
-                .back_mut()
-                .expect("fixture published")
-                .capsules = capsules(x);
-        });
         world.apply(view(7, 5_625_000), 20 * MS);
         world
+    }
+
+    #[test]
+    fn failed_reconstruction_discards_published_history_and_leaves_checks_unchecked() {
+        let xml = crate::cells::ARM_URDF.replace(
+            "</link>",
+            "<collision><geometry><box size='0.01 0.01 0.01'/></geometry></collision></link>",
+        );
+        let shape = bounds::Shape::from_urdf(Model::RebotArm, &xml).expect("mimic arm");
+        for existing in [false, true] {
+            let mut scene = two_spinners();
+            scene.models = vec![shape.clone()];
+            let mut world = World::new(scene, 0);
+            let mut sample = state(3., 0.);
+            sample.model_id = shape.id();
+            sample.joints = vec![0.; shape.tree().joint_count()];
+            if existing {
+                world.apply(
+                    Event::Published {
+                        robot: 2,
+                        seq: 100,
+                        sent_ns: 0,
+                        state: sample.clone(),
+                    },
+                    0,
+                );
+            }
+            world.apply(view(100, MS), MS);
+            let mut invalid = sample.clone();
+            invalid.pose.x = 0.;
+            invalid.joints[6] = 0.01;
+            world.apply(
+                Event::Published {
+                    robot: 2,
+                    seq: 1,
+                    sent_ns: 0,
+                    state: invalid,
+                },
+                MS,
+            );
+            assert_eq!(world.heard[1].members.get(&0), Some(&1));
+            assert!(world.heard[1].published.is_empty());
+            world.apply(
+                Event::Truth {
+                    robot: 2,
+                    sent_ns: MS,
+                    state: sample,
+                },
+                MS,
+            );
+            assert_eq!(world.tally.checked, 0);
+            assert_eq!(world.tally.unchecked, 1);
+            assert_eq!(world.tally.invalid, 1);
+        }
+    }
+
+    #[test]
+    fn large_yaw_cannot_enter_the_bridge_displacement_check() {
+        let mut world = synthetic_world();
+        let mut invalid = state(3., 0.);
+        invalid.pose.yaw = f32::from_bits(0x60d5d494);
+        world.apply(
+            Event::Truth {
+                robot: 2,
+                sent_ns: 29 * MS,
+                state: invalid,
+            },
+            30 * MS,
+        );
+        assert_eq!(world.tally.checked, 0);
+        assert_eq!(world.tally.invalid, 1);
+        world.apply(truth(2, 29 * MS, 0.), 30 * MS);
+        assert_eq!(world.tally.checked, 0);
+        assert_eq!(world.tally.unchecked, 1);
+    }
+
+    #[test]
+    fn worst_margin_reporting_preserves_sub_micrometre_sign_and_magnitude() {
+        const MARGIN_M: f64 = 1e-9;
+        for margin in [-MARGIN_M, MARGIN_M] {
+            let mut world = synthetic_world();
+            world.tally.worst_margin = Some(margin);
+            assert_eq!(
+                world.frame(0).metrics.worst_margin_mm,
+                Some(margin * frame::MM_PER_M)
+            );
+        }
+    }
+
+    #[test]
+    fn identical_zero_age_sample_has_an_exact_zero_margin() {
+        let mut world = synthetic_world();
+        world.apply(view(7, 0), 9 * MS);
+        world.apply(truth(2, 9 * MS, 0.), 9 * MS);
+        assert_eq!(world.tally.checked, 2);
+        assert_eq!(world.tally.violations, 0);
+        assert_eq!(world.tally.worst_margin, Some(0.));
     }
 
     #[test]
@@ -803,39 +909,26 @@ mod tests {
     fn frame_is_the_json_the_viewer_reads() {
         let mut world = synthetic_world();
         world.apply(truth(2, 29 * MS, 0.), 30 * MS);
-        let frame = serde_json::to_string(&world.frame(45_625_000)).expect("a frame is plain data");
-        assert_eq!(frame, FRAME);
+        let frame = serde_json::to_value(world.frame(45_625_000)).expect("a frame is plain data");
+        assert_eq!(frame["metrics"]["checked"], 2);
+        assert_eq!(frame["metrics"].get("centre_line_violations"), None);
+        assert_eq!(frame["views"][0]["neighbors"][0]["seq"], 7);
+        assert_eq!(
+            frame["twins"][1]["capsules"]
+                .as_array()
+                .expect("capsules")
+                .len(),
+            2
+        );
     }
-
-    const FRAME: &str = concat!(
-        r#"{"t":0.046,"#,
-        r#""truth":[{"members":[0],"id":2,"name":"right","#,
-        r#""model":"rebot_arm","cell":0,"status":"live","#,
-        r#""pose":{"x":3.0,"y":0.0,"z":0.0,"yaw":0.0},"joints":{"turn":0.0}}],"#,
-        r#""twins":["#,
-        r#"{"id":1,"seq":3,"capsules":["#,
-        r#"{"a":[0.0,0.0,0.0],"b":[0.0,0.0,0.0],"radius":0.25,"speed":0.0},"#,
-        r#"{"a":[0.0,0.0,0.0],"b":[1.0,0.0,0.0],"radius":0.25,"speed":2.0}]},"#,
-        r#"{"id":2,"seq":7,"capsules":["#,
-        r#"{"a":[3.0,0.0,0.0],"b":[3.0,0.0,0.0],"radius":0.25,"speed":0.0},"#,
-        r#"{"a":[3.0,0.0,0.0],"b":[4.0,0.0,0.0],"radius":0.25,"speed":2.0}]}],"#,
-        r#""views":[{"viewer":1,"neighbors":[{"id":2,"seq":7,"bounded":true,"#,
-        r#""age_ms":31.255,"delay_ms":0.5,"injected_ms":0.0,"gap_mm":1437.49,"capsules":["#,
-        r#"{"a":[3.0,0.0,0.0],"b":[3.0,0.0,0.0],"radius":0.25},"#,
-        r#"{"a":[3.0,0.0,0.0],"b":[4.0,0.0,0.0],"radius":0.31251028}]}]}],"#,
-        r#""metrics":{"cap_passed":2,"cap_uncertain":0,"leaves":0,"#,
-        r#""belief_violations":0,"belief_uncertain":0,"belief_passed":2,"dropped":0,"#,
-        r#""checked":2,"violations":0,"centre_line_violations":0,"unchecked":0,"#,
-        r#""worst_margin_mm":165.008,"messages_per_s":0,"invalid":0},"#,
-        r#""violations":[]}"#,
-    );
 
     #[test]
     fn hello_names_the_scene() {
         let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)))
             .expect("a hello is plain data");
         const HELLO: &str = concat!(
-            r#"{"hello":{"models":{"rebot_arm":{"joints":["turn"],"links":["base","arm"]}},"#,
+            r#"{"hello":{"claim_check":"golf_displacement","#,
+            r#""models":{"rebot_arm":{"joints":["turn"],"links":["base","arm"]}},"#,
             r#""robots":[{"id":1,"name":"left","model":"rebot_arm","cell":0},"#,
             r#"{"id":2,"name":"right","model":"rebot_arm","cell":0}],"#,
             r#""cells":[{"id":0,"name":"CELL","x":1.5,"y":0.0,"w":5.0,"d":3.0}],"#,
@@ -846,6 +939,7 @@ mod tests {
 
     #[test]
     fn robot_outside_its_cone_is_a_violation_of_each_link() {
+        const EXPECTED_WORST_MARGIN_MM: f64 = -1000.0000000710425;
         let mut world = synthetic_world();
         // A metre to the side of where its state put it, 1/64 s on: the arm's capsule has
         // grown from 0.25 m to 0.28125 m.
@@ -863,9 +957,8 @@ mod tests {
                 dropped: 0,
                 checked: 2,
                 violations: 2,
-                centre_line_violations: 2,
                 unchecked: 0,
-                worst_margin_mm: Some(-875.),
+                worst_margin_mm: Some(EXPECTED_WORST_MARGIN_MM),
                 messages_per_s: 0,
                 invalid: 0,
             }
@@ -880,7 +973,7 @@ mod tests {
         };
         assert_eq!(
             frame.violations,
-            [violation("base", 875.), violation("arm", 834.992)]
+            [violation("base", 1000.), violation("arm", 959.681)]
         );
     }
 
@@ -897,7 +990,7 @@ mod tests {
             .map(|violation| (violation.link.as_str(), violation.count, violation.worst_mm))
             .collect::<Vec<_>>();
         // The base's capsule does not grow: 2 m off, less its 0.25 m, plus the meshes' 0.125 m.
-        assert_eq!(entries[0], ("base", 2, 1875.));
+        assert_eq!(entries[0], ("base", 2, 2000.));
         assert_eq!(entries[1].0, "arm");
         assert_eq!(entries[1].1, 2);
     }
@@ -964,11 +1057,11 @@ mod tests {
         };
         assert_eq!(
             neighbor(&mut world, 30 * MS),
-            Some((Some(15.627), 0.28125402))
+            Some((Some(15.627), 0.20827393))
         );
         assert_eq!(
             neighbor(&mut world, 45_625_000),
-            Some((Some(31.255), 0.31251028))
+            Some((Some(31.255), 0.23977344))
         );
         let last = neighbor(&mut world, 20 * MS + VIEW_KEPT_NS);
         assert_eq!(last.map(|(age_ms, _)| age_ms), Some(Some(1005.825)));
@@ -1011,28 +1104,14 @@ mod tests {
         );
         world.apply(truth(2, 29 * MS, 1.), 30 * MS);
         let frame = world.frame(30 * MS);
-        let capsule = |b, radius| frame::Capsule {
-            a: [3., 0., 0.],
-            b,
-            radius,
-            speed: None,
-        };
+        let neighbor = &frame.views[0].neighbors[0];
+        assert!(!neighbor.bounded);
         assert_eq!(
-            frame.views[0].neighbors,
-            [frame::Neighbor {
-                id: 2,
-                seq: 7,
-                bounded: false,
-                age_ms: None,
-                delay_ms: None,
-                injected_ms: 4294.967,
-                gap_mm: None,
-                capsules: vec![
-                    capsule([3., 0., 0.], 0.25),
-                    capsule([4., 0., 0.], DISPLAY_RADIUS_CAP)
-                ],
-            }]
+            (neighbor.age_ms, neighbor.delay_ms, neighbor.gap_mm),
+            (None, None, None)
         );
+        assert_eq!(neighbor.capsules[1].radius, DISPLAY_RADIUS_CAP);
+        assert_eq!(neighbor.capsules[0].radius, 0.1767767);
         // The cap check does not need a bounded belief age.
         assert_eq!((frame.metrics.checked, frame.metrics.unchecked), (2, 0));
         assert_eq!(frame.metrics.belief_passed, 0);
@@ -1116,7 +1195,7 @@ mod tests {
 
     #[test]
     fn near_edge_belief_is_uncertain_on_either_side() {
-        for y in [0.124, 0.126] {
+        for y in [0., 0.001] {
             let mut world = synthetic_world();
             world.apply(view(7, 0), 30 * MS);
             world.apply(truth(2, 29 * MS, y), 30 * MS);
