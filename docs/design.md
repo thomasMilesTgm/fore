@@ -368,6 +368,31 @@ bridge rounds it, holds it within 0 to 200 ms, and sends a set-delay message to 
 robot's states come from (or the one given with `--robot`). A message it cannot read is answered
 with `{ "error": "…" }`.
 
+## Recording and replay
+
+`--record FILE` writes gzip JSON lines: the WebSocket hello, then retained WebSocket frames.
+There is no separate recording schema. `--record-hz N` retains at most N frames per second on
+fixed beats (1–20, default 20), without slowing viewing or claim checks. The first frame is
+retained; late frames advance to the next beat without duplicates. Ctrl-C or SIGTERM finishes
+the gzip trailer before copying the file.
+
+While recording, the bridge rounds display floats before broadcasting and writing: metres,
+radians and speeds to three decimals; fields ending in `_ms` or `_mm` to one decimal; `t` and
+`last_t` in seconds to four decimals (0.1 ms). Rounding is nearest, half away from zero. Integer
+counts and IDs and the hello are unchanged. Rounding never enters the claim checker. Recorded
+counters are its original results; rounded pictures are not fresh containment certificates.
+
+`--replay FILE` needs no models or robot network. It sends the stored hello with the additive
+`recorded: true` flag, then exact stored frames using their timestamp differences. It loops with
+the last frame held for the last sample interval (50 ms for one frame). Commands are refused
+with `{"error":"recorded run"}`. The viewer disables the delay slider.
+
+The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
+bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
+limit decoded files to 256 MiB. The committed demo should stay below about 5 MB gzip.
+Without meshes, robots are solid published capsules in world coordinates: the latest published
+twins. The claim results still come from the recorded bridge checks.
+
 ## The claim check
 
 The bridge makes two checks when ground truth arrives. Both cover only a published state

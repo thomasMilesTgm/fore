@@ -155,11 +155,11 @@ scripts/viewer                # the robots on the QNX nodes, heard on 172.31.1.1
 Open the address it prints (`http://localhost:8123/`). Ctrl-C stops both. The page does not work
 when opened as a file.
 
-- It needs the robot models, which are downloaded from their own projects and are not part of
+- Live mode fetches the robot models, which are downloaded from their own projects and are not part of
   this repository. `scripts/viewer` fetches them on its first run (about 74 MB into `models/`,
   with `scripts/fetch-models`).
 - The first run also builds the bridge, which takes a few minutes.
-- The page loads its 3D libraries and fonts from a CDN, so it needs an internet connection.
+- The page includes its 3D libraries locally and uses system fonts; replay needs no CDN.
 - `--port` and `--ws-port` move the page and the WebSocket off 8123 and 8124, `--interface` names
   another host address on the robots' network, and `--fault 2` with `--simulate` makes robot 2
   break its speed cap, so that the claim check can be seen to fail. `scripts/viewer --help` lists
@@ -171,3 +171,42 @@ robot's injected delay. `0` returns to ground truth. The address takes `?select=
 `&delay=120`, `&twins`, `&follow` and `&cam=x,y,z,tx,ty,tz` to start in a given view.
 
 The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- --help`.
+
+
+### Record and replay
+
+Record on the host while the robots run on the two QNX VMs:
+
+```bash
+cargo run --features bridge --bin fore-bridge -- --record /tmp/demo.jsonl.gz --record-hz 10
+```
+
+Ctrl-C finishes the gzip file. For testing add `--simulate`; do not commit that as the live demo.
+`--record-hz` accepts 1 through 20, defaults to 20, and only decimates the file. It contains the
+hello and exact served frame text for each retained timestamp. Display rounding is described in
+[design.md](docs/design.md#recording-and-replay). Keep the committed recording below about 5 MB.
+
+Play without building a bridge, fetching models or contacting the VMs (Python 3 only):
+
+```bash
+scripts/viewer --replay /tmp/demo.jsonl.gz
+```
+
+Open the printed address. The launcher serves that one file without copying it into the repository.
+The page has play/pause, scrubbing and speed controls; the delay slider is disabled.
+To replay over the normal WebSocket instead:
+
+```bash
+cargo run --features bridge --bin fore-bridge -- --replay /tmp/demo.jsonl.gz
+python3 scripts/viewer-server.py 8123 viewer ""
+```
+
+Open `http://localhost:8123/`. Bridge replay loops in real time and needs no models. The page uses
+meshes when available, otherwise solid published capsules. These show the latest published twin,
+not a reconstructed ground-truth mesh. Cones, fog and recorded claim counts remain.
+
+The Pages workflow deploys `viewer/`, including `vendor/` and `recordings/`, excluding the models
+symlink. Once Pages is enabled, a push to main publishes it. Hosted pages default to
+`recordings/demo.jsonl.gz`; local pages default to the bridge. Asset paths work under `/fore/`.
+An explicit `?replay=recordings/other.jsonl.gz` selects another recording. Hosted model fetching
+uses one switch, `HOSTED_MESHES` in `viewer/robots.js`, off by default. No upstream URL is configured.

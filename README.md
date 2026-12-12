@@ -105,7 +105,17 @@ table.
 `fore` targets QNX OS 8.0 on x86_64, running in QEMU. See [SETUP.md](SETUP.md) for build and run
 instructions.
 
-<!-- TODO: zero-setup replay of a recorded run -->
+Play the demo with Python 3 only:
+
+```bash
+scripts/viewer --replay viewer/recordings/demo.jsonl.gz
+```
+
+Open the printed URL. The included demo recording is of a live run on two QNX VMs. Playback has
+pause, scrubbing and 0.5×/1×/2× speed. Without meshes it draws published capsules. No QNX, Rust or bridge is needed.
+
+Hosted preview (available once Pages is enabled):
+[Try Fore!](https://thomasmilestgm.github.io/fore/).
 
 ## What's real and what isn't
 
