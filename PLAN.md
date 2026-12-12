@@ -68,7 +68,8 @@ Each one ends with something that runs, committed.
 
 ### M1: two arms, live (Sunday)
 
-- Wire format, `fored` publishing and receiving, capsule cones, `dt` estimation.
+- [x] Wire format (`src/wire.rs`, `docs/wire.md`).
+- [ ] `fored` publishing and receiving, capsule cones, `dt` estimation.
 - `fore-robot` driving one arm per VM.
 - `fore-bridge` feeding the viewer.
 - **Done when:** two VMs run, and the viewer shows ground truth and one arm's view of the other.
