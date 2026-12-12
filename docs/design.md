@@ -7,9 +7,9 @@ robots exchange; this file has everything else two pieces need to agree on.
 
 | Program | Runs on | Job |
 | --- | --- | --- |
-| `fore-robot` | each QNX node | Stand-in for one robot and its controller. Generates motion, reports joint states to `fored` on the node, asks it whether the planned path is clear, and slows or stops if not. |
-| `fored` | each QNX node | The twin daemon for one robot. Turns joint states into capsules, publishes them, tracks neighbors, answers the controller's queries. |
-| `fore-bridge` | Linux host | Passive observer for the demo. Listens to everything, checks the claim, feeds the viewer. |
+| `fore-robot` | each QNX node | Simulates motion, publishes joints, queries clearance. |
+| `fored` | each QNX node | Publishes joints, reconstructs bounds, answers queries. |
+| `fore-bridge` | Linux host | Checks the claim and feeds the viewer. |
 | `viewer/` | browser | Shows ground truth and what any one robot believes. |
 
 One node is one robot: the node plays the companion computer in the robot's cabinet.
@@ -24,16 +24,17 @@ One crate, `fore`. Library modules, each with its own unit tests:
 | `wire` | Messages between robots and their encoding. |
 | `time` | The monotonic clock in nanoseconds. |
 | `kinematics` | A robot's joints read from its URDF, and forward kinematics. |
-| `cone` | Capsules from a pose, how fast each can move, how they grow with age, and the gap between two sets. |
+| `cone` | Pose capsules, speed bounds, age growth and gaps. |
 | `clock` | An upper bound on the age of a neighbor's message, from ping and pong. |
 | `net` | The UDP socket setup the programs share. |
 | `os` | The error type for a failed system call. |
-| `twin` | A robot's capsules from its joints, the neighbor states it holds with their ages, and how clear it is of their cones. |
-| `motion` | The stand-in robots' motion scripts and rate limiter, and the controller's speed rule. |
+| `bounds` | Model identity, registry, pose bounds, clearance and containment. |
+| `twin` | Cached neighbour bounds, their ages and controller answers. |
+| `motion` | Motion scripts, rate limiter and controller speed rule. |
 | `cli` | The command-line options `fored` and `fore-robot` share. |
-| `rt` | Fixed-priority periodic loops. QNX timers, pulses and priorities on QNX; a plain sleep loop elsewhere. |
-| `local` | The query channel between `fore-robot` and `fored`. Native message passing on QNX; a Unix socket elsewhere. |
-| `bridge` | `fore-bridge`'s scene, claim check, the frames it sends the viewer, and its live and simulated sources. Only with the `bridge` feature. |
+| `rt` | Fixed-priority loops: QNX timer pulses, or portable sleeps. |
+| `local` | Controller queries: QNX messages, or Unix sockets. |
+| `bridge` | Scene, claim checks, viewer frames and sources; behind the bridge feature. |
 
 Binaries are in `src/bin/`. `fored` and `fore-robot` build for QNX and for Linux. `fore-bridge` is
 host only and sits behind the `bridge` cargo feature, so its dependencies never reach the QNX build.
@@ -53,8 +54,8 @@ All robot traffic is UDP on the nodes' shared network.
 | States for cell *n* | `239.70.82.(1+n):7400` multicast | `fored` | state | 50 Hz |
 | Ping and pong | unicast to a robot's ping port | `fored` | ping, pong | 1 Hz per neighbor |
 | Injected delay | unicast to a robot's ping port | `fore-bridge` | set-delay | on change |
-| Joint states | `127.0.0.1:7401` | `fore-robot` | state with no capsules | 100 Hz |
-| Ground truth | `239.70.82.250:7402` multicast | `fore-robot` | state with no capsules | 100 Hz |
+| Joint states | `127.0.0.1:7401` | `fore-robot` | state with joints and model id | 100 Hz |
+| Ground truth | `239.70.82.250:7402` multicast | `fore-robot` | joint state | 100 Hz |
 | Views | `239.70.82.251:7403` multicast | `fored` | view | 50 Hz |
 
 Every message is in [`wire.md`](wire.md). Cell A is 0 and cell B is 1.
@@ -78,6 +79,116 @@ the joint state it was computed from. Age then counts from when the joints were 
 
 Every robot publishes to and subscribes to the cells selected by the reach rule below. A fixed
 arm has zero base speed, but its full reach can still touch more than one cell.
+
+### Model identity and receiver requirements
+
+Wire version 2 publishes joint positions, base pose and a 32-byte model id, with the robot id,
+cell, sequence and original joint sample time. Plans and their horizons remain for the controller
+bus; neighbours ignore them. Positions are f32 in URDF joint document order, excluding fixed
+joints. Base pose is x, y and yaw; the model supplies base height.
+
+| Datagram, including the 24-byte FORE header | Version 1 | Version 2 |
+| --- | --- | --- |
+| Arm STATE: 8 joints, 10 internal capsules | 428 bytes | 140 bytes |
+| Humanoid STATE: 23 joints, 24 internal capsules | 996 bytes | 260 bytes |
+| Maximum STATE | 1388 bytes | 460 bytes |
+| Maximum VIEW: 16 references | 412 bytes | 412 bytes |
+
+These sizes exclude transport headers. The STATE layout is 24 bytes of header, 52 bytes of fixed
+fields and 8 bytes per joint (current and planned positions). The exact offsets are in wire.md.
+Version 1 is refused with `unsupported wire version 1`; no old decoder remains.
+VIEW carries neither joints nor capsules. It references the held STATE's robot and sequence with
+its age. The bridge resolves these references against its cache of reconstructed bounds, keeping
+views small. Missing references are unchecked. Browser frames and recordings retain their existing
+capsule schema.
+
+The model id is SHA-256 over this byte sequence, in order:
+
+1. The literal ASCII bytes `fore-model-v1` followed by a zero byte.
+2. The URDF byte length as little-endian u64, then the exact UTF-8 URDF bytes, including whitespace.
+3. Base height as little-endian IEEE 754 f32, then the geometry table entry count as little-endian
+  u64.
+4. Each entry in table order: link-name UTF-8 byte length as little-endian u64, the name bytes,
+   radius and extent as little-endian f32, then a one-byte tip-present flag (0 or 1).
+   A present tip adds x, y, z as little-endian f32.
+5. Base linear speed, base turn rate and joint turn rate caps, in that order, as little-endian f64.
+
+The table is `cone::Sizes::of(model)` and the caps are `cone::Limits::of(model)`. The URDF includes
+joint order, origins, axes, limits and velocities. Mesh files are not hashed: bounds use the tables,
+not mesh loading. The hash encoding domain must change if the bounds semantics change. Identical
+kinematics extracted into a different URDF still has a different id. The one-byte model family tag
+is only a label and never establishes identity.
+
+Every daemon loads both demo models at startup into a registry keyed by this hash. `--urdf` supplies
+its own model; `--arm-urdf` and `--humanoid-urdf` supply the other models. Defaults are the fetched
+files under models/ on the host and `/data/ReBot_Arm_DM.urdf` and `/data/rpo.urdf` on QNX.
+The bridge loads the same files through its existing two URDF options. `scripts/demo` passes both
+paths and deploys both URDFs. Startup fails if a required model cannot be read or its table does
+not match. Receivers need these exact URDF bytes, tables, caps and matching bounds semantics.
+
+An unknown id increments `unknown_model` and discards incompatible geometry and clock bounds.
+The daemon retains or creates an untrusted neighbour, including its heard-cell membership.
+Controller queries answer `Untrusted`, so the robot holds position. A later known state recovers
+only after a usable clock bound arrives. Only legitimate departure removes this marker.
+The bridge discards incompatible truth and published history and counts those checks as unchecked.
+Known states with invalid joints are refused.
+
+One ingest worker receives from both network sockets. It processes STATE and LEAVE in receive
+order, completing admission, preparation and commit before receiving the next packet. Admission
+rejects self packets and duplicates before reconstruction; duplicates still add heard-cell
+membership. Admission records a new neighbour and its heard cell immediately as an untrusted
+marker. Immutable models and the worker's reusable frame buffers reconstruct sample-time
+capsules outside all locks used by the query server, controller and publisher. No revision or
+revalidation is needed. The worker also retires cells the publisher has left. Original sample
+and receive times are preserved.
+
+The table has 80 lightweight records for clocks and membership, but only 16 preallocated
+publisher queues of 128 states. At 64 capsules per state, queue payload reservation is `16 * 128
+* size_of::<Held>()` (about 4.1 MiB on x86_64); the records and current states add less than 0.5
+MiB. Ping-only records take no queue. Startup touches every queue slot before any sockets open.
+Departure returns its cleared queue to the pool without freeing it. Saturation keeps old bounds
+and their growing ages; an unlisted publisher makes queries untrusted. Capsule values and query
+snapshots are bounded; replacing them never invokes the allocator. Query geometry uses a
+reusable frame buffer. Model loading rejects more than 64 links. `examples/ingest_capacity.rs`
+measures full queues on their first physical writes and after reuse, plus a full snapshot copy.
+The bridge reconstructs published states and truth through the same bounds module.
+Its containment and clearance meanings are unchanged.
+
+Once per second the status line includes held sequences, sample and receive times, delayed-state
+queue lengths, the latest ping/pong exchange, selected clock lead and receive-to-commit delay.
+Ingest duration (admission, reconstruction and commit) and query mutex waits have fixed
+16-bucket counters. The first 15 `*_bins_us`
+counts have inclusive upper bounds 1, 2, 4, ... 16384 microseconds. The last counts all overflow.
+These bounded diagnostics distinguish old samples from conservative clock estimates.
+
+### Compute-only host sizing of the protocol change
+
+Measured on 12 December 2026 with `cargo run --release --example sizing -- ops`, on Linux,
+Ryzen 9 7950X, CPU 1 affinity granted. FIFO priorities were refused. Each query uses eight
+same-model neighbours. Times are mean / p99 in microseconds. This version comparison predates
+the bounded buffers added during review.
+
+| Robot | Version 1 publish | Version 2 publish | Version 1 query | Version 2 query |
+| --- | --- | --- | --- | --- |
+| Arm | 1.2 / 1.8 | 0.5 / 0.7 | 30.5 / 34.2 | 31.3 / 37.0 |
+| Humanoid | 2.9 / 4.1 | 1.0 / 1.4 | 177.0 / 181.4 | 179.1 / 257.9 |
+
+The query still computes the own planned bounds and gaps against cached neighbour bounds; it
+performs no neighbour forward kinematics or model lookup. Mean query times changed by about 2.6%
+and 1.2%; host scheduling particularly affected the humanoid tail. These are compute measurements,
+not a real-time guarantee. Receive-side reconstruction and lock contention are outside these query
+timings.
+`examples/sizing.rs` also reports decode plus reconstruction with reusable buffers. Publishing
+still validates that the pose fits the supported coordinate range, but encodes no capsules.
+
+With the bounded buffers, a repeat on the same host measured the following. Each receive timing
+includes wire decoding and reconstruction, with 100,000 samples per model. Queries still use eight
+same-model neighbours. These are compute-only costs, excluding concurrent traffic and IPC.
+
+| Robot | Receive mean / p99 µs | Query mean / p99 µs |
+| --- | --- | --- |
+| Arm | 0.51 / 0.78 | 31.93 / 38.10 |
+| Humanoid | 1.12 / 1.64 | 180.81 / 194.65 |
 
 ### Robot ids
 
@@ -176,7 +287,7 @@ LEAVEs and ping/pong exchanges through `twin::Neighbours`, including its injecte
   link's child joints, or for a link with none at the tip its size table gives. Forward kinematics
   on the current joint positions places it.
 - The radius is the farthest the link's mesh is from that segment, from the size table, plus 1 µm
-  for rounding, plus the speed times how old the joint positions were when the state was sent.
+  for rounding. Reconstruction uses the sample-time radius; the age bound applies growth later.
 - The speed is a bound on how fast any point of the link's mesh moves, in every pose within the
   joint limits: the base's speed, plus the base's turn rate and each turning joint's rate times the
   farthest the point can be from that axis, plus each sliding joint's speed. A turning joint's rate
@@ -192,7 +303,8 @@ the cone. The claim the demo checks is that the robot is always inside it.
 
 The claim rests on three assumptions: the controller keeps to the caps above, joint positions stay
 within their URDF limits (`fored` refuses a position outside them), and the base moves only in x, y
-and yaw. Capsules are published only within 16 m of the world's origin, where the rounding
+and yaw. State poses are published only when their bounds lie within 16 m of the world's origin,
+where the rounding
 allowance holds.
 
 The size tables are measured from the robots' meshes by `examples/link_radii.rs`. They also give
@@ -250,7 +362,7 @@ The bound holds while all of these do:
   thread starts with.
 - The controller's queries arrive on a second channel by native message passing. The serving
   thread waits at priority 5 and, while it serves a query, runs at the priority of the thread
-  that asked, so a query from the control loop is never held up behind lower-priority work.
+  that asked. Shared locks and resources can still delay it behind lower-priority work.
 - QNX's clock tick is fixed at 1 ms, so periods are whole milliseconds.
 
 On Linux the same code runs with a sleep loop and a Unix socket, for development and tests. It makes
@@ -260,12 +372,23 @@ no timing promise there, and a ticker's priority is ignored.
 
 `fore-robot` asks `fored` one thing: is my planned motion clear of every neighbor's cone?
 
-- Request: the margin wanted, in metres. `fored` refuses one that is negative or not finite.
-- Reply: an answer and the priority the serving thread ran at.
+- Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
+  The model id is the same hash as on the wire and must match the daemon's own robot model.
+  Both joint arrays have 48 fixed slots. IPC version 5 uses a 448-byte native request.
+  The daemon checks this sample directly; arrival on the separate publishing bus is irrelevant.
+- Reply: an answer, readiness, the checked sample sequence and time, and the serving priority.
+  The native reply is 48 bytes. A controller rejects a reply for another sample.
 - The answer is `Measured` (the smallest gap between the robot's own capsules at its planned pose
   and any neighbor's cone, which neighbor it is, and that neighbor's age), `NoNeighbours` (nothing
   heard) or `Untrusted` (a neighbor's age has no bound; it says which neighbor). A measured gap
   is always finite.
+
+The daemon trusts its own controller for the robot's physical state, sample time and plan.
+The controller is already the source of the state the daemon publishes. A hostile controller is
+out of scope. The sequence/time echo correlates a reply with its sample; it does not authenticate
+it. The daemon validates the sample's form: joint counts, finite values, joint limits, coordinate
+range, and a time neither in the future nor older than the 100 ms age bound. It refuses samples
+that fail these checks. Unused joint-array slots are ignored.
 
 The two processes find each other by name, through QNX's name service.
 
@@ -289,8 +412,8 @@ other's margin both hold until one of their cones shrinks. One control step cove
 priority. The gap is as of the instant `fored` takes its copy of the neighbors' states and ages;
 the controller uses it until its next query. `Untrusted` also covers a neighbor whose first state
 is still being held, one whose cone reaches everywhere, more than 16 neighbors, a plan that
-cannot be turned into capsules, and `fored` having no joint state newer than 100 ms. Those last
-two name the robot's own id. `fored` refuses a joint state stamped later than it arrived.
+cannot be turned into capsules, and a query sample older than 100 ms or stamped in the future.
+Those last cases name the robot's own id. The publishing bus still rejects future joint states.
 
 ## Latency control
 
@@ -355,7 +478,8 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
   produced every 20 ms. WebSocket frames remain 20 Hz. `capsules`
   are those of the held state (`seq`) as the bridge heard them, grown to that age, with no
   radius above 4 m; empty where the bridge never heard that state. `bounded` is false and
-  `age_ms` null where the robot has no bound on the age or the age exceeds 10 s. `delay_ms` is null before the first
+  `age_ms` null where the robot has no bound on the age or the age exceeds 10 s. `delay_ms` is null
+  before the first
   ping. `gap_mm` is the smallest gap between the viewer's own latest capsules and that cone,
   negative where they overlap, null where unknown. A neighbor a robot has not heard is absent:
   it is in the fog.
@@ -440,7 +564,7 @@ network. This is ten times the measured 0.2 ms one-way transit; it is an assumpt
 measured guarantee for every packet. Without a transit bound the belief check cannot prove
 the neighbor's claim.
 
-For each link, the belief check multiplies its published speed by 2 ms. A margin less than
+For each link, the belief check multiplies its model speed by 2 ms. A margin less than
 minus that distance is a belief violation. A margin at least that distance is a conditional
 pass. Everything between is uncertain, including a link slightly inside the displayed cone.
 This symmetric band prevents extra truth transit from turning a near-edge result into a
@@ -452,11 +576,12 @@ The cap check still runs for a held state with an unbounded belief age.
 Both checks place the two ends of each true link segment using the same kinematics and size
 tables as fored. Distance to a convex capsule is convex along the segment, so the endpoints
 suffice. Subtracting the table radius certifies the whole enclosing capsule, hence every mesh
-point. The check uses double precision geometry and the published capsules' existing rounding
+point. The check uses double precision geometry and the reconstructed capsules' existing rounding
 allowance. It adds no spatial tolerance to turn an outside result into a pass.
 
 `checked`, `cap_passed`, `cap_uncertain`, `violations`, `centre_line_violations`,
 `worst_margin_mm` and the failure table
-refer to cap checks. They count link checks, not incidents. Worst margins use the upper elapsed-time bound. `belief_passed`,
+refer to cap checks. They count link checks, not incidents. Worst margins use the upper elapsed-time
+bound. `belief_passed`,
 `belief_violations` and `belief_uncertain` count the separate belief results. These are
 observations of this sampled run, not a proof that the claim always holds.

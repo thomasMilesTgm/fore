@@ -393,10 +393,10 @@ impl Robot {
         Ok(())
     }
 
-    fn query(&self) -> anyhow::Result<Answer> {
+    fn query(&self, workspace: &mut fore::bounds::Workspace) -> anyhow::Result<Answer> {
         let joints = self.fresh_joints()?;
         let state = self.body.shape.checked(&joints)?;
-        let planned = self.body.shape.capsules(state.pose, &state.plan)?;
+        let planned = workspace.capsules(&self.body.shape, state.pose, &state.plan)?;
         let snapshot = {
             let mut neighbours = self
                 .neighbours
@@ -538,7 +538,7 @@ fn time_operations_here(bodies: &[Body], op_time: Duration) -> anyhow::Result<Op
             }
             Ok(())
         })?;
-        println!("{}", publish.row("publish (FK, capsules, encode)"));
+        println!("{}", publish.row("publish (validate, encode)"));
         operations.publish.push(publish);
         let bytes = robot.bytes.clone();
         let query_setup = vec![operations.setup[0].clone(), priority(Priority::CONTROL)];
@@ -550,17 +550,30 @@ fn time_operations_here(bodies: &[Body], op_time: Duration) -> anyhow::Result<Op
             Ok(())
         })?;
         println!("{}", decode.row("decode one received state"));
+        let models = fore::bounds::Models::new([body.shape.clone()]);
+        let mut workspace = fore::bounds::Workspace::default();
+        let receive = Timing::of(op_time, &query_setup, |measure| {
+            if measure {
+                let message = Message::decode(black_box(&bytes))?;
+                let wire::Body::State(state) = message.body else {
+                    anyhow::bail!("sizing fixture is not a state");
+                };
+                black_box(workspace.prepare(&models, &state)?);
+            }
+            Ok(())
+        })?;
+        println!("{}", receive.row("receive (decode, reconstruct)"));
         for neighbour in bodies {
             for count in NEIGHBOUR_COUNTS {
                 let mut robot = Robot::new(1, body, neighbour, count)?;
                 robot.advance()?;
                 anyhow::ensure!(
-                    matches!(robot.query()?, Answer::Measured { .. }),
+                    matches!(robot.query(&mut workspace)?, Answer::Measured { .. }),
                     "query fixture must have bounded neighbours"
                 );
                 let query = Timing::of(op_time, &query_setup, |measure| {
                     if measure {
-                        black_box(robot.query()?);
+                        black_box(robot.query(&mut workspace)?);
                     } else {
                         robot.advance()?;
                     }
@@ -718,6 +731,7 @@ fn run_trial(
                 scope.spawn(move || -> anyhow::Result<Trial> {
                     // Dropping either channel on error releases the coordinator or waiting worker.
                     let mut guard = CancelOnDrop(Some(cancelled));
+                    let mut workspace = fore::bounds::Workspace::default();
                     let mut fleet = (0..robots)
                         .map(|id| {
                             anyhow::ensure!(!cancelled.load(Ordering::Acquire), "trial cancelled");
@@ -762,7 +776,7 @@ fn run_trial(
                             if stop_work(cancelled, time::now_ns() - started_ns, budget_ns) {
                                 break;
                             }
-                            black_box(robot.query()?);
+                            black_box(robot.query(&mut workspace)?);
                         }
                         let work_ns = time::now_ns() - started_ns;
                         result.worst_ns = result.worst_ns.max(work_ns);
