@@ -1,0 +1,344 @@
+# Design
+
+How the pieces of `fore` fit together. [`wire.md`](wire.md) has the byte layout of the messages
+robots exchange; this file has everything else two pieces need to agree on.
+
+## Processes
+
+| Program | Runs on | Job |
+| --- | --- | --- |
+| `fore-robot` | each QNX node | Stand-in for one robot and its controller. Generates motion, reports joint states to `fored` on the node, asks it whether the planned path is clear, and slows or stops if not. |
+| `fored` | each QNX node | The twin daemon for one robot. Turns joint states into capsules, publishes them, tracks neighbors, answers the controller's queries. |
+| `fore-bridge` | Linux host | Passive observer for the demo. Listens to everything, checks the claim, feeds the viewer. |
+| `viewer/` | browser | Shows ground truth and what any one robot believes. |
+
+One node is one robot: the node plays the companion computer in the robot's cabinet.
+
+## Crate layout
+
+One crate, `fore`. Library modules, each with its own unit tests:
+
+| Module | Holds |
+| --- | --- |
+| `wire` | Messages between robots and their encoding. |
+| `time` | The monotonic clock in nanoseconds. |
+| `kinematics` | A robot's joints read from its URDF, and forward kinematics. |
+| `cone` | Capsules from a pose, how fast each can move, how they grow with age, and the gap between two sets. |
+| `clock` | An upper bound on the age of a neighbor's message, from ping and pong. |
+| `net` | The UDP socket setup the programs share. |
+| `os` | The error type for a failed system call. |
+| `twin` | A robot's capsules from its joints, the neighbor states it holds with their ages, and how clear it is of their cones. |
+| `motion` | The stand-in robots' motion scripts and rate limiter, and the controller's speed rule. |
+| `cli` | The command-line options `fored` and `fore-robot` share. |
+| `rt` | Fixed-priority periodic loops. QNX timers, pulses and priorities on QNX; a plain sleep loop elsewhere. |
+| `local` | The query channel between `fore-robot` and `fored`. Native message passing on QNX; a Unix socket elsewhere. |
+| `bridge` | `fore-bridge`'s scene, claim check, the frames it sends the viewer, and its live and simulated sources. Only with the `bridge` feature. |
+
+Binaries are in `src/bin/`. `fored` and `fore-robot` build for QNX and for Linux. `fore-bridge` is
+host only and sits behind the `bridge` cargo feature, so its dependencies never reach the QNX build.
+
+Everything specific to QNX is behind `cfg(target_os = "qnx")` in `rt` and `local`, with the kernel
+declarations the `libc` crate lacks or gets wrong in the private `qnx_sys`. The rest is
+portable, so the logic is tested on the host with `cargo test`.
+
+Errors: `thiserror` enums in the library, `anyhow` in the binaries.
+
+## Network
+
+All robot traffic is UDP on the nodes' shared network.
+
+| What | Address | Sent by | Message | Rate |
+| --- | --- | --- | --- | --- |
+| States for cell *n* | `239.70.82.(1+n):7400` multicast | `fored` | state | 50 Hz |
+| Ping and pong | unicast to a robot's ping port | `fored` | ping, pong | 1 Hz per neighbor |
+| Injected delay | unicast to a robot's ping port | `fore-bridge` | set-delay | on change |
+| Joint states | `127.0.0.1:7401` | `fore-robot` | state with no capsules | 100 Hz |
+| Ground truth | `239.70.82.250:7402` multicast | `fore-robot` | state with no capsules | 100 Hz |
+| Views | `239.70.82.251:7403` multicast | `fored` | view | 20 Hz |
+
+Every message is in [`wire.md`](wire.md). Cell A is 0 and cell B is 1.
+
+A `fored` alone on its node uses one socket on `:7400` for everything, and that is its ping port.
+Where several share a node, each still hears the cell's states on `:7400`, but a datagram sent to
+one robot would reach only one of them, so each takes pings, pongs and set-delay on a port of its
+own (`--port`). A `fored` sends everything from its ping port, states included, so a neighbor
+learns where to ping from the states it hears; `--peer` names robots to ping before they are
+heard. The joint-state socket is bound to `127.0.0.1` only. A robot hears its own states and drops
+them by id.
+
+Joint states stand in for the robot's bus. The same message goes to the ground-truth group, which is
+demo instrumentation: the viewer and the claim check read it, and no robot does. Views are
+instrumentation too: each lists the neighbor states the robot holds and the age it takes each to be.
+
+`fore-robot` and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
+the joint state it was computed from. Age then counts from when the joints were sampled.
+
+A robot subscribes to the cell groups its query region touches. For an arm that is its own cell. The
+humanoid subscribes to the cell it is in and the one it is walking toward.
+
+### Robot ids
+
+| Id | Robot | Model | Cell | Base (x, y, yaw) |
+| --- | --- | --- | --- | --- |
+| 1 | arm-a1 | reBot arm | A | −1.7, 0, 0 |
+| 2 | arm-a2 | reBot arm | A | −0.9, 0, π |
+| 3 | arm-b1 | reBot arm | B | 0.9, 0, 0 |
+| 4 | arm-b2 | reBot arm | B | 1.7, 0, π |
+| 10 | humanoid-1 | roboto_origin humanoid | A, then B | walks y = −0.8 between x = −2.5 and 2.5 |
+
+Each program takes these on its command line; nothing is discovered centrally.
+
+## Capsules and cones
+
+`fored` computes one capsule for every link, the root included: 10 for the arm, 24 for the humanoid.
+
+- The segment starts at the link's origin, which is where its joint is. It ends at the middle of the
+  link's child joints, or for a link with none at the tip its size table gives. Forward kinematics
+  on the current joint positions places it.
+- The radius is the farthest the link's mesh is from that segment, from the size table, plus 1 µm
+  for rounding, plus the speed times how old the joint positions were when the state was sent.
+- The speed is a bound on how fast any point of the link's mesh moves, in every pose within the
+  joint limits: the base's speed, plus the base's turn rate and each turning joint's rate times the
+  farthest the point can be from that axis, plus each sliding joint's speed. A turning joint's rate
+  is the controller's cap for the model or the URDF limit, whichever is lower.
+
+| Model | Joint rate cap | Walking speed | Turn rate | Fastest link |
+| --- | --- | --- | --- | --- |
+| reBot arm | 1 rad/s | none | none | fingers, 3.92 m/s |
+| humanoid | 3 rad/s | 0.5 m/s | 1 rad/s | feet, 10.0 m/s (hands 8.3 m/s) |
+
+A receiver holding a state that is `age` old grows each capsule to `radius + speed × age`. That is
+the cone. The claim the demo checks is that the robot is always inside it.
+
+The claim rests on three assumptions: the controller keeps to the caps above, joint positions stay
+within their URDF limits (`fored` refuses a position outside them), and the base moves only in x, y
+and yaw. Capsules are published only within 16 m of the world's origin, where the rounding
+allowance holds.
+
+The size tables are measured from the robots' meshes by `examples/link_radii.rs`. They also give
+each model's base height above the floor: 0 for the arm, 0.754 m for the humanoid's pelvis.
+
+## Age
+
+`age` is an upper bound on how old a neighbor's state is, on the receiver's clock. It is never
+below the true age.
+
+- Every second each pair of robots exchanges a ping and a pong. The receiver keeps one exchange
+  per neighbor: the time its ping was sent, and the neighbor's `lead`, which is the time the
+  neighbor received the ping less the time it was sent. The neighbor's clock was at most `lead`
+  ahead of the receiver's when the ping left.
+- Since then the two clocks may have drifted apart by `MAX_DRIFT_PPM` (200 parts per million) of
+  the time passed, so the bound grows with the time since the ping:
+
+  `age = (now − sent_ns + lead + drift × |now − ping sent|) / (1 − drift)`, rounded up.
+
+  Dividing by `1 − drift` covers a state sent before the ping.
+- The kept exchange is the one with the smallest `lead`, after adding each one's drift since its
+  ping. A shorter round trip does not make an exchange better.
+- A new exchange also shows the least the neighbor's clock can be ahead: the time the pong was
+  sent less the time it was received. A kept exchange that allows less than that is dropped.
+
+The bound holds while all of these do:
+
+- Over any interval, the times the two clocks count differ by at most `MAX_DRIFT_PPM` of either.
+- A ping's send time is read before it is sent and its receive time after it is received.
+- A state's `sent_ns` is no later than when its joint data was sampled.
+- A pong is matched to a ping this robot sent, and the ping's send time comes from this robot's
+  own record, not from the pong.
+- With no exchange yet, or a state stamped later than the kept exchange allows, the neighbor's
+  cone is unbounded, never age zero. The second case also discards the kept exchange.
+- A neighbor whose `seq` is more than 50 below the last heard has restarted: its estimate and its
+  held states are discarded. One up to 50 below is a late datagram and is dropped.
+- A robot id's clock never jumps forward across a restart. A clock that did would make the kept
+  exchange's `lead` too small; restart detection discards it only on the `seq` falling back.
+- Every time a robot reads its own clock for the table of neighbors is taken no earlier than the
+  latest it has used, so a reading that comes late through a lock never makes an age smaller.
+- Messages are not authenticated: any host on the network can forge a neighbor's states or
+  pongs. That is acceptable on the demo's closed network.
+
+## Publishing on QNX
+
+`fored`'s publish loop is the part that has to be on time.
+
+- A QNX timer delivers a pulse to a channel every 20 ms; the publish thread waits on the channel,
+  kept on one CPU. Nothing keeps other threads off that CPU.
+- The timer's pulses carry priority 50 (`SCHED_FIFO`), and the thread that receives one runs at
+  it. A tick the loop was not waiting for is counted as missed, never delivered late.
+- The robot's control loop runs at priority 40. Everything else runs at 10, the priority a QNX
+  thread starts with.
+- The controller's queries arrive on a second channel by native message passing. The serving
+  thread waits at priority 5 and, while it serves a query, runs at the priority of the thread
+  that asked, so a query from the control loop is never held up behind lower-priority work.
+- QNX's clock tick is fixed at 1 ms, so periods are whole milliseconds.
+
+On Linux the same code runs with a sleep loop and a Unix socket, for development and tests. It makes
+no timing promise there, and a ticker's priority is ignored.
+
+## Queries
+
+`fore-robot` asks `fored` one thing: is my planned motion clear of every neighbor's cone?
+
+- Request: the margin wanted, in metres. `fored` refuses one that is negative or not finite.
+- Reply: an answer and the priority the serving thread ran at.
+- The answer is `Measured` (the smallest gap between the robot's own capsules at its planned pose
+  and any neighbor's cone, which neighbor it is, and that neighbor's age), `NoNeighbours` (nothing
+  heard) or `Untrusted` (a neighbor's age has no bound; it says which neighbor). A measured gap
+  is always finite.
+
+The two processes find each other by name, through QNX's name service.
+
+Every query has a timeout, set when the controller connects. The kernel ends the wait when it
+passes, whether `fored` has yet to receive the query or is still computing the answer: the
+channel is created without `_NTO_CHF_UNBLOCK`, so `fored` cannot hold the controller. If `fored`
+has gone, or has not answered in time, the controller stops the robot: nothing is checking its
+path.
+
+The plan a robot reports is where its joints would be 200 ms from now at full speed. Its base
+is where it is now: the humanoid's walking over those 200 ms, up to 0.1 m and 0.2 rad, is not
+in the planned pose. The controller scales
+its rate caps by the answer: full speed with a gap of 0.15 m or more, none at 0.05 m or less, in
+proportion between; none while untrusted, or when `fored` does not answer within 5 ms. The motion
+script's own clock keeps running, so a robot held back catches up when its script next leads it
+somewhere clear. The rule scales motion away from a neighbor too, so two robots inside each
+other's margin both hold until one of their cones shrinks. One control step covers at most
+20 ms, however late the loop wakes, so a stalled robot never jumps.
+
+`fored` computes the gap on the thread that serves the query, outside any lock, at the caller's
+priority. The gap is as of the instant `fored` takes its copy of the neighbors' states and ages;
+the controller uses it until its next query. `Untrusted` also covers a neighbor whose first state
+is still being held, one whose cone reaches everywhere, more than 16 neighbors, a plan that
+cannot be turned into capsules, and `fored` having no joint state newer than 100 ms. Those last
+two name the robot's own id. `fored` refuses a joint state stamped later than it arrived.
+
+## Latency control
+
+For the demo, `fore-bridge` can tell a `fored` to hold every state it receives for a set time before
+using it. The held state is older when used, so the cone is bigger. It is a control message to the
+robot's ping port, and the viewer labels it as injected delay. The hold is at most 2 s.
+
+## Bridge to viewer
+
+`fore-bridge` serves a WebSocket on `ws://localhost:8124`. It accepts pages served from this
+machine only. On connecting, a client is sent one hello, then one frame 20 times a second.
+
+```json
+{ "hello": {
+    "models": { "rebot_arm": { "joints": ["joint1", "…"], "links": ["base_link", "…"] } },
+    "robots": [ { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0 } ],
+    "cells": [ { "id": 0, "name": "CELL A", "x": -1.3, "y": 0, "w": 1.9, "d": 1.5 } ],
+    "rate_hz": 20, "max_delay_ms": 200, "simulated": false, "fault": null } }
+```
+
+- `models[].joints` is the model's joint order; `links` is the order of a robot's capsules.
+- `cells` are outlines on the floor: centre, size along X (`w`) and along Y (`d`).
+- `simulated` is true under `--simulate`; `fault` is the robot `--fault` named, or null.
+
+```json
+{
+  "t": 12.34,
+  "truth": [
+    { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0, "status": "live",
+      "pose": { "x": -1.7, "y": 0, "z": 0, "yaw": 0 }, "joints": { "joint1": 0.1 } }
+  ],
+  "twins": [
+    { "id": 1, "seq": 420,
+      "capsules": [ { "a": [0, 0, 0], "b": [0, 0, 0.14], "radius": 0.07, "speed": 0 } ] }
+  ],
+  "views": [
+    { "viewer": 1, "neighbors": [
+      { "id": 2, "seq": 417, "bounded": true, "age_ms": 3.1, "delay_ms": 0.4, "injected_ms": 0,
+        "gap_mm": 212.5,
+        "capsules": [ { "a": [0, 0, 0], "b": [0, 0, 0.14], "radius": 0.08 } ] } ] }
+  ],
+  "metrics": { "checked": 18230, "violations": 0, "centre_line_violations": 0, "unchecked": 0,
+               "worst_margin_mm": 1.7, "messages_per_s": 850, "invalid": 0, "dropped": 0,
+               "belief_passed": 17000, "belief_violations": 0, "belief_uncertain": 1230 },
+  "violations": [
+    { "viewer": 1, "robot": 2, "link": "link3", "count": 32, "worst_mm": 9.8, "last_t": 12.3 }
+  ]
+}
+```
+
+- `t` is seconds since the bridge started.
+- `truth` is what the robots are really doing. `cell` is the cell the robot is in now. `status`
+  is `stale` once no ground truth has arrived for 0.5 s; a robot never heard is absent.
+  `pose.z` is the model's base height, so meshes and capsules share one floor. `joints` are in
+  the model's joint order.
+- `twins` is what each robot last published, left out once that is 0.5 s old.
+- `views` is what each robot holds of its neighbors, from its latest view if that is under 1 s
+  old. `age_ms` is the age the view reported plus the time since the view arrived with 200 ppm drift allowance. `capsules`
+  are those of the held state (`seq`) as the bridge heard them, grown to that age, with no
+  radius above 4 m; empty where the bridge never heard that state. `bounded` is false and
+  `age_ms` null where the robot has no bound on the age or the age exceeds 10 s. `delay_ms` is null before the first
+  ping. `gap_mm` is the smallest gap between the viewer's own latest capsules and that cone,
+  negative where they overlap, null where unknown. A neighbor a robot has not heard is absent:
+  it is in the fog.
+- `metrics`: `checked` counts cap link checks; `violations` counts failed mesh containment
+  certificates and `centre_line_violations` failed centre-line checks. `unchecked` counts
+  missing held states or truth predating them. `worst_margin_mm` is the smallest moving-link
+  cap margin (or any negative margin), null before checking. `belief_passed`,
+  `belief_violations` and `belief_uncertain` are separate, as described below.
+  `invalid` counts unusable datagrams. `dropped` counts inputs refused by the bounded bridge
+  queue; these are gaps in observation, never checks that passed.
+- `violations` lists the latest 12 distinct (viewer, robot, link) failures, newest first.
+- Units are metres, radians and milliseconds, in the world frame, Z up. Every number is finite.
+
+The viewer sends `{ "delay": { "robot": 1, "ms": 80 } }` to set a robot's injected delay. The
+bridge rounds it, holds it within 0 to 200 ms, and sends a set-delay message to the address that
+robot's states come from (or the one given with `--robot`). A message it cannot read is answered
+with `{ "error": "…" }`.
+
+## The claim check
+
+The bridge makes two checks when ground truth arrives. Both cover only a published state
+named in another robot's latest view. A state held for less than the 50 ms between views can
+escape checking altogether. The checks cover sampled poses, not continuous motion between
+samples. Missing states and truth sampled before a held state are counted as unchecked.
+A restart more than 50 sequence numbers behind clears that robot's state history. Smaller
+backward steps are dropped as late datagrams. As with fored, this assumes late packets cannot
+masquerade as a new run and that a restart is visible by that sequence rule.
+
+The primary cap check uses the truth sample time minus the held sample time on the robot's clock.
+Let this elapsed time be E, and let d be 200 ppm. It assumes the robot clock's rate relative to
+true elapsed time is within 1 ± d, not merely that two robots' clocks agree. True elapsed time is
+then between E / (1 + d) and E / (1 − d). The lower bound is rounded down and the upper bound up,
+including nanoseconds, seconds and radius growth. A cap PASS requires containment in the cone
+for the lower bound. A VIOLATION requires a failed containment certificate even in the cone for
+the upper bound. A link between those bounds is counted as `cap_uncertain`, never a pass.
+`cap_passed + cap_uncertain + violations = checked`. Centre-line violations use the upper bound.
+
+Neither packet's transit time enters this check. A slower truth packet cannot enlarge its cone,
+and a slower view packet cannot shrink it. A pass certifies containment at this sampled pose
+under the clock-rate, speed-cap, geometry and size-table assumptions. It does not certify that
+a neighbour used sufficient age. A violation means the capsule containment certificate failed;
+the table radius includes empty space, so this alone does not prove a mesh escaped.
+
+The belief check grows the held capsules by the age in the view plus elapsed bridge time,
+with the same 200 ppm allowance on that elapsed time. The difference from the age at truth
+sampling includes truth transit minus view transit. Slower truth makes the cone too large,
+which can hide a failure; slower view makes it too small, which can invent one. We assume
+the magnitude of that transit difference is at most TRANSIT_ALLOWANCE, 2 ms on the demo
+network. This is ten times the measured 0.2 ms one-way transit; it is an assumption, not a
+measured guarantee for every packet. Without a transit bound the belief check cannot prove
+the neighbor's claim.
+
+For each link, the belief check multiplies its published speed by 2 ms. A margin less than
+minus that distance is a belief violation. A margin at least that distance is a conditional
+pass. Everything between is uncertain, including a link slightly inside the displayed cone.
+This symmetric band prevents extra truth transit from turning a near-edge result into a
+pass. Outside the transit assumption either classification can be wrong. Belief failures
+can also come from broken caps or geometry; only with those assumptions established do they
+show an understated age. An age over 10 s is treated as unbounded, with no belief test.
+The cap check still runs for a held state with an unbounded belief age.
+
+Both checks place the two ends of each true link segment using the same kinematics and size
+tables as fored. Distance to a convex capsule is convex along the segment, so the endpoints
+suffice. Subtracting the table radius certifies the whole enclosing capsule, hence every mesh
+point. The check uses double precision geometry and the published capsules' existing rounding
+allowance. It adds no spatial tolerance to turn an outside result into a pass.
+
+`checked`, `cap_passed`, `cap_uncertain`, `violations`, `centre_line_violations`,
+`worst_margin_mm` and the failure table
+refer to cap checks. They count link checks, not incidents. Worst margins use the upper elapsed-time bound. `belief_passed`,
+`belief_violations` and `belief_uncertain` count the separate belief results. These are
+observations of this sampled run, not a proof that the claim always holds.
