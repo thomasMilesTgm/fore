@@ -12,15 +12,15 @@
 # Layouts:
 #   arms   node1 runs arm-a1 and node2 runs arm-a2, facing each other in cell A
 #   five   every robot of docs/design.md: node1 runs cell A's arms and the humanoid, node2
-#          runs cell B's arms. Cell B's arms also hear cell A, where the humanoid publishes
-#          until it hands over to the cell it walks into.
+#          runs cell B's arms. The humanoid joins and leaves cells as it walks.
 #
 # Each robot is one fored and one fore-robot on its node, logging to /data/log/<program>-<id>.log.
 # The logs grow by about 40 MB a day for each robot; start clears them. A robot alone on its
 # node uses the default ports. Robots that share a node get ports of their own, 7500 and 7600
 # plus the robot's id, which is why ids are under 100: a datagram to a port several programs
 # share reaches only one of them. Their fored keep their publish threads on CPUs of their own.
-# Every fored is told where the robots it will hear take pings. start checks that each robot's
+# Initial ping peers come from the home cell; new peers are discovered from their states.
+# start checks that each robot's
 # two programs are running a moment later, and prints the start of their logs if not. Needs the
 # nodes from SETUP.md running (scripts/vm start) and the models from scripts/fetch-models.
 #
@@ -66,9 +66,9 @@ END
         cat <<'END'
 node1 1 rebot-arm 0 - -1.7,0,0 reach 0
 node1 2 rebot-arm 0 - -0.9,0,3.1415927 reach 1
-node1 10 rpo 0 1 -2.5,-0.8,0 walk 0
-node2 3 rebot-arm 1 0 0.9,0,0 reach 2
-node2 4 rebot-arm 1 0 1.7,0,3.1415927 reach 3
+node1 10 rpo 0 - -2.5,-0.8,0 walk 0
+node2 3 rebot-arm 1 - 0.9,0,0 reach 2
+node2 4 rebot-arm 1 - 1.7,0,3.1415927 reach 3
 END
         ;;
     *) die "unknown layout: $1 (the layouts are arms and five)" ;;

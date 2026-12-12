@@ -130,6 +130,11 @@ starts is still running a second later. `FORE_ROBOT_ARGS` passes more options to
 `fore-robot`: `FORE_ROBOT_ARGS=--ignore-twin scripts/demo start five` shows what the twin
 prevents. The logs in `/data/log` grow by about 40 MB a day for each robot.
 
+In layout `five`, robots compute membership from reach. The middle arms span both cells;
+the outer arms use their home cell. The humanoid automatically joins and
+leaves both cells from its sampled base pose. Its daemon's one-second log lists cumulative
+`joins`, `leaves`, and current `cells`. All daemons must use the demo's configured geometry.
+
 To see every message the robots send, decoded, for two seconds on the host:
 
 ```bash
