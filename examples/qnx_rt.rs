@@ -18,11 +18,13 @@ fn main() {
 
 #[cfg(target_os = "qnx")]
 mod qnx {
-    use std::ffi::{c_int, c_void};
+    use std::ffi::c_int;
+    use std::ffi::c_void;
     use std::mem::zeroed;
     use std::ptr::null_mut;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -212,9 +214,18 @@ mod qnx {
                 _pad3: 0,
             };
             let mut id = 0;
-            check("timer_create", timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut id));
-            let tick = libc::timespec { tv_sec: 0, tv_nsec: PERIOD_NS as _ };
-            let spec = Itimerspec { it_value: tick, it_interval: tick };
+            check(
+                "timer_create",
+                timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut id),
+            );
+            let tick = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: PERIOD_NS as _,
+            };
+            let spec = Itimerspec {
+                it_value: tick,
+                it_interval: tick,
+            };
             check("timer_settime", timer_settime(id, 0, &spec, null_mut()));
             let mut pulse = [0u8; 64];
             let wakes: Vec<i64> = (0..cycles)
@@ -290,7 +301,9 @@ mod qnx {
                 &format!("MsgSend round trip, client priority {client_priority}"),
                 times,
             );
-            println!("    server (base priority 10) served these requests at priority {served_at:?}");
+            println!(
+                "    server (base priority 10) served these requests at priority {served_at:?}"
+            );
         }
         unsafe {
             let coid = libc::ConnectAttach(0, 0, chid, libc::_NTO_SIDE_CHANNEL, 0);
