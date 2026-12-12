@@ -8,5 +8,9 @@ pub mod clock;
 pub mod cone;
 pub mod kinematics;
 pub mod net;
+pub mod os;
+#[cfg(target_os = "qnx")]
+mod qnx_sys;
+pub mod rt;
 pub mod time;
 pub mod wire;
