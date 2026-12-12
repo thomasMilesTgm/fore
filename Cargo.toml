@@ -15,6 +15,10 @@ thiserror = "2.0.21"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[[bin]]
+name = "fore-robot"
+path = "src/bin/fore_robot.rs"
+
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
 [profile.release]
 strip = true
