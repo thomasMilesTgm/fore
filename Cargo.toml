@@ -9,7 +9,7 @@ golf = "0.2.0"
 golf_simulation = "0.1.0"
 thiserror = "2.0.21"
 
-[target.'cfg(target_os = "qnx")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
