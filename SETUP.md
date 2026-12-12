@@ -17,6 +17,9 @@ Linux host.
   install the SDP. The steps below assume the default location, `~/qnx800`.
 - **QEMU** (`qemu-system-x86_64`) with KVM access, plus `brctl` (`bridge-utils`), `ifconfig`
   (`net-tools`) and `dnsmasq`, which the SDP's VM scripts call.
+- **bash**, **OpenSSH** (`ssh`, `scp`, `ssh-keygen`), **git** and **python3**, which the scripts in
+  `scripts/` call: `scripts/vm` uses OpenSSH, `scripts/fetch-models` uses git and `scripts/viewer`
+  uses python3 to serve the page. Nothing else has to be installed.
 
 ## 2. Build
 
