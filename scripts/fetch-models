@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Fetch the robot models fore's demo uses into models/ (ignored by git).
+#
+# The models are not part of fore and keep their own licences (CERN-OHL-W-2.0 and the notices
+# inside each directory), so they are downloaded from their projects at pinned commits.
+#
+#   models/rebot_arm   reBot arm B601-DM: URDF, MJCF and meshes
+#   models/rpo         roboto_origin humanoid: URDF, MJCF and meshes
+#
+# Needs git and, unless the models are already up to date, network access.
+#
+#   FORE_MODELS   directory to fetch into instead of models/ (the viewer only looks in models/)
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${FORE_MODELS:-$root/models}
+
+die() { echo "fetch-models: $*" >&2; exit 1; }
+
+# name | repository | commit | path inside the repository
+models=(
+    "rebot_arm|https://github.com/Seeed-Projects/reBot-DevArm.git|afdbca95a088a2510375db7808abb2e0a36ac44b|Rebot_Arm_description/DM"
+    "rpo|https://github.com/Roboparty/roboto_origin.git|d94afba45ef029c5f77a268751ee638cc64c84d0|modules/rpo_description"
+)
+
+work=
+trap '[ -z "$work" ] || rm -rf "$work"' EXIT
+
+[ ! -L "$out" ] || die "models directory must not be a symlink"
+[ ! -d "$out" ] || [ -z "$(find "$out" -type l -print -quit)" ] ||
+    die "models/ contains a symlink"
+mkdir -p "$out"
+for entry in "${models[@]}"; do
+    IFS='|' read -r name repo commit path <<<"$entry"
+    dest=$out/$name
+    if [ -f "$dest/.commit" ] && [ "$(cat "$dest/.commit")" = "$commit" ]; then
+        echo "$name: up to date"
+        continue
+    fi
+    command -v git >/dev/null || die "git not found (it is needed to download the models)"
+    echo "$name: fetching $path from $repo"
+    # Inside the output directory, so that moving the result into place is a rename.
+    work=$(mktemp -d "$out/.fetch.XXXXXX")
+    git -C "$work" init -q
+    git -C "$work" remote add origin "$repo"
+    # Check out only the wanted directory. Written by hand because `git sparse-checkout set
+    # --no-cone` needs git 2.35.
+    git -C "$work" config core.sparseCheckout true
+    mkdir -p "$work/.git/info"
+    echo "/$path/" >"$work/.git/info/sparse-checkout"
+    git -C "$work" fetch -q --depth 1 --filter=blob:none origin "$commit" ||
+        die "could not fetch $repo (this needs network access)"
+    git -C "$work" checkout -q FETCH_HEAD ||
+        die "could not check out $path from $repo (this needs network access)"
+    [ -d "$work/$path" ] || die "$repo at commit $commit has no directory $path"
+    [ -z "$(find "$work/$path" -type l -print -quit)" ] ||
+        die "downloaded model contains a symlink"
+    echo "$commit" >"$work/$path/.commit"
+    rm -rf "$dest"
+    mv "$work/$path" "$dest"
+    rm -rf "$work"
+    work=
+    echo "$name: $(du -sh "$dest" | cut -f1) in $dest"
+done
