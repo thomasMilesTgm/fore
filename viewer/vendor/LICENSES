@@ -1,0 +1,4 @@
+three 0.160.0: MIT, see three/LICENSE.
+urdf-loader 0.12.1: Apache-2.0, see urdf-loader/LICENSE.
+JavaScript files fetched unchanged from https://cdn.jsdelivr.net/npm/ at these pinned versions.
+The urdf-loader npm package omits its licence file; copied from the upstream v0.12.1 tag.
