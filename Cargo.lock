@@ -198,6 +198,7 @@ dependencies = [
  "golf",
  "golf_simulation",
  "libc",
+ "thiserror",
 ]
 
 [[package]]
