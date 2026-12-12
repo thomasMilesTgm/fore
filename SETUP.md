@@ -33,8 +33,10 @@ source ~/qnx800/qnxsdp-env.sh
 cargo qnx-x86          # alias for: cargo build --target x86_64-pc-qnx
 ```
 
-The binary is written to `target/x86_64-pc-qnx/debug/fore`. `cargo qnx-arm` builds for
-`aarch64-unknown-qnx` in the same way.
+Output goes to `target/x86_64-pc-qnx/`. Add `--release` for optimized, stripped binaries.
+`cargo qnx-arm` builds for `aarch64-unknown-qnx` in the same way.
+
+The tests run on the host: `cargo test`.
 
 ## 3. Set up the VM network (once per host boot)
 
@@ -62,35 +64,34 @@ None of this persists across a reboot.
 
 ## 4. Create and start the VMs
 
-Each node is one VM in its own directory. `vms/` is ignored by git.
+Each node is one VM in its own directory under `vms/`, which is ignored by git. `scripts/vm` wraps
+the SDP's `mkqnximage`:
 
 ```bash
-mkdir -p vms
-ssh-keygen -q -t ed25519 -N '' -f vms/id_ed25519      # key used to log in to the VMs
-
 for node in node1 node2; do
-    mkdir -p vms/$node
-    (cd vms/$node &&
-        mkqnximage --type=qemu --arch=x86_64 --hostname=$node --ssh-ident=$PWD/../id_ed25519.pub &&
-        mkqnximage --run=-h > run.log 2>&1 < /dev/null)
+    scripts/vm create $node     # 4 cores, 2 GB RAM, 768 MB data disk
+    scripts/vm start $node      # boots in the background
+    scripts/vm wait $node       # until it answers on the SSH port; prints its address
 done
+
+scripts/vm ip node1             # its address
+scripts/vm ssh node1 uname -a
+scripts/vm stop node1
 ```
 
-`--run=-h` starts the VM in the background, with its console written to `output/qemu.out`. Redirect
-its output as shown; piping it makes the command hang. Stop a VM with `mkqnximage --stop` from its
-directory.
-
-Find the VMs' addresses once they have booted:
-
-```bash
-cat /var/lib/misc/dnsmasq.leases
-```
+The first `create` also makes `vms/id_ed25519`, the key used to log in to the nodes. A node's
+console is written to `vms/<node>/output/qemu.out`. If `start` or `wait` fails, check that the
+network from step 3 is still up. `scripts/vm -h` lists the commands and the environment variables
+for an SDP or a dnsmasq lease file in another place.
 
 ## 5. Deploy and run
 
+`scripts/vm push` copies files to `/data` on a node. For example, the `golf` smoke test:
+
 ```bash
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/fore root@<node-ip>:/data/
-ssh -i vms/id_ed25519 root@<node-ip> /data/fore
+cargo qnx-x86 --release --example golf_smoke
+scripts/vm push node1 target/x86_64-pc-qnx/release/examples/golf_smoke
+scripts/vm ssh node1 /data/golf_smoke
 ```
 
 ## 6. Check that the nodes can talk
@@ -98,12 +99,13 @@ ssh -i vms/id_ed25519 root@<node-ip> /data/fore
 `examples/net_smoke.rs` is a TCP and UDP echo test:
 
 ```bash
-cargo qnx-x86 --example net_smoke
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/examples/net_smoke root@<node1-ip>:/data/
-scp -i vms/id_ed25519 target/x86_64-pc-qnx/debug/examples/net_smoke root@<node2-ip>:/data/
+cargo qnx-x86 --release --example net_smoke
+for node in node1 node2; do
+    scripts/vm push $node target/x86_64-pc-qnx/release/examples/net_smoke
+done
 
-ssh -i vms/id_ed25519 root@<node1-ip> '/data/net_smoke listen 9000' &
-ssh -i vms/id_ed25519 root@<node2-ip> '/data/net_smoke send <node1-ip>:9000'
+scripts/vm ssh node1 '/data/net_smoke listen 9000' </dev/null &
+scripts/vm ssh node2 "/data/net_smoke send $(scripts/vm ip node1):9000"
 ```
 
 It should print `tcp ok` and `udp ok`.
