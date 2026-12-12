@@ -4,6 +4,7 @@
 //! where it could be. Neighbors turn that into a cone: every place the robot could have reached
 //! since the update was sent.
 
+pub mod clock;
 pub mod cone;
 pub mod kinematics;
 pub mod time;
