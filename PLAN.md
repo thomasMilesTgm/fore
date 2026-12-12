@@ -124,7 +124,6 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 ## Decisions needed
 
-- Licence for `fore` (MIT, Apache-2.0, or both, as `golf` uses).
 - When the repository goes public.
 - Where the tutorial is hosted (suggestion: GitHub Pages from this repo).
 

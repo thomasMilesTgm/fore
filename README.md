@@ -97,3 +97,11 @@ built.
 - [`golf`](https://github.com/designonce/DesignOnce) for CAD geometry, clearance and simulation.
 - [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm) for the arm model.
 - [roboto_origin](https://github.com/Roboparty/roboto_origin) for the humanoid model.
+
+## License
+
+`fore` is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+The robot models are not part of this repository and keep their own licenses: see the projects
+linked above.
