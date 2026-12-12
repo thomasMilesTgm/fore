@@ -1,0 +1,31 @@
+/* One committed look: a dim shop floor with the robots lit, panels floating over the scene. */
+:root {
+  color-scheme: dark;
+  --floor: #0f1512;
+  --panel: rgba(22, 30, 26, 0.86);
+  --line: #2b3831;
+  --ink: #e7ede8;
+  --muted: #94a39a;
+  --accent: #6fcf9b;
+  --warn: #f0b95a;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", Arial, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--floor); color: var(--ink); font: 15px/1.45 var(--body); overflow: hidden; }
+#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; backdrop-filter: blur(6px); }
+#title { top: 16px; left: 16px; max-width: min(340px, calc(100% - 32px)); }
+#title h1 { margin: 0; font: 600 1.6rem/1.1 var(--display); letter-spacing: -0.01em; }
+#title p { margin: 4px 0 0; color: var(--muted); }
+#status { left: 16px; bottom: 16px; display: flex; gap: 22px; }
+#status div { display: flex; flex-direction: column; }
+.k { font: 0.7rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.v { font-weight: 500; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#source.mock { color: var(--warn); }
+#notice { left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(520px, calc(100% - 32px)); text-align: center; }
+#notice[hidden] { display: none; }
+#notice code { font-family: var(--mono); color: var(--accent); }
