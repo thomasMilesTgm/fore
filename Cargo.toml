@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+anyhow = "1.0.105"
 golf = "0.2.0"
 golf_simulation = "0.1.0"
 roxmltree = "0.21"
@@ -17,6 +18,3 @@ libc = "0.2"
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
 [profile.release]
 strip = true
-
-[dev-dependencies]
-anyhow = "1.0.105"
