@@ -138,16 +138,31 @@ cargo run --example fore_dump -- 172.31.1.1 2
 
 ## 8. Open the viewer
 
-The viewer is a web page. It needs the robot models, which are downloaded from their own projects
-and are not part of this repository. `scripts/viewer` fetches them itself on its first run (about
-74 MB into `models/`, with `scripts/fetch-models`), then serves the page:
+The viewer is a web page fed by `fore-bridge`, a program on the host that listens to the robots,
+checks the claim and serves what it hears over a WebSocket. One command builds and starts the
+bridge and serves the page:
 
 ```bash
-scripts/viewer            # serves http://localhost:8123/
-scripts/viewer 9001       # or on another port
+scripts/viewer --simulate     # robots simulated inside the bridge: no nodes needed
+scripts/viewer                # the robots on the QNX nodes, heard on 172.31.1.1
 ```
 
-Open the URL it prints. The page does not work when opened as a file.
+Open the address it prints (`http://localhost:8123/`). Ctrl-C stops both. The page does not work
+when opened as a file.
 
-For now it shows made-up motion, labelled "mock data", and loads its 3D libraries from a CDN, so it
-needs an internet connection.
+- It needs the robot models, which are downloaded from their own projects and are not part of
+  this repository. `scripts/viewer` fetches them on its first run (about 74 MB into `models/`,
+  with `scripts/fetch-models`).
+- The first run also builds the bridge, which takes a few minutes.
+- The page loads its 3D libraries and fonts from a CDN, so it needs an internet connection.
+- `--port` and `--ws-port` move the page and the WebSocket off 8123 and 8124, `--interface` names
+  another host address on the robots' network, and `--fault 2` with `--simulate` makes robot 2
+  break its speed cap, so that the claim check can be seen to fail. `scripts/viewer --help` lists
+  everything.
+
+In the page, click a robot (or press `1` to `5`) to see the world as that robot does: its
+neighbors as cones coloured by age, the robots it has not heard as fog. The slider sets that
+robot's injected delay. `0` returns to ground truth. The address takes `?select=arm-a1`,
+`&delay=120`, `&twins`, `&follow` and `&cam=x,y,z,tx,ty,tz` to start in a given view.
+
+The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- --help`.

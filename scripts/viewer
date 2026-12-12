@@ -1,23 +1,63 @@
 #!/usr/bin/env bash
-# Serve the viewer and the fetched robot models on http://localhost:8123/
+# Start the viewer: fore-bridge, which feeds it, and the page itself.
 #
-#   scripts/viewer [port]     the port defaults to 8123
+#   scripts/viewer --simulate     robots simulated inside the bridge: needs nothing else running
+#   scripts/viewer                the robots on the QNX nodes, heard through the VM bridge
 #
-# Fetches the models first if they are missing or out of date (scripts/fetch-models). Needs
-# python3. Only viewer/ is served, which reaches the models through the link viewer/models.
+#   --simulate          simulate the demo's robots instead of listening to the network
+#   --fault ID          with --simulate: robot ID breaks its speed cap, so the claim check fails
+#   --port N            the page's port (default 8123, or $FORE_VIEWER_PORT)
+#   --ws-port N         the bridge's WebSocket port (default 8124, or $FORE_BRIDGE_PORT)
+#   --interface ADDR    the host's address on the robots' network (default 172.31.1.1)
+#   --verbose           let the bridge print its status line each second
+#   -h, --help          this text
+#
+#   FORE_BRIDGE_BIN     a fore-bridge to run instead of building one
+#
+# Fetches the robot models first if they are missing or out of date (scripts/fetch-models), and
+# builds the bridge. Needs cargo and python3. Only viewer/ is served, which reaches the models
+# through the link viewer/models. Ctrl-C stops the bridge and the page.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 die() { echo "viewer: $*" >&2; exit 1; }
+usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; }
 
-port=${1:-8123}
-[[ $port =~ ^[0-9]+$ ]] || die "bad port: $port (usage: scripts/viewer [port])"
+port=${FORE_VIEWER_PORT:-8123}
+ws_port=${FORE_BRIDGE_PORT:-8124}
+bridge_args=()
+quiet=--quiet
+simulate=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --simulate) simulate=1; bridge_args+=(--simulate) ;;
+        --verbose) quiet= ;;
+        --fault | --interface)
+            [ $# -ge 2 ] || die "$1 needs a value (scripts/viewer --help)"
+            bridge_args+=("$1" "$2"); shift ;;
+        --port) [ $# -ge 2 ] || die "--port needs a value"; port=$2; shift ;;
+        --ws-port) [ $# -ge 2 ] || die "--ws-port needs a value"; ws_port=$2; shift ;;
+        -h | --help) usage; exit 0 ;;
+        *) die "unknown option: $1 (scripts/viewer --help)" ;;
+    esac
+    shift
+done
+for value in "$port" "$ws_port"; do
+    [[ $value =~ ^[0-9]+$ ]] || die "bad port: $value"
+done
+[ "$port" != "$ws_port" ] || die "the page and the bridge need different ports"
 command -v python3 >/dev/null || die "python3 not found (it serves the page)"
+
+[ -z "$(find "$root/viewer" -type l ! -path "$root/viewer/models" -print -quit)" ] ||
+    die "viewer/ contains a symlink other than viewer/models"
+[ "$(readlink -f "$root/viewer/models")" = "$root/models" ] ||
+    die "viewer/models must point to the workspace models directory"
 "$root/scripts/fetch-models"
 [ -d "$root/viewer/models/" ] || die "viewer/models is not a link to the models directory"
 
-# Try the port first: python reports one in use with a long traceback.
-python3 - "$port" <<'EOF' || die "cannot listen on port $port (is it in use? try: scripts/viewer $((10#$port + 1)))"
+# Try the ports first: a port in use otherwise shows as a traceback or a late failure.
+free() {
+    python3 - "$1" <<'EOF'
 import socket, sys
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -26,6 +66,56 @@ try:
 except (OSError, OverflowError):
     sys.exit(1)
 EOF
+}
+free "$port" || die "cannot listen on port $port (is another viewer running? try --port $((10#$port + 10)))"
+free "$ws_port" || die "cannot listen on port $ws_port (is another bridge running? try --ws-port $((10#$ws_port + 10)))"
 
-echo "viewer: http://localhost:$port/"
-exec python3 -m http.server "$port" --bind 127.0.0.1 --directory "$root/viewer"
+bridge_bin=${FORE_BRIDGE_BIN:-}
+if [ -z "$bridge_bin" ]; then
+    command -v cargo >/dev/null ||
+        die "cargo not found (it builds the bridge; install Rust from https://rustup.rs)"
+    echo "viewer: building fore-bridge (the first build takes a few minutes)"
+    (cd "$root" && cargo build --quiet --features bridge --bin fore-bridge) ||
+        die "could not build fore-bridge (the errors are above)"
+    target_dir=${CARGO_TARGET_DIR:-$root/target}
+    [[ $target_dir = /* ]] || target_dir=$root/$target_dir
+    bridge_bin=$target_dir/debug/fore-bridge
+fi
+[ -x "$bridge_bin" ] || die "no fore-bridge at $bridge_bin"
+
+bridge=
+page=
+stop() {
+    trap - EXIT INT TERM
+    [ -z "$bridge" ] || kill "$bridge" 2>/dev/null || true
+    [ -z "$page" ] || kill "$page" 2>/dev/null || true
+    wait 2>/dev/null || true
+}
+trap stop EXIT
+trap 'stop; exit 130' INT TERM
+
+"$bridge_bin" "${bridge_args[@]}" $quiet --port "$ws_port" \
+    --arm-urdf "$root/models/rebot_arm/urdf/ReBot_Arm_DM.urdf" \
+    --humanoid-urdf "$root/models/rpo/urdf/rpo.urdf" &
+bridge=$!
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$root/viewer" >/dev/null 2>&1 &
+page=$!
+
+url="http://localhost:$port/"
+[ "$ws_port" = 8124 ] || url+="?ws=ws://localhost:$ws_port"
+if [ -n "$simulate" ]; then
+    echo "viewer: the robots are simulated inside the bridge"
+else
+    echo "viewer: listening for the robots on the QNX nodes (none running? try: scripts/viewer --simulate)"
+fi
+echo "viewer: open $url"
+echo "viewer: Ctrl-C stops it"
+
+# Runs until either stops; the bridge says why it did.
+while kill -0 "$bridge" 2>/dev/null && kill -0 "$page" 2>/dev/null; do
+    sleep 1
+done
+if ! kill -0 "$bridge" 2>/dev/null; then
+    die "fore-bridge stopped (its message is above)"
+fi
+die "the page's server stopped"
