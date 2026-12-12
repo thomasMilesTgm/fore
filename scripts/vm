@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Manage the QNX QEMU nodes that fore runs on.
+#
+#   scripts/vm create <node>           build a node's image (4 cores, 2 GB RAM, 768 MB data disk)
+#   scripts/vm start <node>            boot it in the background
+#   scripts/vm wait <node> [seconds]   wait until it answers on the SSH port (default 60 s)
+#   scripts/vm stop <node>
+#   scripts/vm ip <node>               print its address
+#   scripts/vm ssh <node> [command]    run a command on it, or open a shell
+#   scripts/vm push <node> <file>...   copy files to /data on it
+#
+# Nodes live in vms/<node>. Needs ssh, scp, QNX SDP 8.0 and the host network from SETUP.md.
+#
+#   QNX_SDP       where the SDP is installed (default ~/qnx800)
+#   FORE_LEASES   dnsmasq's lease file, which says what address each node was given
+#                 (default /var/lib/misc/dnsmasq.leases)
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+vms=$root/vms
+key=$vms/id_ed25519
+leases=${FORE_LEASES:-/var/lib/misc/dnsmasq.leases}
+sdp_dir=${QNX_SDP:-$HOME/qnx800}
+ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=8)
+
+die() { echo "vm: $*" >&2; exit 1; }
+
+# Print the comment block at the top of this file.
+usage() { sed -n '2,/^[^#]/{/^#/!d;s/^# \{0,1\}//;p;}' "$0"; }
+
+case ${1:-} in
+-h | --help | help) usage; exit 0 ;;
+esac
+[ $# -ge 2 ] || { usage >&2; exit 1; }
+cmd=$1 node=$2
+shift 2
+[[ $node =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "bad node name: $node (use lower-case letters, digits and -)"
+dir=$vms/$node
+
+sdp() {
+    [ -f "$sdp_dir/qnxsdp-env.sh" ] || die "QNX SDP not found at $sdp_dir (set QNX_SDP)"
+    # shellcheck disable=SC1091
+    set +u; source "$sdp_dir/qnxsdp-env.sh" >/dev/null; set -u
+}
+
+need_node() {
+    [ -f "$dir/output/options" ] || die "no such node: $node (run: scripts/vm create $node)"
+}
+
+# Succeeds if the node's QEMU process is alive. The SDP's runimage passes QEMU
+# -pidfile output/qemu.pid, relative to the node's directory.
+running() {
+    local pid
+    pid=$(cat "$dir/output/qemu.pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+node_ip() {
+    need_node
+    local mac
+    mac=$(sed -n "s/^OPT_MACADDR='\(.*\)'/\1/p" "$dir/output/options")
+    [ -n "$mac" ] || die "no MAC address in $dir/output/options"
+    [ -r "$leases" ] || die "cannot read $leases (is the host network from SETUP.md step 3 up?" \
+        "set FORE_LEASES if your dnsmasq keeps leases elsewhere)"
+    # A rebuilt node can leave an old lease behind: take the one that expires last.
+    awk -v mac="$mac" '$2 == mac && $1 > best { best = $1; ip = $3 } END { if (ip) print ip }' "$leases"
+}
+
+need_ip() {
+    ip=$(node_ip)
+    [ -n "$ip" ] || die "$node has no address yet (is it running, and is the host network up?)"
+}
+
+case $cmd in
+create)
+    command -v ssh-keygen >/dev/null || die "ssh-keygen not found (install OpenSSH)"
+    sdp
+    mkdir -p "$dir"
+    [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -C fore-qnx-vms -f "$key"
+    cd "$dir"
+    mkqnximage --noprompt --type=qemu --arch=x86_64 --hostname="$node" --ssh-ident="$key.pub" \
+        --cpu=4 --ram=2G --data-size=768 >build.log 2>&1 || { tail -20 build.log >&2; die "build failed"; }
+    echo "built $node"
+    ;;
+start)
+    need_node
+    sdp
+    if running; then
+        echo "$node is already running"
+        exit 0
+    fi
+    cd "$dir"
+    start_failed() {
+        tail -20 run.log >&2
+        die "start failed (see vms/$node/run.log; is the host network from SETUP.md step 3 up?)"
+    }
+    # Redirect everything: mkqnximage leaves the output open and a pipe would hang.
+    mkqnximage --noprompt --run=-h >run.log 2>&1 </dev/null || start_failed
+    # mkqnximage starts QEMU in the background and succeeds even if QEMU then exits at once.
+    sleep 1
+    running || start_failed
+    echo "started $node (console: vms/$node/output/qemu.out)"
+    ;;
+wait)
+    limit=${1:-60}
+    [[ $limit =~ ^[0-9]+$ ]] || die "bad number of seconds: $limit"
+    need_node
+    running || echo "vm: $node does not seem to be running (scripts/vm start $node)" >&2
+    deadline=$((SECONDS + limit))
+    while :; do
+        ip=$(node_ip)
+        if [ -n "$ip" ] && timeout 1 bash -c "exec 3<>/dev/tcp/$ip/22" 2>/dev/null; then
+            echo "$ip"
+            exit 0
+        fi
+        [ "$SECONDS" -lt "$deadline" ] || break
+        sleep 1
+    done
+    if [ -z "$ip" ]; then
+        die "$node got no address in $limit s (is it running, and is the host network from SETUP.md step 3 up?)"
+    fi
+    die "$node has address $ip but its SSH port did not answer in $limit s (console: vms/$node/output/qemu.out)"
+    ;;
+stop)
+    need_node
+    sdp
+    if ! running; then
+        echo "$node is not running"
+        exit 0
+    fi
+    pid=$(cat "$dir/output/qemu.pid")
+    cd "$dir"
+    mkqnximage --noprompt --stop >stop.log 2>&1 || { tail -20 stop.log >&2; die "stop failed"; }
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || { echo "stopped $node"; exit 0; }
+        sleep 0.5
+    done
+    tail -20 stop.log >&2
+    die "stop failed: QEMU (process $pid) is still running"
+    ;;
+ip)
+    need_ip
+    echo "$ip"
+    ;;
+ssh)
+    need_ip
+    exec ssh "${ssh_opts[@]}" "root@$ip" "$@"
+    ;;
+push)
+    [ $# -ge 1 ] || die "usage: scripts/vm push <node> <file>..."
+    need_ip
+    exec scp "${ssh_opts[@]}" "$@" "root@$ip:/data/"
+    ;;
+*)
+    die "unknown command: $cmd (run scripts/vm -h)"
+    ;;
+esac
