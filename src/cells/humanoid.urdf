@@ -1,0 +1,211 @@
+<robot name="rpourdf">
+  <link name="base_link">
+    </link>
+  <link name="left_thigh_yaw_link">
+    </link>
+  <joint name="left_thigh_yaw_joint" type="revolute">
+    <origin xyz="-0.071093 0.0725 -0.051778" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="left_thigh_yaw_link" />
+    <axis xyz="-0.5 0 -0.86603" />
+    <limit lower="-1" upper="0.2" effort="120" velocity="25.0" />
+  </joint>
+  <link name="left_thigh_roll_link">
+    </link>
+  <joint name="left_thigh_roll_joint" type="revolute">
+    <origin xyz="-0.017693 0 -0.072346" rpy="0 0 0" />
+    <parent link="left_thigh_yaw_link" />
+    <child link="left_thigh_roll_link" />
+    <axis xyz="0.86603 0 -0.5" />
+    <limit lower="-0.2" upper="1" effort="120" velocity="25.0" />
+  </joint>
+  <link name="left_thigh_pitch_link">
+    </link>
+  <joint name="left_thigh_pitch_joint" type="revolute">
+    <origin xyz="0.060622 0.02085 -0.035" rpy="0 0 0" />
+    <parent link="left_thigh_roll_link" />
+    <child link="left_thigh_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-2.094" upper="0.7854" effort="120" velocity="25.0" />
+  </joint>
+  <link name="left_knee_link">
+    </link>
+  <joint name="left_knee_joint" type="revolute">
+    <origin xyz="0 0 -0.25" rpy="0 0 0" />
+    <parent link="left_thigh_pitch_link" />
+    <child link="left_knee_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.2" upper="2.5" effort="120" velocity="25.0" />
+  </joint>
+  <link name="left_ankle_pitch_link">
+    </link>
+  <joint name="left_ankle_pitch_joint" type="revolute">
+    <origin xyz="0 -0.02085 -0.3" rpy="0 0 0" />
+    <parent link="left_knee_link" />
+    <child link="left_ankle_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.6" upper="0.6" effort="27" velocity="8.0" />
+  </joint>
+  <link name="left_ankle_roll_link">
+    </link>
+  <joint name="left_ankle_roll_joint" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="left_ankle_pitch_link" />
+    <child link="left_ankle_roll_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-0.5" upper="0.5" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_thigh_yaw_link">
+    </link>
+  <joint name="right_thigh_yaw_joint" type="revolute">
+    <origin xyz="-0.071093 -0.0725 -0.051778" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="right_thigh_yaw_link" />
+    <axis xyz="-0.5 0 -0.86603" />
+    <limit lower="-0.2" upper="1" effort="120" velocity="25.0" />
+  </joint>
+  <link name="right_thigh_roll_link">
+    </link>
+  <joint name="right_thigh_roll_joint" type="revolute">
+    <origin xyz="-0.0189924084475403 0 -0.0715958163677252" rpy="0 0 0" />
+    <parent link="right_thigh_yaw_link" />
+    <child link="right_thigh_roll_link" />
+    <axis xyz="0.86603 0 -0.5" />
+    <limit lower="-1" upper="0.2" effort="120" velocity="25.0" />
+  </joint>
+  <link name="right_thigh_pitch_link">
+    </link>
+  <joint name="right_thigh_pitch_joint" type="revolute">
+    <origin xyz="0.0619208163652291 -0.0208499999999942 -0.0357500000093095" rpy="0 0 0" />
+    <parent link="right_thigh_roll_link" />
+    <child link="right_thigh_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-2.094" upper="0.7854" effort="120" velocity="25.0" />
+  </joint>
+  <link name="right_knee_link">
+    </link>
+  <joint name="right_knee_joint" type="revolute">
+    <origin xyz="0 0 -0.250000000000016" rpy="0 0 0" />
+    <parent link="right_thigh_pitch_link" />
+    <child link="right_knee_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.2" upper="2.5" effort="120" velocity="25.0" />
+  </joint>
+  <link name="right_ankle_pitch_link">
+    </link>
+  <joint name="right_ankle_pitch_joint" type="revolute">
+    <origin xyz="0 0.0208500000000073 -0.299999999999986" rpy="0 0 0" />
+    <parent link="right_knee_link" />
+    <child link="right_ankle_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.6" upper="0.6" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_ankle_roll_link">
+    </link>
+  <joint name="right_ankle_roll_joint" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="right_ankle_pitch_link" />
+    <child link="right_ankle_roll_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-0.5" upper="0.5" effort="27" velocity="8.0" />
+  </joint>
+  <link name="torso_link">
+    </link>
+  <joint name="torso_joint" type="revolute">
+    <origin xyz="-0.0281649492242451 0 0.0672000000054882" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="torso_link" />
+    <axis xyz="0 0 1" />
+    <limit lower="-3.14" upper="3.14" effort="120" velocity="25.0" />
+  </joint>
+  <link name="left_arm_pitch_link">
+    </link>
+  <joint name="left_arm_pitch_joint" type="revolute">
+    <origin xyz="0 0.121749999999383 0.206175860782433" rpy="0 0 0" />
+    <parent link="torso_link" />
+    <child link="left_arm_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-3.14" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="left_arm_roll_link">
+    </link>
+  <joint name="left_arm_roll_joint" type="revolute">
+    <origin xyz="0.0200000000000018 0.056 0" rpy="0 0 0" />
+    <parent link="left_arm_pitch_link" />
+    <child link="left_arm_roll_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-0.25" upper="3.14" effort="27" velocity="8.0" />
+  </joint>
+  <link name="left_arm_yaw_link">
+    </link>
+  <joint name="left_arm_yaw_joint" type="revolute">
+    <origin xyz="-0.0200000000000002 0 -0.049999999999998" rpy="0 0 0" />
+    <parent link="left_arm_roll_link" />
+    <child link="left_arm_yaw_link" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="left_elbow_pitch_link">
+    </link>
+  <joint name="left_elbow_pitch_joint" type="revolute">
+    <origin xyz="0 0.0199999999999982 -0.188749999999997" rpy="0 0 0" />
+    <parent link="left_arm_yaw_link" />
+    <child link="left_elbow_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.6" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="left_elbow_yaw_link">
+    </link>
+  <joint name="left_elbow_yaw_joint" type="revolute">
+    <origin xyz="0.0499999999999968 -0.0199999999999994 0" rpy="0 0 0" />
+    <parent link="left_elbow_pitch_link" />
+    <child link="left_elbow_yaw_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_arm_pitch_link">
+    </link>
+  <joint name="right_arm_pitch_joint" type="revolute">
+    <origin xyz="0 -0.121750000000346 0.206175860781721" rpy="0 0 0" />
+    <parent link="torso_link" />
+    <child link="right_arm_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-3.14" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_arm_roll_link">
+    </link>
+  <joint name="right_arm_roll_joint" type="revolute">
+    <origin xyz="0.0200000000000407 -0.056 0" rpy="0 0 0" />
+    <parent link="right_arm_pitch_link" />
+    <child link="right_arm_roll_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-3.14" upper="0.25" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_arm_yaw_link">
+    </link>
+  <joint name="right_arm_yaw_joint" type="revolute">
+    <origin xyz="-0.02 0 -0.0500000000000019" rpy="0 0 0" />
+    <parent link="right_arm_roll_link" />
+    <child link="right_arm_yaw_link" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_elbow_pitch_link">
+    </link>
+  <joint name="right_elbow_pitch_joint" type="revolute">
+    <origin xyz="0 -0.0200000000000019 -0.18875" rpy="0 0 0" />
+    <parent link="right_arm_yaw_link" />
+    <child link="right_elbow_pitch_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="-0.6" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+  <link name="right_elbow_yaw_link">
+    </link>
+  <joint name="right_elbow_yaw_joint" type="revolute">
+    <origin xyz="0.0500000000000002 0.0200000000000004 0" rpy="0 0 0" />
+    <parent link="right_elbow_pitch_link" />
+    <child link="right_elbow_yaw_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57" upper="1.57" effort="27" velocity="8.0" />
+  </joint>
+</robot>

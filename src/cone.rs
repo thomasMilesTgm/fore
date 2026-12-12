@@ -234,6 +234,22 @@ pub struct LinkCone {
 }
 
 impl Cones {
+    /// Bounds horizontal mesh reach in every joint pose by the fully stretched 3D chain.
+    pub fn reach(&self, tree: &Tree) -> f64 {
+        self.links
+            .iter()
+            .enumerate()
+            .map(|(index, link)| {
+                let chain = std::iter::successors(tree.links()[index].joint.as_ref(), |joint| {
+                    tree.links()[joint.parent].joint.as_ref()
+                })
+                .map(stretch)
+                .sum::<f64>();
+                chain + link.far_end.length() + link.radius
+            })
+            .fold(0., f64::max)
+    }
+
     pub fn links(&self) -> &[LinkCone] {
         &self.links
     }

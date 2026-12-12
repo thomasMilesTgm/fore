@@ -6,6 +6,7 @@
 
 #[cfg(feature = "bridge")]
 pub mod bridge;
+pub mod cells;
 pub mod cli;
 pub mod clock;
 pub mod cone;
