@@ -9,15 +9,28 @@ anyhow = "1.0.105"
 golf = "0.2.0"
 golf_simulation = "0.1.0"
 roxmltree = "0.21"
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The host's bridge to the viewer. Behind a feature so that its dependencies never reach the QNX
+# build.
+[features]
+bridge = ["dep:serde", "dep:serde_json", "dep:tungstenite"]
+
 [[bin]]
 name = "fore-robot"
 path = "src/bin/fore_robot.rs"
+
+[[bin]]
+name = "fore-bridge"
+path = "src/bin/fore_bridge.rs"
+required-features = ["bridge"]
 
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
 [profile.release]

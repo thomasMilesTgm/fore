@@ -4,6 +4,8 @@
 //! where it could be. Neighbors turn that into a cone: every place the robot could have reached
 //! since the update was sent.
 
+#[cfg(feature = "bridge")]
+pub mod bridge;
 pub mod cli;
 pub mod clock;
 pub mod cone;
