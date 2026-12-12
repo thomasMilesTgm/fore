@@ -396,7 +396,8 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
     format!(
         "{:.0} s  {} msg/s  {live}/{} robots live  {} views  {viewers} viewers  \
          checked {}  violations {}  centre-line {}  unchecked {}  worst margin {}  invalid {} \
-         belief outside {} uncertain {} inside {}  dropped {} cap passed {} uncertain {}",
+         belief outside {} uncertain {} inside {}  dropped {} cap passed {} uncertain {} \
+         unknown_model {}",
         frame.t,
         metrics.messages_per_s,
         world.scene().robots.len(),
@@ -415,5 +416,6 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
         metrics.dropped,
         metrics.cap_passed,
         metrics.cap_uncertain,
+        world.unknown_model(),
     )
 }

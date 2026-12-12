@@ -8,11 +8,10 @@
 //! frame, Z up.
 
 pub const MAGIC: [u8; 4] = *b"FORE";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// The largest datagram sent, chosen to fit one Ethernet frame without fragmenting.
 pub const MAX_DATAGRAM: usize = 1400;
 pub const MAX_JOINTS: usize = 48;
-pub const MAX_CAPSULES: usize = 30;
 pub const MAX_VIEW_ENTRIES: usize = 16;
 /// A [`ViewEntry::age_ns`] with no bound: the neighbor's cone covers everything.
 pub const AGE_UNBOUNDED: u64 = u64::MAX;
@@ -20,16 +19,13 @@ pub const AGE_UNBOUNDED: u64 = u64::MAX;
 pub const DELAY_UNKNOWN: u32 = u32::MAX;
 
 const HEADER_LEN: usize = 24;
-const STATE_FIXED_LEN: usize = 20;
-const CAPSULE_LEN: usize = 32;
+const STATE_FIXED_LEN: usize = 52;
 const PONG_LEN: usize = 16;
 const VIEW_FIXED_LEN: usize = 4;
 const VIEW_ENTRY_LEN: usize = 24;
 const SET_DELAY_LEN: usize = 4;
 
-const _: () = assert!(
-    HEADER_LEN + STATE_FIXED_LEN + 8 * MAX_JOINTS + CAPSULE_LEN * MAX_CAPSULES <= MAX_DATAGRAM
-);
+const _: () = assert!(HEADER_LEN + STATE_FIXED_LEN + 8 * MAX_JOINTS <= MAX_DATAGRAM);
 const _: () =
     assert!(HEADER_LEN + VIEW_FIXED_LEN + VIEW_ENTRY_LEN * MAX_VIEW_ENTRIES <= MAX_DATAGRAM);
 
@@ -70,42 +66,12 @@ pub struct Pose {
     pub yaw: f32,
 }
 
-/// A rounded cylinder around part of a robot: every point within `radius` of the segment from
-/// `a` to `b`, in the world frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Capsule {
-    pub a: [f32; 3],
-    pub b: [f32; 3],
-    pub radius: f32,
-    /// The fastest this part can move, in metres per second.
-    pub speed: f32,
-}
+pub type ModelId = [u8; 32];
 
-impl Capsule {
-    /// The radius that covers this part once the message is `age_seconds` old, rounded up.
-    ///
-    /// A negative age counts as zero and an age that is not a number as infinite. A part with no
-    /// speed keeps its radius at any age.
-    pub fn radius_after(&self, age_seconds: f32) -> f32 {
-        if age_seconds.is_nan() {
-            return f32::INFINITY;
-        }
-        if self.speed == 0. {
-            return self.radius;
-        }
-        let grown = f64::from(self.radius) + f64::from(self.speed) * f64::from(age_seconds.max(0.));
-        let nearest = grown as f32;
-        match f64::from(nearest) < grown {
-            true => nearest.next_up(),
-            false => nearest,
-        }
-    }
-}
-
-/// A robot's twin at one instant: where it is, where it plans to be, where it could be.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub model: Model,
+    pub model_id: ModelId,
     pub cell: u8,
     pub pose: Pose,
     /// How far ahead `plan` looks, in milliseconds.
@@ -114,12 +80,11 @@ pub struct State {
     pub joints: Vec<f32>,
     /// Joint positions it plans to reach `horizon_ms` from now. Same length as `joints`.
     pub plan: Vec<f32>,
-    pub capsules: Vec<Capsule>,
 }
 
 impl State {
     fn check(&self) -> Result<(), WireError> {
-        if self.joints.len() > MAX_JOINTS || self.capsules.len() > MAX_CAPSULES {
+        if self.joints.len() > MAX_JOINTS {
             return Err(WireError::BadCount);
         }
         if self.plan.len() != self.joints.len() {
@@ -130,16 +95,8 @@ impl State {
             .iter()
             .chain(&self.joints)
             .chain(&self.plan)
-            .all(|v| v.is_finite())
-            && self
-                .capsules
-                .iter()
-                .all(|c| c.a.iter().chain(&c.b).all(|v| v.is_finite()));
-        // `>= 0.` is false for NaN, and infinity is refused by `is_finite`.
-        let grows = self.capsules.iter().all(|c| {
-            c.radius >= 0. && c.speed >= 0. && c.radius.is_finite() && c.speed.is_finite()
-        });
-        if finite && grows {
+            .all(|v| v.is_finite());
+        if finite {
             Ok(())
         } else {
             Err(WireError::BadValue)
@@ -209,13 +166,13 @@ pub enum WireError {
     UnknownKind(u8),
     #[error("unknown robot model {0}")]
     UnknownModel(u8),
-    #[error("more than {MAX_JOINTS} joints or {MAX_CAPSULES} capsules")]
+    #[error("more than {MAX_JOINTS} joints")]
     BadCount,
     #[error("more than {MAX_VIEW_ENTRIES} view entries")]
     TooManyEntries,
     #[error("plan and joints differ in length")]
     PlanLength,
-    #[error("a value is not finite, or a radius or speed is negative")]
+    #[error("a value is not finite")]
     BadValue,
 }
 
@@ -243,7 +200,7 @@ impl Message {
         let (kind, body_len) = match &self.body {
             Body::State(state) => {
                 state.check()?;
-                let floats = 8 * state.joints.len() + CAPSULE_LEN * state.capsules.len();
+                let floats = 8 * state.joints.len();
                 (KIND_STATE, STATE_FIXED_LEN + floats)
             }
             Body::Leave { .. } => (KIND_LEAVE, LEAVE_LEN),
@@ -270,8 +227,9 @@ impl Message {
                     state.model as u8,
                     state.cell,
                     count(state.joints.len())?,
-                    count(state.capsules.len())?,
+                    0,
                 ]);
+                out.extend_from_slice(&state.model_id);
                 let pose = [state.pose.x, state.pose.y, state.pose.yaw];
                 out.extend(pose.iter().flat_map(|v| v.to_le_bytes()));
                 out.extend_from_slice(&state.horizon_ms.to_le_bytes());
@@ -283,12 +241,6 @@ impl Message {
                         .chain(&state.plan)
                         .flat_map(|v| v.to_le_bytes()),
                 );
-                out.extend(state.capsules.iter().flat_map(|c| {
-                    c.a.iter()
-                        .chain(&c.b)
-                        .chain([&c.radius, &c.speed])
-                        .flat_map(|v| v.to_le_bytes())
-                }));
             }
             Body::Leave { cell } => out.extend_from_slice(&[*cell, 0, 0, 0]),
             Body::Ping => {}
@@ -339,8 +291,9 @@ impl Message {
                 let model = Model::from_byte(r.u8()?)?;
                 let cell = r.u8()?;
                 let joints = usize::from(r.u8()?);
-                let capsules = usize::from(r.u8()?);
-                if joints > MAX_JOINTS || capsules > MAX_CAPSULES {
+                r.u8()?;
+                let model_id = r.take::<32>()?;
+                if joints > MAX_JOINTS {
                     return Err(WireError::BadCount);
                 }
                 let pose = Pose {
@@ -352,16 +305,6 @@ impl Message {
                 r.take::<2>()?;
                 let joints = r.f32s(joints)?;
                 let plan = r.f32s(joints.len())?;
-                let capsules = (0..capsules)
-                    .map(|_| {
-                        Ok(Capsule {
-                            a: [r.f32()?, r.f32()?, r.f32()?],
-                            b: [r.f32()?, r.f32()?, r.f32()?],
-                            radius: r.f32()?,
-                            speed: r.f32()?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, WireError>>()?;
                 let state = State {
                     model,
                     cell,
@@ -369,7 +312,7 @@ impl Message {
                     horizon_ms,
                     joints,
                     plan,
-                    capsules,
+                    model_id,
                 };
                 state.check()?;
                 Body::State(state)
@@ -457,7 +400,7 @@ mod tests {
             body: Body::Leave { cell: 4 },
         };
         let bytes = [
-            70, 79, 82, 69, 1, 6, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
+            70, 79, 82, 69, 2, 6, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
         ];
         assert_eq!(message.encode().expect("LEAVE encodes"), bytes);
         assert_eq!(Message::decode(&bytes), Ok(message));
@@ -478,20 +421,7 @@ mod tests {
             horizon_ms: 100,
             joints: vec![0.1, -1.0, -1.5, 0.2, 0.3, 0.4, 0.02, -0.02],
             plan: vec![0.2, -1.1, -1.4, 0.2, 0.3, 0.5, 0.02, -0.02],
-            capsules: vec![
-                Capsule {
-                    a: [0., 0., 0.],
-                    b: [0., 0., 0.14],
-                    radius: 0.07,
-                    speed: 0.,
-                },
-                Capsule {
-                    a: [0., 0., 0.14],
-                    b: [0.2, 0.1, 0.3],
-                    radius: 0.06,
-                    speed: 1.2,
-                },
-            ],
+            model_id: [7; 32],
         }
     }
 
@@ -506,7 +436,7 @@ mod tests {
 
     #[rustfmt::skip]
     const PONG_BYTES: [u8; 40] = [
-        b'F', b'O', b'R', b'E', 1, 3, 0, 0,
+        b'F', b'O', b'R', b'E', 2, 3, 0, 0,
         0x04, 0x03, 0x02, 0x01,
         0x08, 0x07, 0x06, 0x05,
         0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
@@ -516,27 +446,25 @@ mod tests {
 
     #[rustfmt::skip]
     const STATE_BYTES: [u8; 84] = [
-        b'F', b'O', b'R', b'E', 1, 1, 0, 0,
+        b'F', b'O', b'R', b'E', 2, 1, 0, 0,
         1, 0, 0, 0,
         2, 0, 0, 0,
         3, 0, 0, 0, 0, 0, 0, 0,
-        // model, cell, joints, capsules
-        1, 2, 1, 1,
+        // model, cell, joints, reserved; SHA-256 model id
+        1, 2, 1, 0,
+        7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,
+        7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,
         // pose 1.0, 2.0, 0.5
         0, 0, 0x80, 0x3f,  0, 0, 0, 0x40,  0, 0, 0, 0x3f,
         // horizon 100 ms, reserved
         100, 0, 0, 0,
         // joint -1.0, plan 0.25
         0, 0, 0x80, 0xbf,  0, 0, 0x80, 0x3e,
-        // capsule a (0, 0, 0), b (0, 0, 1.0), radius 0.5, speed 2.0
-        0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,
-        0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0x80, 0x3f,
-        0, 0, 0, 0x3f,  0, 0, 0, 0x40,
     ];
 
     #[rustfmt::skip]
     const VIEW_BYTES: [u8; 76] = [
-        b'F', b'O', b'R', b'E', 1, 4, 0, 0,
+        b'F', b'O', b'R', b'E', 2, 4, 0, 0,
         1, 0, 0, 0,
         2, 0, 0, 0,
         3, 0, 0, 0, 0, 0, 0, 0,
@@ -558,7 +486,7 @@ mod tests {
 
     #[rustfmt::skip]
     const SET_DELAY_BYTES: [u8; 28] = [
-        b'F', b'O', b'R', b'E', 1, 5, 0, 0,
+        b'F', b'O', b'R', b'E', 2, 5, 0, 0,
         0, 0, 0, 0,
         2, 0, 0, 0,
         3, 0, 0, 0, 0, 0, 0, 0,
@@ -705,12 +633,7 @@ mod tests {
                 horizon_ms: 100,
                 joints: vec![-1.],
                 plan: vec![0.25],
-                capsules: vec![Capsule {
-                    a: [0.; 3],
-                    b: [0., 0., 1.],
-                    radius: 0.5,
-                    speed: 2.,
-                }],
+                model_id: [7; 32],
             }),
         };
         assert_eq!(state.encode().expect("a valid state encodes"), STATE_BYTES);
@@ -721,8 +644,24 @@ mod tests {
     fn an_arm_state_round_trips() {
         let sent = message(arm_state());
         let bytes = sent.encode().expect("a valid state encodes");
-        assert_eq!(bytes.len(), 24 + 20 + 16 * 4 + 2 * 32);
+        assert_eq!(bytes.len(), 140);
         assert_eq!(Message::decode(&bytes), Ok(sent));
+    }
+
+    #[test]
+    fn humanoid_size_and_old_version_refusal() {
+        let mut state = arm_state();
+        state.model = Model::Rpo;
+        state.joints = vec![0.; 23];
+        state.plan = state.joints.clone();
+        let message = message(state);
+        let mut bytes = message.encode().expect("valid humanoid state");
+        assert_eq!(bytes.len(), 260);
+        assert_eq!(Message::decode(&bytes), Ok(message));
+        bytes[4] = 1;
+        let error = Message::decode(&bytes).expect_err("version 1 is refused");
+        assert_eq!(error, WireError::UnsupportedVersion(1));
+        assert_eq!(error.to_string(), "unsupported wire version 1");
     }
 
     #[test]
@@ -767,11 +706,10 @@ mod tests {
             Message::decode(&bytes)
         };
         assert_eq!(with(0, b'X'), Err(WireError::BadMagic));
-        assert_eq!(with(4, 2), Err(WireError::UnsupportedVersion(2)));
+        assert_eq!(with(4, 1), Err(WireError::UnsupportedVersion(1)));
         assert_eq!(with(5, 99), Err(WireError::UnknownKind(99)));
         assert_eq!(with(24, 9), Err(WireError::UnknownModel(9)));
         assert_eq!(with(26, 49), Err(WireError::BadCount));
-        assert_eq!(with(27, 31), Err(WireError::BadCount));
     }
 
     #[test]
@@ -781,14 +719,9 @@ mod tests {
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
             Message::decode(&bytes)
         };
-        let (pose_x, joint, capsule_b_z, radius, speed) = (28, 44, 72, 76, 80);
-        assert_eq!(with(pose_x, f32::NAN), Err(WireError::BadValue));
-        assert_eq!(with(joint, f32::INFINITY), Err(WireError::BadValue));
-        assert_eq!(with(capsule_b_z, f32::NAN), Err(WireError::BadValue));
-        assert_eq!(with(radius, -0.5), Err(WireError::BadValue));
-        assert_eq!(with(radius, f32::NAN), Err(WireError::BadValue));
-        assert_eq!(with(speed, -2.), Err(WireError::BadValue));
-        assert_eq!(with(speed, f32::INFINITY), Err(WireError::BadValue));
+        assert_eq!(with(60, f32::NAN), Err(WireError::BadValue));
+        assert_eq!(with(76, f32::INFINITY), Err(WireError::BadValue));
+        assert_eq!(with(80, f32::NAN), Err(WireError::BadValue));
     }
 
     #[test]
@@ -801,14 +734,6 @@ mod tests {
         many_joints.joints = vec![0.; MAX_JOINTS + 1];
         many_joints.plan = many_joints.joints.clone();
         assert_eq!(message(many_joints).encode(), Err(WireError::BadCount));
-
-        let mut many_capsules = arm_state();
-        many_capsules.capsules = vec![many_capsules.capsules[0]; MAX_CAPSULES + 1];
-        assert_eq!(message(many_capsules).encode(), Err(WireError::BadCount));
-
-        let mut shrinking = arm_state();
-        shrinking.capsules[1].speed = -1.;
-        assert_eq!(message(shrinking).encode(), Err(WireError::BadValue));
     }
 
     #[test]
@@ -816,40 +741,10 @@ mod tests {
         let mut largest = arm_state();
         largest.joints = vec![0.; MAX_JOINTS];
         largest.plan = largest.joints.clone();
-        largest.capsules = vec![largest.capsules[0]; MAX_CAPSULES];
         let bytes = message(largest.clone())
             .encode()
             .expect("a state at the limits encodes");
-        assert_eq!(bytes.len(), 1388);
+        assert_eq!(bytes.len(), 460);
         assert_eq!(Message::decode(&bytes), Ok(message(largest)));
-    }
-
-    #[test]
-    fn a_capsule_grows_with_age() {
-        let capsule = Capsule {
-            a: [0.; 3],
-            b: [1., 0., 0.],
-            radius: 0.25,
-            speed: 2.,
-        };
-        assert_eq!(capsule.radius_after(0.), 0.25);
-        assert_eq!(capsule.radius_after(0.5), 1.25);
-        assert_eq!(capsule.radius_after(-1.), 0.25);
-        assert_eq!(capsule.radius_after(f32::NEG_INFINITY), 0.25);
-        assert_eq!(capsule.radius_after(f32::INFINITY), f32::INFINITY);
-        assert_eq!(capsule.radius_after(f32::NAN), f32::INFINITY);
-        // The growth is under half the step between `f32`s at 0.25.
-        assert_eq!(capsule.radius_after(1e-9), 0.25_f32.next_up());
-    }
-
-    #[test]
-    fn a_capsule_with_no_speed_keeps_its_radius_at_an_infinite_age() {
-        let capsule = Capsule {
-            a: [0.; 3],
-            b: [1., 0., 0.],
-            radius: 0.25,
-            speed: 0.,
-        };
-        assert_eq!(capsule.radius_after(f32::INFINITY), 0.25);
     }
 }

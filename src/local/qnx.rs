@@ -43,6 +43,8 @@ union Received {
 
 pub(super) struct Server {
     attach: NonNull<NameAttach>,
+    controller: Option<i32>,
+    session: u64,
 }
 
 // SAFETY: the `name_attach_t` belongs to this value alone, and the kernel calls made with its
@@ -68,7 +70,11 @@ impl Server {
         // SAFETY: `dispatch` is a live dispatch handle and `name` is a NUL-terminated string.
         let attach = unsafe { qnx_sys::name_attach(dispatch, name.as_ptr(), LOCAL_NAME) };
         NonNull::new(attach)
-            .map(|attach| Self { attach })
+            .map(|attach| Self {
+                attach,
+                controller: None,
+                session: 0,
+            })
             .ok_or_else(|| {
                 let source = io::Error::last_os_error();
                 // SAFETY: `dispatch` is live and used by nothing else. Destroying it destroys
@@ -93,10 +99,10 @@ impl Server {
     }
 
     /// Blocks until one request has arrived and `respond`'s reply to it has been sent.
-    /// `respond` also takes the request's length in bytes.
+    /// `respond` takes the received and source lengths in bytes.
     pub(super) fn exchange(
         &mut self,
-        mut respond: impl FnMut(RawRequest, usize) -> RawReply,
+        mut respond: impl FnMut(RawRequest, usize, usize, u64) -> RawReply,
     ) -> Result<(), LocalError> {
         loop {
             // SAFETY: every field of `Received` is integers and floats, for which zero is valid.
@@ -127,7 +133,14 @@ impl Server {
                     }
                 }
                 // The kernel gives a pulse the receive id 0.
-                0 => heed(pulse),
+                0 => {
+                    if i32::from(pulse.code) == libc::_PULSE_CODE_DISCONNECT
+                        && self.controller == Some(pulse.scoid)
+                    {
+                        self.controller = None;
+                    }
+                    heed(pulse);
+                }
                 // A client's `name_open` may send this, and wait for a reply.
                 _ if kind == qnx_sys::IO_CONNECT => {
                     // SAFETY: `rcvid` is a client blocked on this channel, as just received,
@@ -142,9 +155,18 @@ impl Server {
                     client_answered("MsgError", status)?;
                 }
                 _ => {
-                    // The kernel copied `msglen` bytes: all of a message no longer than
-                    // `Received`. A length that is no `usize` is no request's either.
-                    let reply = respond(request, usize::try_from(info.msglen).unwrap_or(0));
+                    // An oversized source can have a valid prefix in the receive buffer.
+                    // Both lengths must match before the shared handler answers.
+                    if self.controller != Some(info.scoid) {
+                        self.controller = Some(info.scoid);
+                        self.session = super::next_generation();
+                    }
+                    let reply = respond(
+                        request,
+                        usize::try_from(info.msglen).unwrap_or(0),
+                        usize::try_from(info.srcmsglen).unwrap_or(0),
+                        self.session,
+                    );
                     // SAFETY: `rcvid` is a client blocked on this channel, as just received,
                     // and `reply` is valid to read for the size passed.
                     let status = unsafe {
@@ -194,9 +216,14 @@ pub(super) struct Client {
     coid: c_int,
     name: String,
     timeout_ns: u64,
+    generation: u64,
 }
 
 impl Client {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(super) fn connect(name: &CStr, timeout: Duration) -> Result<Self, LocalError> {
         // SAFETY: `name` is a NUL-terminated string.
         let coid = unsafe { qnx_sys::name_open(name.as_ptr(), 0) };
@@ -217,6 +244,7 @@ impl Client {
         }
         Ok(Self {
             coid,
+            generation: super::next_generation(),
             name: lossy(name),
             timeout_ns: u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX),
         })

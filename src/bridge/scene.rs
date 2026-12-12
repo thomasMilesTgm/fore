@@ -1,24 +1,18 @@
 //! The robots and cells the bridge is told about, and each model's geometry.
 
-use crate::cone::ConeError;
-use crate::cone::Cones;
 use crate::cone::Limits;
 use crate::cone::Sizes;
-use crate::kinematics::KinematicsError;
-use crate::kinematics::Tree;
 use crate::wire::Model;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
     #[error(transparent)]
     Cells(#[from] crate::twin::TwinError),
-    #[error("could not read the URDF of the {}", model_name(*.model))]
-    Urdf {
+    #[error("could not construct the {} model", model_name(*.model))]
+    Model {
         model: Model,
-        source: KinematicsError,
+        source: crate::bounds::TwinError,
     },
-    #[error("the {}'s table of sizes does not fit its URDF", model_name(*.model))]
-    Sizes { model: Model, source: ConeError },
 }
 
 /// The name the viewer knows a model by.
@@ -29,35 +23,7 @@ pub fn model_name(model: Model) -> &'static str {
     }
 }
 
-/// What the claim check, and a simulation, need to know about one model.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelGeometry {
-    pub model: Model,
-    pub tree: Tree,
-    /// How far the root link's origin is above the floor, in metres.
-    pub base_height: f32,
-    /// The capsules a twin daemon would publish for this model.
-    pub cones: Cones,
-}
-
-impl ModelGeometry {
-    pub fn new(
-        model: Model,
-        urdf: &str,
-        sizes: &Sizes,
-        limits: &Limits,
-    ) -> Result<Self, SceneError> {
-        let tree = Tree::from_urdf(urdf).map_err(|source| SceneError::Urdf { model, source })?;
-        let bad_sizes = |source| SceneError::Sizes { model, source };
-        let cones = Cones::new(&tree, sizes, limits).map_err(bad_sizes)?;
-        Ok(Self {
-            model,
-            tree,
-            base_height: sizes.base_height,
-            cones,
-        })
-    }
-}
+pub use crate::bounds::Shape as ModelGeometry;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Robot {
@@ -85,6 +51,7 @@ impl Scene {
             .into_iter()
             .map(|(model, urdf)| {
                 ModelGeometry::new(model, urdf, Sizes::of(model), &Limits::of(model))
+                    .map_err(|source| SceneError::Model { model, source })
             })
             .collect::<Result<_, _>>()?;
         let robot = |id, name: &str, model, cell| Robot {

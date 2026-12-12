@@ -259,6 +259,31 @@ fn allowed_off_qnx(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Expected {
+    pub robot: u32,
+    pub model: Model,
+    pub base: Pose,
+}
+
+impl OptionValue for Expected {
+    const EXPECTED: &'static str = "<robot>@<model>@<x>,<y>,<yaw>";
+}
+
+impl FromStr for Expected {
+    type Err = Unreadable;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bad = || Unreadable(Self::EXPECTED);
+        let (robot, rest) = text.split_once('@').ok_or_else(bad)?;
+        let (model, base) = rest.split_once('@').ok_or_else(bad)?;
+        Ok(Self {
+            robot: robot.parse().map_err(|_| bad())?,
+            model: model.parse().map_err(|_| bad())?,
+            base: base.parse().map_err(|_| bad())?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

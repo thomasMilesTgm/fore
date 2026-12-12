@@ -13,6 +13,8 @@ use std::convert::Infallible;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::io;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::os::OsError;
@@ -35,9 +37,34 @@ pub fn query_name(robot: u32) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
-    /// The gap the controller wants to keep, in metres. The server refuses one that is negative
-    /// or not finite.
-    pub margin_m: f32,
+    pub model_id: crate::wire::ModelId,
+    pub sample_seq: u32,
+    pub sampled_ns: u64,
+    pub pose: [f32; 3],
+    pub joint_count: u32,
+    pub joints: [f32; crate::wire::MAX_JOINTS],
+    pub plan: [f32; crate::wire::MAX_JOINTS],
+}
+
+impl Request {
+    pub fn new(seq: u32, sampled_ns: u64, state: &crate::wire::State) -> Result<Self, LocalError> {
+        let count = state.joints.len();
+        if count > crate::wire::MAX_JOINTS || state.plan.len() != count {
+            return Err(LocalError::Refused);
+        }
+        let mut request = Self {
+            model_id: state.model_id,
+            sample_seq: seq,
+            sampled_ns,
+            pose: [state.pose.x, state.pose.y, state.pose.yaw],
+            joint_count: count as u32,
+            joints: [0.; crate::wire::MAX_JOINTS],
+            plan: [0.; crate::wire::MAX_JOINTS],
+        };
+        request.joints[..count].copy_from_slice(&state.joints);
+        request.plan[..count].copy_from_slice(&state.plan);
+        Ok(request)
+    }
 }
 
 /// What the twin daemon knows about the controller's planned motion.
@@ -57,7 +84,7 @@ pub enum Answer {
     /// No neighbour has been heard: nothing is known to be in the way.
     NoNeighbours,
     /// Nothing is known to be clear: a neighbour's cone has no bound, or, where `neighbour` is
-    /// the asking robot's own id, the daemon has no fresh joints or plan for it.
+    /// the asking robot's own id, the query has stale or invalid joints or plan.
     Untrusted {
         /// The robot id of that neighbour, or the asking robot's own.
         neighbour: u32,
@@ -66,7 +93,10 @@ pub enum Answer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reply {
+    pub sample_seq: u32,
+    pub sampled_ns: u64,
     pub answer: Answer,
+    pub ready: bool,
     /// The priority the server's thread ran at while it answered. On QNX, the highest priority
     /// among the thread that asked and any waiting behind it.
     pub server_priority: rt::Priority,
@@ -90,7 +120,7 @@ pub enum LocalError {
     NameTaken(String),
     #[error(
         "the twin daemon refused the query: it speaks another version of this protocol, or the \
-         margin asked for is negative or not finite"
+         sample has invalid joint counts"
     )]
     Refused,
     #[error("the twin daemon's reply is not one this version of the protocol understands")]
@@ -115,8 +145,34 @@ impl Server {
         &mut self,
         mut answer: impl FnMut(Request) -> Answer,
     ) -> Result<(), LocalError> {
-        self.0
-            .exchange(|request, length| reply_to(request, length, &mut answer))
+        self.0.exchange(|request, length, source_length, _session| {
+            reply_to(request, length, source_length, &mut answer)
+        })
+    }
+
+    pub fn serve_ready_one(
+        &mut self,
+        mut answer: impl FnMut(Request, u64) -> (Answer, bool),
+    ) -> Result<(), LocalError> {
+        self.0.exchange(|request, length, source_length, session| {
+            let mut ready = false;
+            let mut reply = reply_to(request, length, source_length, &mut |request| {
+                let result = answer(request, session);
+                ready = result.1;
+                result.0
+            });
+            reply.ready = u32::from(ready);
+            reply
+        })
+    }
+
+    pub fn serve_ready(
+        &mut self,
+        mut answer: impl FnMut(Request, u64) -> (Answer, bool),
+    ) -> Result<Infallible, LocalError> {
+        loop {
+            self.serve_ready_one(&mut answer)?;
+        }
     }
 
     /// Answers queries until the system fails a call.
@@ -133,7 +189,17 @@ impl Server {
 /// The controller's end.
 pub struct Client(platform::Client);
 
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Client {
+    /// Changes whenever the transport opens a connection, including an internal reconnect.
+    pub fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+
     /// A client whose every query gives up when the server has not replied within `timeout`.
     ///
     /// # Errors
@@ -148,7 +214,11 @@ impl Client {
     /// [`LocalError::NotRunning`] when the server has gone, and [`LocalError::TimedOut`] when
     /// it is there but has not replied in time. A later query can still succeed.
     pub fn query(&mut self, request: Request) -> Result<Reply, LocalError> {
-        self.0.exchange(RawRequest::from(request))?.try_into()
+        let reply: Reply = self.0.exchange(RawRequest::from(request))?.try_into()?;
+        if (reply.sample_seq, reply.sampled_ns) != (request.sample_seq, request.sampled_ns) {
+            return Err(LocalError::BadReply);
+        }
+        Ok(reply)
     }
 }
 
@@ -168,7 +238,7 @@ fn lossy(name: &CStr) -> String {
 /// keeps the types up to `_IO_MAX` (0x1FF) for its own I/O messages, so this is above them.
 const QUERY_KIND: u16 = 0x4651;
 const REPLY_KIND: u16 = 0x4652;
-const VERSION: u16 = 1;
+const VERSION: u16 = 5;
 
 const STATUS_MEASURED: u32 = 0;
 const STATUS_NO_NEIGHBOURS: u32 = 1;
@@ -184,7 +254,13 @@ const STATUS_REFUSED: u32 = u32::MAX;
 struct RawRequest {
     kind: u16,
     version: u16,
-    margin_m: f32,
+    sample_seq: u32,
+    sampled_ns: u64,
+    model_id: crate::wire::ModelId,
+    pose: [f32; 3],
+    joint_count: u32,
+    joints: [f32; crate::wire::MAX_JOINTS],
+    plan: [f32; crate::wire::MAX_JOINTS],
 }
 
 /// A reply as the two processes exchange it: native byte order, no padding.
@@ -198,6 +274,9 @@ struct RawReply {
     neighbour: u32,
     neighbour_age_ns: u64,
     server_priority: i32,
+    ready: u32,
+    sampled_ns: u64,
+    sample_seq: u32,
     reserved: u32,
 }
 
@@ -205,15 +284,25 @@ const REQUEST_SIZE: usize = size_of::<RawRequest>();
 const REPLY_SIZE: usize = size_of::<RawReply>();
 
 // Each size is the sum of the fields' sizes: no padding, so every byte is initialised.
-const _: () = assert!(REQUEST_SIZE == 8);
-const _: () = assert!(REPLY_SIZE == 32);
+const REQUEST_FIXED_BYTES: usize = 64;
+const JOINT_PAIR_BYTES: usize = 2 * size_of::<f32>();
+const REPLY_BYTES: usize = 48;
+const _: () =
+    assert!(REQUEST_SIZE == REQUEST_FIXED_BYTES + JOINT_PAIR_BYTES * crate::wire::MAX_JOINTS);
+const _: () = assert!(REPLY_SIZE == REPLY_BYTES);
 
 impl From<Request> for RawRequest {
     fn from(request: Request) -> Self {
         Self {
             kind: QUERY_KIND,
             version: VERSION,
-            margin_m: request.margin_m,
+            sample_seq: request.sample_seq,
+            sampled_ns: request.sampled_ns,
+            model_id: request.model_id,
+            pose: request.pose,
+            joint_count: request.joint_count,
+            joints: request.joints,
+            plan: request.plan,
         }
     }
 }
@@ -227,6 +316,9 @@ impl RawReply {
         neighbour: 0,
         neighbour_age_ns: 0,
         server_priority: 0,
+        ready: 0,
+        sampled_ns: 0,
+        sample_seq: 0,
         reserved: 0,
     };
 
@@ -284,17 +376,69 @@ mod bytes {
             );
             put(
                 &mut bytes,
-                offset_of!(Self, margin_m),
-                self.margin_m.to_ne_bytes(),
+                offset_of!(Self, sample_seq),
+                self.sample_seq.to_ne_bytes(),
             );
+            put(
+                &mut bytes,
+                offset_of!(Self, sampled_ns),
+                self.sampled_ns.to_ne_bytes(),
+            );
+            put(
+                &mut bytes,
+                offset_of!(Self, joint_count),
+                self.joint_count.to_ne_bytes(),
+            );
+            put(&mut bytes, offset_of!(Self, model_id), self.model_id);
+            self.pose.iter().enumerate().for_each(|(index, value)| {
+                put(
+                    &mut bytes,
+                    offset_of!(Self, pose) + index * size_of::<f32>(),
+                    value.to_ne_bytes(),
+                );
+            });
+            self.joints.iter().enumerate().for_each(|(index, value)| {
+                put(
+                    &mut bytes,
+                    offset_of!(Self, joints) + index * size_of::<f32>(),
+                    value.to_ne_bytes(),
+                );
+            });
+            self.plan.iter().enumerate().for_each(|(index, value)| {
+                put(
+                    &mut bytes,
+                    offset_of!(Self, plan) + index * size_of::<f32>(),
+                    value.to_ne_bytes(),
+                );
+            });
             bytes
         }
-
         pub(in crate::local) fn from_bytes(bytes: [u8; REQUEST_SIZE]) -> Self {
             Self {
                 kind: u16::from_ne_bytes(take(&bytes, offset_of!(Self, kind))),
                 version: u16::from_ne_bytes(take(&bytes, offset_of!(Self, version))),
-                margin_m: f32::from_ne_bytes(take(&bytes, offset_of!(Self, margin_m))),
+                sample_seq: u32::from_ne_bytes(take(&bytes, offset_of!(Self, sample_seq))),
+                sampled_ns: u64::from_ne_bytes(take(&bytes, offset_of!(Self, sampled_ns))),
+                model_id: take(&bytes, offset_of!(Self, model_id)),
+                joint_count: u32::from_ne_bytes(take(&bytes, offset_of!(Self, joint_count))),
+                pose: std::array::from_fn(|index| {
+                    f32::from_ne_bytes(take(
+                        &bytes,
+                        offset_of!(Self, pose) + index * size_of::<f32>(),
+                    ))
+                }),
+                joints: std::array::from_fn(|index| {
+                    f32::from_ne_bytes(take(
+                        &bytes,
+                        offset_of!(Self, joints) + index * size_of::<f32>(),
+                    ))
+                }),
+                plan: std::array::from_fn(|index| {
+                    f32::from_ne_bytes(take(
+                        &bytes,
+                        offset_of!(Self, plan) + index * size_of::<f32>(),
+                    ))
+                }),
             }
         }
     }
@@ -338,6 +482,21 @@ mod bytes {
                 offset_of!(Self, reserved),
                 self.reserved.to_ne_bytes(),
             );
+            put(
+                &mut bytes,
+                offset_of!(Self, ready),
+                self.ready.to_ne_bytes(),
+            );
+            put(
+                &mut bytes,
+                offset_of!(Self, sample_seq),
+                self.sample_seq.to_ne_bytes(),
+            );
+            put(
+                &mut bytes,
+                offset_of!(Self, sampled_ns),
+                self.sampled_ns.to_ne_bytes(),
+            );
             bytes
         }
 
@@ -356,6 +515,9 @@ mod bytes {
                     &bytes,
                     offset_of!(Self, server_priority),
                 )),
+                ready: u32::from_ne_bytes(take(&bytes, offset_of!(Self, ready))),
+                sample_seq: u32::from_ne_bytes(take(&bytes, offset_of!(Self, sample_seq))),
+                sampled_ns: u64::from_ne_bytes(take(&bytes, offset_of!(Self, sampled_ns))),
                 reserved: u32::from_ne_bytes(take(&bytes, offset_of!(Self, reserved))),
             }
         }
@@ -383,7 +545,10 @@ impl TryFrom<RawReply> for Reply {
             _ => return Err(LocalError::BadReply),
         };
         Ok(Self {
+            sample_seq: raw.sample_seq,
+            sampled_ns: raw.sampled_ns,
             answer,
+            ready: raw.ready == 1,
             server_priority: rt::Priority(raw.server_priority),
         })
     }
@@ -391,8 +556,8 @@ impl TryFrom<RawReply> for Reply {
 
 /// Whether a message of `length` bytes that starts with `kind` and `version` is a query in this
 /// version of the protocol.
-fn is_query(kind: u16, version: u16, length: usize) -> bool {
-    (kind, version, length) == (QUERY_KIND, VERSION, REQUEST_SIZE)
+fn is_query(kind: u16, version: u16, length: usize, source_length: usize) -> bool {
+    (kind, version, length, source_length) == (QUERY_KIND, VERSION, REQUEST_SIZE, REQUEST_SIZE)
 }
 
 /// The reply to send for a message of `length` bytes that begins as `request`, stamped with the
@@ -400,15 +565,28 @@ fn is_query(kind: u16, version: u16, length: usize) -> bool {
 fn reply_to(
     request: RawRequest,
     length: usize,
+    source_length: usize,
     answer: &mut impl FnMut(Request) -> Answer,
 ) -> RawReply {
-    let margin_m = request.margin_m;
-    // A margin is a distance: zero is the least one, so the comparison is exact.
-    if !is_query(request.kind, request.version, length) || !margin_m.is_finite() || margin_m < 0. {
+    if !is_query(request.kind, request.version, length, source_length)
+        || request.joint_count as usize > crate::wire::MAX_JOINTS
+    {
         return RawReply::REFUSED;
     }
-    let answer = answer(Request { margin_m });
-    RawReply::new(answer, rt::current_priority())
+    let answer = answer(Request {
+        sample_seq: request.sample_seq,
+        sampled_ns: request.sampled_ns,
+        model_id: request.model_id,
+        pose: request.pose,
+        joint_count: request.joint_count,
+        joints: request.joints,
+        plan: request.plan,
+    });
+    RawReply {
+        sample_seq: request.sample_seq,
+        sampled_ns: request.sampled_ns,
+        ..RawReply::new(answer, rt::current_priority())
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +594,48 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn reply_identifies_each_checked_sample() {
+        for (seq, sampled_ns, x) in [(42, 123, 1.), (43, 456, 2.)] {
+            let request = Request {
+                sample_seq: seq,
+                sampled_ns,
+                pose: [x, 0., 0.],
+                ..REQUEST
+            };
+            let raw = RawRequest::from_bytes(RawRequest::from(request).to_bytes());
+            let answer = reply_to(raw, REQUEST_SIZE, REQUEST_SIZE, &mut |checked| {
+                assert_eq!(checked, request);
+                Answer::Measured {
+                    gap_m: checked.pose[0],
+                    neighbour: 3,
+                    neighbour_age_ns: 0,
+                }
+            });
+            let reply = Reply::try_from(RawReply::from_bytes(answer.to_bytes())).expect("reply");
+            assert_eq!((reply.sample_seq, reply.sampled_ns), (seq, sampled_ns));
+            assert_eq!(
+                reply.answer,
+                Answer::Measured {
+                    gap_m: x,
+                    neighbour: 3,
+                    neighbour_age_ns: 0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn readiness_survives_local_reply_encoding() {
+        for ready in [false, true] {
+            let mut raw = RawReply::new(Answer::NoNeighbours, rt::Priority(10));
+            raw.ready = u32::from(ready);
+            let reply = Reply::try_from(RawReply::from_bytes(raw.to_bytes())).expect("reply");
+            assert_eq!(reply.ready, ready);
+            assert_eq!(reply.answer, Answer::NoNeighbours);
+        }
+    }
 
     #[test]
     fn query_name_carries_the_robot_id() {
@@ -427,7 +647,15 @@ mod tests {
         neighbour: 3,
         neighbour_age_ns: 4_000_000,
     };
-    const REQUEST: Request = Request { margin_m: 0.25 };
+    const REQUEST: Request = Request {
+        model_id: [7; 32],
+        sample_seq: 42,
+        sampled_ns: 123,
+        pose: [1., 2., 3.],
+        joint_count: 2,
+        joints: [0.25; crate::wire::MAX_JOINTS],
+        plan: [0.5; crate::wire::MAX_JOINTS],
+    };
     /// Longer than any query here takes unless the code is broken.
     const TIMEOUT: Duration = Duration::from_secs(10);
     /// For the query that is meant to time out.
@@ -439,7 +667,7 @@ mod tests {
     }
 
     fn reply_to_request(request: RawRequest, answer: Answer) -> RawReply {
-        reply_to(request, REQUEST_SIZE, &mut |_| answer)
+        reply_to(request, REQUEST_SIZE, REQUEST_SIZE, &mut |_| answer)
     }
 
     #[test]
@@ -463,10 +691,39 @@ mod tests {
         assert_eq!(
             reply,
             Reply {
+                sample_seq: REQUEST.sample_seq,
+                sampled_ns: REQUEST.sampled_ns,
                 answer: ANSWER,
+                ready: false,
                 server_priority
             }
         );
+    }
+
+    #[test]
+    fn client_rejects_a_reply_for_another_sample() {
+        let name = unique_name("wrong-sample");
+        let mut server = Server::bind(&name).expect("the name is free");
+        let serving = thread::spawn(move || {
+            for (seq, sampled_ns) in [
+                (REQUEST.sample_seq + 1, REQUEST.sampled_ns),
+                (REQUEST.sample_seq, REQUEST.sampled_ns + 1),
+            ] {
+                server
+                    .0
+                    .exchange(|_, _, _, _| RawReply {
+                        sample_seq: seq,
+                        sampled_ns,
+                        ..RawReply::new(ANSWER, rt::Priority(0))
+                    })
+                    .expect("client sends a query");
+            }
+        });
+        let mut client = Client::connect(&name, TIMEOUT).expect("server bound");
+        for _ in 0..2 {
+            assert!(matches!(client.query(REQUEST), Err(LocalError::BadReply)));
+        }
+        serving.join().expect("server finished");
     }
 
     #[test]
@@ -476,7 +733,7 @@ mod tests {
         let serving = thread::spawn(move || {
             (0..2).try_for_each(|_| {
                 server.serve_one(|request| Answer::Measured {
-                    gap_m: request.margin_m,
+                    gap_m: request.pose[0],
                     neighbour: 3,
                     neighbour_age_ns: 0,
                 })
@@ -484,10 +741,13 @@ mod tests {
         });
         let gaps: Vec<Answer> = [1., 2.]
             .into_iter()
-            .map(|margin_m| {
+            .map(|x| {
                 let mut client = Client::connect(&name, TIMEOUT).expect("the server is bound");
                 let reply = client
-                    .query(Request { margin_m })
+                    .query(Request {
+                        pose: [x, 0., 0.],
+                        ..REQUEST
+                    })
                     .expect("the server answers each client");
                 reply.answer
             })
@@ -612,12 +872,27 @@ mod tests {
 
     #[test]
     fn only_a_message_of_a_query_s_kind_version_and_length_is_a_query() {
-        assert!(is_query(QUERY_KIND, VERSION, REQUEST_SIZE));
-        assert!(!is_query(REPLY_KIND, VERSION, REQUEST_SIZE));
-        assert!(!is_query(QUERY_KIND, VERSION + 1, REQUEST_SIZE));
-        assert!(!is_query(QUERY_KIND, VERSION, REQUEST_SIZE - 1));
-        assert!(!is_query(QUERY_KIND, VERSION, REQUEST_SIZE + 1));
-        assert!(!is_query(QUERY_KIND, VERSION, 0));
+        assert!(is_query(QUERY_KIND, VERSION, REQUEST_SIZE, REQUEST_SIZE));
+        assert!(!is_query(REPLY_KIND, VERSION, REQUEST_SIZE, REQUEST_SIZE));
+        assert!(!is_query(
+            QUERY_KIND,
+            VERSION + 1,
+            REQUEST_SIZE,
+            REQUEST_SIZE
+        ));
+        assert!(!is_query(
+            QUERY_KIND,
+            VERSION,
+            REQUEST_SIZE - 1,
+            REQUEST_SIZE
+        ));
+        assert!(!is_query(
+            QUERY_KIND,
+            VERSION,
+            REQUEST_SIZE + 1,
+            REQUEST_SIZE
+        ));
+        assert!(!is_query(QUERY_KIND, VERSION, 0, REQUEST_SIZE));
     }
 
     #[test]
@@ -627,16 +902,20 @@ mod tests {
             version: VERSION + 1,
             ..query
         };
-        let margin = |margin_m| RawRequest { margin_m, ..query };
+
         for (request, length) in [
             (another_version, REQUEST_SIZE),
             (query, REQUEST_SIZE + 1),
-            (margin(-0.25), REQUEST_SIZE),
-            (margin(f32::NAN), REQUEST_SIZE),
-            (margin(f32::INFINITY), REQUEST_SIZE),
+            (
+                RawRequest {
+                    joint_count: crate::wire::MAX_JOINTS as u32 + 1,
+                    ..query
+                },
+                REQUEST_SIZE,
+            ),
         ] {
             let mut calls = 0;
-            let reply = reply_to(request, length, &mut |_| {
+            let reply = reply_to(request, length, length, &mut |_| {
                 calls += 1;
                 ANSWER
             });
@@ -645,6 +924,26 @@ mod tests {
                 matches!(Reply::try_from(reply), Err(LocalError::Refused)),
                 "{request:?}, {length} bytes"
             );
+        }
+    }
+
+    #[test]
+    fn source_and_received_lengths_must_both_match() {
+        for received in [0, REQUEST_SIZE - 1, REQUEST_SIZE, REQUEST_SIZE + 1] {
+            for source in [0, REQUEST_SIZE - 1, REQUEST_SIZE, REQUEST_SIZE + 1] {
+                let valid = received == REQUEST_SIZE && source == REQUEST_SIZE;
+                let mut calls = 0;
+                let reply = reply_to(RawRequest::from(REQUEST), received, source, &mut |_| {
+                    calls += 1;
+                    ANSWER
+                });
+                assert_eq!(calls, usize::from(valid));
+                if valid {
+                    assert_eq!(Reply::try_from(reply).expect("exact frame").answer, ANSWER);
+                } else {
+                    assert!(matches!(Reply::try_from(reply), Err(LocalError::Refused)));
+                }
+            }
         }
     }
 

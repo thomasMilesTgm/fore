@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 
+use crate::bounds;
+use crate::bounds::Capsule;
 use crate::bridge::Event;
-use crate::bridge::check;
 use crate::bridge::check::Margin;
 use crate::bridge::frame;
 use crate::bridge::frame::MAX_DELAY_MS;
@@ -14,12 +15,9 @@ use crate::bridge::frame::milliseconds;
 use crate::bridge::scene::Scene;
 use crate::bridge::scene::model_name;
 use crate::clock::seconds_up;
-use crate::cone;
-use crate::kinematics::base_frame;
 use crate::time::NANOSECONDS_PER_SECOND;
 #[cfg(test)]
 use crate::wire::AGE_UNBOUNDED;
-use crate::wire::Capsule;
 use crate::wire::DELAY_UNKNOWN;
 use crate::wire::State;
 use crate::wire::ViewEntry;
@@ -56,6 +54,7 @@ const MS_PER_SECOND: f64 = 1e3;
 
 pub struct World {
     scene: Scene,
+    models: bounds::Models,
     start_ns: u64,
     /// One for each of the scene's robots, in their order.
     heard: Vec<Heard>,
@@ -104,6 +103,7 @@ struct Tally {
     /// metres.
     worst_margin: Option<f64>,
     invalid: u64,
+    unknown_model: u64,
 }
 
 /// One link tested against one neighbor's cone.
@@ -151,6 +151,7 @@ impl World {
     pub fn new(scene: Scene, start_ns: u64) -> Self {
         Self {
             heard: scene.robots.iter().map(|_| Heard::default()).collect(),
+            models: bounds::Models::new(scene.models.clone()),
             scene,
             start_ns,
             tally: Tally::default(),
@@ -162,6 +163,10 @@ impl World {
         }
     }
 
+    pub fn unknown_model(&self) -> u64 {
+        self.tally.unknown_model
+    }
+
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -171,6 +176,15 @@ impl World {
     pub fn apply(&mut self, event: Event, now_ns: u64) {
         self.rate.roll(now_ns);
         self.rate.in_window += 1;
+        if let Event::Truth { robot, state, .. } | Event::Published { robot, state, .. } = &event
+            && self.models.get(&state.model_id).is_none()
+        {
+            self.tally.unknown_model += 1;
+            if let Some(index) = self.scene.robot_index(*robot) {
+                self.heard[index] = Heard::default();
+            }
+            return;
+        }
         let accepted = match event {
             Event::Truth {
                 robot,
@@ -215,12 +229,10 @@ impl World {
     /// have, or with joints its model cannot take.
     fn truth(&mut self, robot: u32, sent_ns: u64, state: State, now_ns: u64) -> Option<()> {
         let index = self.scene.robot_index(robot)?;
-        let geometry = self
-            .scene
-            .geometry(state.model)
-            .filter(|geometry| geometry.model == self.scene.robots[index].model)?;
-        let base = base_frame(state.pose, f64::from(geometry.base_height));
-        let frames = geometry.tree.link_frames(&state.joints, base).ok()?;
+        let geometry = self.models.get(&state.model_id).filter(|geometry| {
+            geometry.model == self.scene.robots[index].model && geometry.model == state.model
+        })?;
+        let positioned = geometry.positioned(state.pose, &state.joints).ok()?;
 
         let views = self.heard.iter().zip(&self.scene.robots);
         let checks = views
@@ -234,36 +246,26 @@ impl World {
                 // A truth sampled before the held state says nothing about where the robot
                 // went after it.
                 let held = self.heard[index].state(entry.seq).filter(|held| {
-                    held.sent_ns <= sent_ns && held.capsules.len() == geometry.cones.links().len()
+                    held.sent_ns <= sent_ns && held.capsules.len() == geometry.tree().links().len()
                 });
                 let age_ns = entry
                     .age_ns
                     .saturating_add(drift_span(now_ns.saturating_sub(view.at_ns)));
                 let margins = held.map(|held| {
                     let belief_age = seconds_up(age_ns);
-                    check::cap_margins(
-                        geometry.cones.links(),
-                        &frames,
-                        &held.capsules,
-                        sent_ns - held.sent_ns,
-                    )
-                    .zip(check::margins(
-                        geometry.cones.links(),
-                        &frames,
-                        &held.capsules,
-                        belief_age,
-                    ))
-                    .zip(&held.capsules)
-                    .map(|((margin, belief), capsule)| {
-                        let allowance = f64::from(capsule.speed) * TRANSIT_ALLOWANCE_NS as f64
-                            / NANOSECONDS_PER_SECOND as f64;
-                        (
-                            margin,
-                            capsule.speed > 0.,
-                            (age_ns <= MAX_BOUNDED_AGE_NS).then_some((belief.mesh, allowance)),
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                    positioned
+                        .claim(&held.capsules, sent_ns - held.sent_ns, belief_age)
+                        .zip(&held.capsules)
+                        .map(|((margin, belief), capsule)| {
+                            let allowance = f64::from(capsule.speed) * TRANSIT_ALLOWANCE_NS as f64
+                                / NANOSECONDS_PER_SECOND as f64;
+                            (
+                                margin,
+                                capsule.speed > 0.,
+                                (age_ns <= MAX_BOUNDED_AGE_NS).then_some((belief.mesh, allowance)),
+                            )
+                        })
+                        .collect::<Vec<_>>()
                 });
                 Some((viewer.id, margins))
             })
@@ -373,6 +375,11 @@ impl World {
         if state.model != self.scene.robots[index].model {
             return None;
         }
+        let geometry = self.models.get(&state.model_id)?;
+        if geometry.model != state.model {
+            return None;
+        }
+        let capsules = geometry.capsules(state.pose, &state.joints).ok()?;
         let heard = &mut self.heard[index];
         if heard
             .published
@@ -411,7 +418,7 @@ impl World {
             seq,
             sent_ns,
             at_ns: now_ns,
-            capsules: state.capsules,
+            capsules,
         });
         Some(())
     }
@@ -521,7 +528,7 @@ impl World {
                 let gap = own
                     .zip(held)
                     .filter(|_| bounded)
-                    .and_then(|(own, held)| cone::gap(&own.capsules, &held.capsules, age));
+                    .and_then(|(own, held)| bounds::gap(&own.capsules, &held.capsules, age));
                 Some(frame::Neighbor {
                     id: entry.robot,
                     seq: entry.seq,
@@ -616,7 +623,7 @@ mod tests {
     const MS: u64 = 1_000_000;
 
     /// A spinner's state with its base at `x` and `y` and its arm along X.
-    fn state(x: f32, y: f32, capsules: Vec<Capsule>) -> State {
+    fn state(x: f32, y: f32) -> State {
         State {
             model: Model::RebotArm,
             cell: 0,
@@ -624,7 +631,7 @@ mod tests {
             horizon_ms: 0,
             joints: vec![0.],
             plan: vec![0.],
-            capsules,
+            model_id: two_spinners().models[0].model_id,
         }
     }
 
@@ -645,7 +652,7 @@ mod tests {
             robot,
             seq,
             sent_ns,
-            state: state(x, 0., capsules(x)),
+            state: state(x, 0.),
         }
     }
 
@@ -654,7 +661,7 @@ mod tests {
         Event::Truth {
             robot,
             sent_ns,
-            state: state(x, y, Vec::new()),
+            state: state(x, y),
         }
     }
 
@@ -674,12 +681,50 @@ mod tests {
 
     /// Both robots published, and robot 1 holds robot 2's state 7 with an age that is 1/64 s
     /// at 30 ms and 1/32 s at 45.625 ms.
-    fn world() -> World {
+    fn synthetic_world() -> World {
         let mut world = World::new(two_spinners(), 0);
         world.apply(published(1, 3, 9 * MS), 10 * MS);
         world.apply(published(2, 7, 9 * MS), 10 * MS);
+        // Exact synthetic held bounds isolate claim arithmetic and the viewer JSON contract.
+        world.heard.iter_mut().zip([0., 3.]).for_each(|(heard, x)| {
+            heard
+                .published
+                .back_mut()
+                .expect("fixture published")
+                .capsules = capsules(x);
+        });
         world.apply(view(7, 5_625_000), 20 * MS);
         world
+    }
+
+    #[test]
+    fn unknown_model_is_counted_and_clears_truth_and_cached_states() {
+        let mut world = synthetic_world();
+        world.apply(truth(2, 29 * MS, 0.), 30 * MS);
+        let mut state = state(3., 0.);
+        state.model_id[0] ^= 1;
+        world.apply(
+            Event::Published {
+                robot: 2,
+                seq: 8,
+                sent_ns: 30 * MS,
+                state: state.clone(),
+            },
+            31 * MS,
+        );
+        world.apply(
+            Event::Truth {
+                robot: 2,
+                sent_ns: 30 * MS,
+                state,
+            },
+            31 * MS,
+        );
+        assert_eq!(world.unknown_model(), 2);
+        let frame = world.frame(31 * MS);
+        assert_eq!(frame.truth, []);
+        assert_eq!(frame.twins.iter().map(|t| t.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(frame.views[0].neighbors[0].capsules, []);
     }
 
     #[test]
@@ -720,9 +765,9 @@ mod tests {
 
     #[test]
     fn leave_decodes_and_removes_only_the_named_membership_in_order() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(truth(2, 29 * MS, 0.), 30 * MS);
-        let mut second_cell = state(3., 0., Vec::new());
+        let mut second_cell = state(3., 0.);
         second_cell.cell = 1;
         world.apply(
             Event::Published {
@@ -756,7 +801,7 @@ mod tests {
 
     #[test]
     fn frame_is_the_json_the_viewer_reads() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(truth(2, 29 * MS, 0.), 30 * MS);
         let frame = serde_json::to_string(&world.frame(45_625_000)).expect("a frame is plain data");
         assert_eq!(frame, FRAME);
@@ -787,8 +832,8 @@ mod tests {
 
     #[test]
     fn hello_names_the_scene() {
-        let hello =
-            serde_json::to_string(&world().hello(true, Some(2))).expect("a hello is plain data");
+        let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)))
+            .expect("a hello is plain data");
         const HELLO: &str = concat!(
             r#"{"hello":{"models":{"rebot_arm":{"joints":["turn"],"links":["base","arm"]}},"#,
             r#""robots":[{"id":1,"name":"left","model":"rebot_arm","cell":0},"#,
@@ -801,7 +846,7 @@ mod tests {
 
     #[test]
     fn robot_outside_its_cone_is_a_violation_of_each_link() {
-        let mut world = world();
+        let mut world = synthetic_world();
         // A metre to the side of where its state put it, 1/64 s on: the arm's capsule has
         // grown from 0.25 m to 0.28125 m.
         world.apply(truth(2, 29 * MS, 1.), 30 * MS);
@@ -841,7 +886,7 @@ mod tests {
 
     #[test]
     fn repeated_violation_is_one_entry_with_its_worst() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(truth(2, 29 * MS, 1.), 30 * MS);
         world.apply(truth(2, 39 * MS, 2.), 40 * MS);
         let frame = world.frame(40 * MS);
@@ -859,7 +904,7 @@ mod tests {
 
     #[test]
     fn state_the_bridge_never_heard_is_unchecked() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(view(8, MS), 20 * MS);
         world.apply(truth(2, 29 * MS, 1.), 30 * MS);
         let metrics = world.frame(30 * MS).metrics;
@@ -871,7 +916,7 @@ mod tests {
 
     #[test]
     fn truth_sampled_before_the_held_state_is_unchecked() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(truth(2, 8 * MS, 1.), 30 * MS);
         let metrics = world.frame(30 * MS).metrics;
         assert_eq!(
@@ -895,7 +940,7 @@ mod tests {
 
     #[test]
     fn restarted_robot_is_found_by_its_new_states() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(published(2, 100, 40 * MS), 41 * MS);
         world.apply(published(2, 0, 50 * MS), 51 * MS);
         world.apply(view(0, MS), 52 * MS);
@@ -907,7 +952,7 @@ mod tests {
 
     #[test]
     fn view_ages_and_its_cone_grows_until_it_is_dropped() {
-        let mut world = world();
+        let mut world = synthetic_world();
         let neighbor = |world: &mut World, now_ns| {
             let frame = world.frame(now_ns);
             frame.views.first().map(|view| {
@@ -932,7 +977,7 @@ mod tests {
 
     #[test]
     fn robot_is_stale_once_its_truth_stops() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(truth(2, 0, 0.), 30 * MS);
         let status = |world: &mut World, now_ns| world.frame(now_ns).truth[0].status;
         assert_eq!(
@@ -950,7 +995,7 @@ mod tests {
 
     #[test]
     fn cone_with_no_age_bound_is_sent_capped_and_never_as_infinity() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(
             Event::View {
                 viewer: 1,
@@ -999,7 +1044,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_used_is_counted_as_invalid() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(Event::Invalid, 0);
         world.apply(published(9, 0, 0), 0);
         world.apply(
@@ -1011,11 +1056,11 @@ mod tests {
         );
         let wrong_model = State {
             model: Model::Rpo,
-            ..state(3., 0., Vec::new())
+            ..state(3., 0.)
         };
         let beyond_limits = State {
             joints: vec![3.5],
-            ..state(3., 0., Vec::new())
+            ..state(3., 0.)
         };
         [wrong_model, beyond_limits].into_iter().for_each(|state| {
             world.apply(
@@ -1034,7 +1079,7 @@ mod tests {
 
     #[test]
     fn reused_sequence_cannot_resolve_to_a_state_before_restart() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(published(2, 100, 40 * MS), 41 * MS);
         world.apply(published(2, 0, 0), 42 * MS);
         // The old seq 7 would incorrectly certify this truth if it survived the restart.
@@ -1049,15 +1094,15 @@ mod tests {
 
     #[test]
     fn late_state_does_not_replace_the_newest() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(published(2, 6, 30 * MS), 31 * MS);
         assert_eq!(world.frame(31 * MS).twins[1].seq, 7);
     }
 
     #[test]
     fn cap_result_is_independent_of_truth_transit() {
-        let mut early = world();
-        let mut late = world();
+        let mut early = synthetic_world();
+        let mut late = synthetic_world();
         early.apply(truth(2, 29 * MS, 1.), 30 * MS);
         late.apply(truth(2, 29 * MS, 1.), 400 * MS);
         let a = early.frame(400 * MS).metrics;
@@ -1072,7 +1117,7 @@ mod tests {
     #[test]
     fn near_edge_belief_is_uncertain_on_either_side() {
         for y in [0.124, 0.126] {
-            let mut world = world();
+            let mut world = synthetic_world();
             world.apply(view(7, 0), 30 * MS);
             world.apply(truth(2, 29 * MS, y), 30 * MS);
             let metrics = world.frame(30 * MS).metrics;
@@ -1082,7 +1127,7 @@ mod tests {
 
     #[test]
     fn huge_finite_age_is_unbounded() {
-        let mut world = world();
+        let mut world = synthetic_world();
         world.apply(view(7, u64::MAX - 1), 30 * MS);
         let frame = world.frame(30 * MS);
         assert!(!frame.views[0].neighbors[0].bounded);
@@ -1092,25 +1137,13 @@ mod tests {
     #[test]
     fn far_from_origin_capsules_contain_their_true_links() {
         let mut world = World::new(two_spinners(), 0);
-        let geometry = &world.scene.models[0];
-        let state = state(13.5, 0., Vec::new());
-        let frames = geometry
-            .tree
-            .link_frames(&state.joints, base_frame(state.pose, 0.))
-            .expect("pose is within limits");
-        let caps = geometry
-            .cones
-            .capsules(&frames, std::time::Duration::ZERO)
-            .expect("the far end at 14.5 m is within 16 m");
+        let state = state(13.5, 0.);
         world.apply(
             Event::Published {
                 robot: 2,
                 seq: 1,
                 sent_ns: 0,
-                state: State {
-                    capsules: caps,
-                    ..state.clone()
-                },
+                state: state.clone(),
             },
             0,
         );

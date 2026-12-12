@@ -125,7 +125,7 @@ fn line(message: &Message) -> String {
     match body {
         Body::State(state) => format!(
             "{header} {:?} cell {} pose ({:.3}, {:.3}, {:.3}) joints {:.3?} plan {:.3?} \
-             capsules {}",
+             model_id {:?}",
             state.model,
             state.cell,
             state.pose.x,
@@ -133,7 +133,7 @@ fn line(message: &Message) -> String {
             state.pose.yaw,
             state.joints,
             state.plan,
-            state.capsules.len()
+            state.model_id
         ),
         Body::View(entries) => {
             let listed = entries

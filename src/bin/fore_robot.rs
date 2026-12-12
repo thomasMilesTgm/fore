@@ -66,7 +66,12 @@ struct Answered {
 impl Twin {
     /// The daemon's answer, or `None` while there is no connection to it. Without an answer,
     /// nothing is checking the path.
-    fn ask(&mut self, now_ns: u64, quiet: bool) -> Option<Result<Answered, LocalError>> {
+    fn ask(
+        &mut self,
+        now_ns: u64,
+        request: local::Request,
+        quiet: bool,
+    ) -> Option<Result<Answered, LocalError>> {
         if self.client.is_none() && now_ns >= self.retry_at_ns {
             self.retry_at_ns = now_ns.saturating_add(duration_ns(RECONNECT_PERIOD));
             match local::Client::connect(&self.name, QUERY_TIMEOUT) {
@@ -76,9 +81,6 @@ impl Twin {
             }
         }
         let client = self.client.as_mut()?;
-        let request = local::Request {
-            margin_m: motion::MARGIN_M,
-        };
         let asked_ns = time::now_ns();
         let reply = client.query(request);
         let round_trip_ns = time::now_ns() - asked_ns;
@@ -163,6 +165,11 @@ fn main() -> anyhow::Result<()> {
     let urdf = std::fs::read_to_string(&urdf_path)
         .with_context(|| format!("reading the URDF {urdf_path}"))?;
     let tree = Tree::from_urdf(&urdf).with_context(|| format!("in {urdf_path}"))?;
+    let model_id = fore::bounds::model_id(
+        &urdf,
+        fore::cone::Sizes::of(model),
+        &fore::cone::Limits::of(model),
+    );
     let mut motion = Motion::new(model, &tree, base, &script, seed, rate_scale)?;
     let socket = net::sender(interface)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);
@@ -203,19 +210,21 @@ fn main() -> anyhow::Result<()> {
             let allowed = if ignore_twin { 1. } else { speed_scale };
             motion.step(now_ns - before_ns, allowed);
         }
+        let state = State {
+            model,
+            cell,
+            pose: motion.pose(),
+            horizon_ms: motion::HORIZON_MS,
+            joints: motion.joints().to_vec(),
+            plan: motion.plan(),
+            model_id,
+        };
+        let request = local::Request::new(seq, now_ns, &state)?;
         let joint_state = Message {
             robot,
             seq,
             sent_ns: now_ns,
-            body: wire::Body::State(State {
-                model,
-                cell,
-                pose: motion.pose(),
-                horizon_ms: motion::HORIZON_MS,
-                joints: motion.joints().to_vec(),
-                plan: motion.plan(),
-                capsules: Vec::new(),
-            }),
+            body: wire::Body::State(state),
         };
         seq = seq.wrapping_add(1);
         joint_state
@@ -228,7 +237,7 @@ fn main() -> anyhow::Result<()> {
             .filter(|to| socket.send_to(&bytes, to).is_err())
             .count() as u64;
 
-        let answered = match twin.ask(now_ns, quiet) {
+        let answered = match twin.ask(now_ns, request, quiet) {
             Some(Ok(answered)) => {
                 status.queries += 1;
                 status.round_trip_sum_ns += answered.round_trip_ns;

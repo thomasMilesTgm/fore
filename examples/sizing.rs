@@ -319,7 +319,8 @@ impl Robot {
                 capsules: neighbour
                     .shape
                     .capsules(pose, &neighbour.posture(index)?)?
-                    .into(),
+                    .into_iter()
+                    .collect(),
             });
         }
         let postures = (0..POSTURES)
@@ -339,7 +340,7 @@ impl Robot {
                         horizon_ms: HORIZON_MS,
                         joints: body.posture(seed)?,
                         plan: body.posture((seed + 1) % POSTURES)?,
-                        capsules: Vec::new(),
+                        model_id: body.shape.id(),
                     }),
                 }))
             })

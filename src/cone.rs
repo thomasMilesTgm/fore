@@ -12,13 +12,13 @@ use golf::spaces::Vector3;
 use golf::spaces::segment_distance;
 use golf::spaces::segments_nearest;
 
+use crate::bounds::Capsule;
 use crate::kinematics::Joint;
 use crate::kinematics::Motion;
 use crate::kinematics::MotionKind;
 use crate::kinematics::Tree;
 use crate::kinematics::f32_at_least;
 use crate::kinematics::f32_at_most;
-use crate::wire::Capsule;
 use crate::wire::Model;
 
 /// The farthest from the world's origin, along each axis, that a capsule's segment ends, in
@@ -305,6 +305,14 @@ impl Cones {
         frames: &[Isometry3],
         data_age: Duration,
     ) -> Result<Vec<Capsule>, ConeError> {
+        self.capsule_iter(frames, data_age)?.collect()
+    }
+
+    pub fn capsule_iter<'a>(
+        &'a self,
+        frames: &'a [Isometry3],
+        data_age: Duration,
+    ) -> Result<impl Iterator<Item = Result<Capsule, ConeError>> + 'a, ConeError> {
         if frames.len() != self.links.len() {
             return Err(ConeError::FrameCount {
                 expected: self.links.len(),
@@ -312,26 +320,22 @@ impl Cones {
             });
         }
         let data_age = data_age.as_secs_f64();
-        frames
-            .iter()
-            .zip(&self.links)
-            .map(|(frame, link)| {
-                let ends = [frame.translation, frame * link.far_end];
-                // False for a coordinate that is not a number.
-                if !ends
-                    .iter()
-                    .all(|end| end.abs().max_element() <= MAX_COORDINATE)
-                {
-                    return Err(ConeError::TooFar);
-                }
-                Ok(Capsule {
-                    a: single(ends[0]),
-                    b: single(ends[1]),
-                    radius: f32_at_least(link.radius + link.speed * data_age),
-                    speed: f32_at_least(link.speed),
-                })
+        Ok(frames.iter().zip(&self.links).map(move |(frame, link)| {
+            let ends = [frame.translation, frame * link.far_end];
+            // False for a coordinate that is not a number.
+            if !ends
+                .iter()
+                .all(|end| end.abs().max_element() <= MAX_COORDINATE)
+            {
+                return Err(ConeError::TooFar);
+            }
+            Ok(Capsule {
+                a: single(ends[0]),
+                b: single(ends[1]),
+                radius: f32_at_least(link.radius + link.speed * data_age),
+                speed: f32_at_least(link.speed),
             })
-            .collect()
+        }))
     }
 }
 

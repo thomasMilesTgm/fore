@@ -182,7 +182,7 @@ start)
             [ -x /data/fored ] && [ -x /data/fore-robot ] && [ -f $urdf ] ||
                 { echo 'the programs or the URDFs are not on this node' >&2; exit 1; }
             mkdir -p /data/log
-            /data/fored $common --port $port ${peers[*]:-} ${options[*]:-} \
+            /data/fored $common --arm-urdf /data/ReBot_Arm_DM.urdf --humanoid-urdf /data/rpo.urdf --port $port ${peers[*]:-} ${options[*]:-} \
                 >/data/log/fored-$id.log 2>&1 </dev/null &
             fored=\$!
             /data/fore-robot $common --base $base --script $script --seed $seed \
