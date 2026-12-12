@@ -109,6 +109,15 @@ same rule for every joint in both `step` and `plan`. Base rates remain unchanged
 
 The model id is SHA-256 over this byte sequence, in order:
 
+1. The literal ASCII bytes `fore-golf-model-v2` followed by a zero byte.
+2. The 32-byte legacy model digest defined below.
+3. The ASCII revision `9798e36b8a101e2a6dfa9b11adf74aa9f1098850` of golf_simulation.
+4. Every mesh element in URDF document order, including repeated references and unused visuals:
+   filename UTF-8 byte length as little-endian u64, filename bytes, file length as little-endian
+   u64, and the 32-byte SHA-256 digest of the exact file bytes.
+
+The legacy digest is SHA-256 over:
+
 1. The literal ASCII bytes `fore-model-v1` followed by a zero byte.
 2. The URDF byte length as little-endian u64, then the exact UTF-8 URDF bytes, including whitespace.
 3. Base height as little-endian IEEE 754 f32, then the geometry table entry count as little-endian
@@ -119,45 +128,68 @@ The model id is SHA-256 over this byte sequence, in order:
 5. Base linear speed, base turn rate and joint turn rate caps, in that order, as little-endian f64.
 
 The table is `cone::Sizes::of(model)` and the caps are `cone::Limits::of(model)`. The URDF includes
-joint order, origins, axes, limits and velocities. Mesh files are not hashed: bounds use the tables,
-not mesh loading. The hash encoding domain must change if the bounds semantics change. Identical
+joint order, origins, axes, limits and velocities. The legacy digest retains the bridge's tables
+and caps while the outer digest covers every mesh and the golf_simulation implementation. The hash
+encoding domain must change if the bounds semantics change. Identical
 kinematics extracted into a different URDF still has a different id. The one-byte model family tag
 is only a label and never establishes identity.
 
 Every daemon loads both demo models at startup into a registry keyed by this hash. `--urdf` supplies
 its own model; `--arm-urdf` and `--humanoid-urdf` supply the other models. Defaults are the fetched
-files under models/ on the host and `/data/ReBot_Arm_DM.urdf` and `/data/rpo.urdf` on QNX.
-The bridge loads the same files through its existing two URDF options. `scripts/demo` passes both
-paths and deploys both URDFs. Startup fails if a required model cannot be read or its table does
-not match. Receivers need these exact URDF bytes, tables, caps and matching bounds semantics.
+files under `models/` on the host, with the same relative paths under `/data/models/` on QNX.
+The bridge loads the same files through its existing two URDF options. `scripts/demo` deploys both
+URDFs and exactly the meshes golf loads: collision elements, or visuals for a link with no
+collisions. An adjacent `.mesh-digests` file records each omitted visual's filename, byte length
+and SHA-256 hex digest, separated by tabs. The deployment script computes these from the source
+files. Identity uses actual files when present and accepts manifest entries only for missing,
+unused visuals. Missing collision or fallback visual files always fail startup. These manifests
+are trusted deployment inputs, like the URDFs themselves. Receivers need matching geometry,
+identity inputs and bounds semantics.
 
 An unknown id increments `unknown_model` and discards incompatible geometry and clock bounds.
 The daemon retains or creates an untrusted neighbour, including its heard-cell membership.
 Controller queries answer `Untrusted`, so the robot holds position. A later known state recovers
 only after a usable clock bound arrives. Only legitimate departure removes this marker.
 The bridge discards incompatible truth and published history and counts those checks as unchecked.
-Known states with invalid joints are refused.
+An admitted state that cannot be reconstructed retains membership but clears geometry, delayed
+states, pending pings and clock trust. This includes invalid joints and inconsistent mimic inputs.
+Restart invalidation runs before reconstruction. Recovery needs both a good state and a new clock
+bound. Self, duplicate and late packets are rejected before reconstruction; malformed datagrams
+never reach admission and do not invalidate a previously held state.
 
 One ingest worker receives from both network sockets. It processes STATE and LEAVE in receive
 order, completing admission, preparation and commit before receiving the next packet. Admission
 rejects self packets and duplicates before reconstruction; duplicates still add heard-cell
 membership. Admission records a new neighbour and its heard cell immediately as an untrusted
-marker. Immutable models and the worker's reusable frame buffers reconstruct sample-time
-capsules outside all locks used by the query server, controller and publisher. No revision or
+marker. The worker constructs a golf `RobotState` once per accepted state, outside all locks
+used by the query server, controller and publisher. A self_cell owns its model reference and
+borrowed state without leaking the model. Wire metres/radians become golf millimetres/degrees;
+joint names map document order to golf's independent-joint order. Base yaw and every rotational
+joint, including continuous joints, must have magnitude at most 8 radians. Publishing, receipt and
+local query samples and plans share this check. An f32 converts exactly to f64; at this bound the
+f64 radians/degrees round trip introduces less than 4e-15 radians of error. Its point displacement
+is less than 4e-15 times the downstream reach per rotation. Golf's 1e-12 spatial-size allowance per
+link and its joint angular allowances cover this error. The controller wraps initial yaw beyond
+one turn with sin/atan2; its walking script stays between zero and pi. Its joint scripts are
+bounded; external controllers must wrap unlimited joint positions into the accepted interval. Redundant mimic inputs must
+agree with their URDF relationship. No revision or
 revalidation is needed. The worker also retires cells the publisher has left. Original sample
 and receive times are preserved.
 
-The table has 80 lightweight records for clocks and membership, but only 16 preallocated
-publisher queues of 128 states. At 64 capsules per state, queue payload reservation is `16 * 128
-* size_of::<Held>()` (about 4.1 MiB on x86_64); the records and current states add less than 0.5
-MiB. Ping-only records take no queue. Startup touches every queue slot before any sockets open.
-Departure returns its cleared queue to the pool without freeing it. Saturation keeps old bounds
-and their growing ages; an unlisted publisher makes queries untrusted. Capsule values and query
-snapshots are bounded; replacing them never invokes the allocator. Query geometry uses a
-reusable frame buffer. Model loading rejects more than 64 links. `examples/ingest_capacity.rs`
-measures full queues on their first physical writes and after reuse, plus a full snapshot copy.
-The bridge reconstructs published states and truth through the same bounds module.
-Its containment and clearance meanings are unchanged.
+The table has 80 lightweight records for clocks and membership, and 16 preallocated publisher
+queues of 128 states. Ping-only records take no queue. Startup touches every queue slot before
+any sockets open. Departure returns its cleared queue to the pool. Saturation keeps old bounds
+and their growing ages; an unlisted publisher makes queries untrusted.
+
+Held states and snapshots share immutable golf states through Arc references. The ingest workspace
+retains each state until no table or snapshot refers to it, so the ingest worker frees retired
+states. Receipt allocates state storage; query snapshots, planned-state updates, clearance and
+snapshot release do not allocate or free it. The query's own golf state is allocated before serving
+requests and updated in place. Geometry runs without the table lock. Models have at most 64 links.
+`tests/allocation.rs` covers both demo models, query failures and snapshot retirement.
+
+The bridge still reconstructs capsules with fore's existing kinematics and tables. Its claim check
+and viewer shapes remain unchanged for Part B; it uses the same model identity as the daemons.
 
 Once per second the status line includes held sequences, sample and receive times, delayed-state
 queue lengths, the latest ping/pong exchange, selected clock lead and receive-to-commit delay.
@@ -184,7 +216,10 @@ and 1.2%; host scheduling particularly affected the humanoid tail. These are com
 not a real-time guarantee. Receive-side reconstruction and lock contention are outside these query
 timings.
 `examples/sizing.rs` also reports decode plus reconstruction with reusable buffers. Publishing
-still validates that the pose fits the supported coordinate range, but encodes no capsules.
+validates model identity, finite coordinates, joint count and limits, mimic consistency and the
+8-radian angular bound, but encodes no capsules. It does not impose a coordinate magnitude limit
+or construct a golf state. Reconstruction and query computation can still reject arithmetic
+overflow.
 
 With the bounded buffers, a repeat on the same host measured the following. Each receive timing
 includes wire decoding and reconstruction, with 100,000 samples per model. Queries still use eight
@@ -194,6 +229,63 @@ same-model neighbours. These are compute-only costs, excluding concurrent traffi
 | --- | --- | --- |
 | Arm | 0.51 / 0.78 | 31.93 / 38.10 |
 | Humanoid | 1.12 / 1.64 | 180.81 / 194.65 |
+
+### Golf controller sizing and host validation
+
+Measured on 13 December 2026, before at `yynovyomkqmr` and after Part A, using
+`cargo run --release --example sizing -- ops` on Linux, Ryzen 9 7950X, CPU 1 affinity granted.
+FIFO priorities were refused. Each query uses eight same-model neighbours. Times are mean / p99
+in microseconds; samples span 400 ms per query case.
+
+| Robot | Before query | Golf query | Golf receive |
+| --- | --- | --- | --- |
+| Arm | 30.79 / 33.95 | 46.60 / 50.05 | 1.08 / 1.47 |
+| Humanoid | 176.38 / 180.74 | 263.10 / 273.99 | 2.48 / 3.38 |
+
+Before/after query sample counts were 12,976/8,578 for the arm and 2,268/1,521 for the humanoid.
+Receive includes decoding and one golf state construction, with 100,000 samples per model.
+Own poses cycle through 64 postures. Golf fixtures round limit endpoints inward and obey the
+arm's mimic relationship. Queries update their own preallocated state and reuse neighbours;
+no neighbour reconstruction or model lookup occurs during queries. These host measurements
+include uncontended snapshot locks and exclude network/IPC. They are not timing guarantees.
+
+With controller rate bounds, a 60-second host run on 13 December 2026 moved all five robots.
+The same workload on `main` used capsule bounds. Both used release binaries, loopback multicast,
+the robot placements below, reach seeds 0 through 3 and the walking script at full rate scale.
+Movement is measured from changes in the unrounded 100 Hz ground-truth joints and base pose,
+weighted by sample time. No truth packets were missed. Sample spans were 59.47 to 59.48 seconds
+with golf and 59.98 to 59.99 seconds on main. Spans exclude time outside the truth samples.
+
+| Robot | Main time moving | Golf time moving | Main Measured / Untrusted | Golf Measured / Untrusted |
+| --- | --- | --- | --- | --- |
+| 1 | 87.012% | 86.699% | 59 / 0 | 59 / 0 |
+| 2 | 73.158% | 75.840% | 59 / 0 | 59 / 0 |
+| 3 | 70.007% | 72.137% | 59 / 0 | 59 / 0 |
+| 4 | 61.626% | 62.653% | 59 / 0 | 59 / 0 |
+| 10 | 99.967% | 99.966% | 59 / 0 | 59 / 0 |
+
+Answer counts are the once-per-second controller status samples, not every query.
+The golf bridge checked 1,326,128 samples; main checked 1,337,560. Both reported zero violations,
+invalid states, dropped inputs and unknown models. Golf had two unchecked samples; main had none
+and three uncertain belief checks. The 30-second simulated bridge check counted 663,628 samples
+with zero violations, unchecked samples or unknown models. The bridge still checks its capsule
+claim; these runs do not independently certify golf's mesh containment.
+
+A fresh `sizing ops` run on the same Linux Ryzen 9 7950X host measured queries against eight
+same-model neighbours, in microseconds, mean / p99. CPU 1 affinity was granted; FIFO was refused.
+
+| Robot | Main query | Golf query | Golf receive |
+| --- | --- | --- | --- |
+| Arm | 21.03 / 25.40 | 48.81 / 53.73 | 1.60 / 1.98 |
+| Humanoid | 121.07 / 134.09 | 272.18 / 296.69 | 3.29 / 3.42 |
+
+Main/golf query sample counts were 18,981/8,189 for the arm and 3,303/1,470 for the humanoid.
+Receive used 100,000 samples per model. These are compute measurements, not timing guarantees.
+
+Deployment validation extracted two URDFs, 21 selected meshes and two digest manifests. Both
+models loaded from that package with exactly the source model ids. No QNX nodes were contacted.
+The allocator test reports zero calls for both models' planned updates, queries, failures,
+snapshot copies and release, including snapshots kept across held-state replacement.
 
 ### Robot ids
 
@@ -299,9 +391,24 @@ cells and briefly marks joins and departures in the selected robot's neighbour t
 The simulation uses the same region and membership rule, and delivers states, ordered per-cell
 LEAVEs and ping/pong exchanges through `twin::Neighbours`, including its injected hold.
 
-## Capsules and cones
+## Robot clearance and cones
 
-`fored` computes one capsule for every link, the root included: 10 for the arm, 24 for the humanoid.
+`fored` loads geometry with `Robot::load_urdf` and computes per-link speed bounds with
+`Robot::speed_bounds(BaseSpeed)`. Joint rates come from the URDF; base translation and turn rates
+come from the model's existing limits. These URDF rates can exceed the controller caps and produce
+larger growth than the bridge's capsules.
+
+The controller query updates its planned golf state and calls `RobotState::clearance` against each
+cached held state. Own growth is zero. Neighbour growth is its per-link speed bound times
+`clock::seconds_up(age_ns)`, with nonzero multiplication rounded upward in f64. The certified
+millimetre gap is converted downward to f32 metres. Age and clock arithmetic are unchanged.
+A nonpositive bound does not prove collision. An invalid or missing state, unknown model or
+unbounded age remains untrusted.
+
+### Bridge and viewer capsules
+
+The bridge computes one capsule for every link, the root included: 10 for the arm, 24 for the
+humanoid.
 
 - The segment starts at the link's origin, which is where its joint is. It ends at the middle of the
   link's child joints, or for a link with none at the tip its size table gives. Forward kinematics
@@ -322,10 +429,8 @@ A receiver holding a state that is `age` old grows each capsule to `radius + spe
 the cone. The claim the demo checks is that the robot is always inside it.
 
 The claim rests on three assumptions: the controller keeps to the caps above, joint positions stay
-within their URDF limits (`fored` refuses a position outside them), and the base moves only in x, y
-and yaw. State poses are published only when their bounds lie within 16 m of the world's origin,
-where the rounding
-allowance holds.
+within their URDF limits, and the base moves only in x, y and yaw. The bridge's capsule rounding
+allowance applies within 16 m of the world's origin. Golf queries carry their own numerical bounds.
 
 The size tables are measured from the robots' meshes by `examples/link_radii.rs`. They also give
 each model's base height above the floor: 0 for the arm, 0.754 m for the humanoid's pelvis.
@@ -398,8 +503,9 @@ no timing promise there, and a ticker's priority is ignored.
   The daemon checks this sample directly; arrival on the separate publishing bus is irrelevant.
 - Reply: an answer, readiness, the checked sample sequence and time, and the serving priority.
   The native reply is 48 bytes. A controller rejects a reply for another sample.
-- The answer is `Measured` (the smallest gap between the robot's own capsules at its planned pose
-  and any neighbor's cone, which neighbor it is, and that neighbor's age), `NoNeighbours` (nothing
+- The answer is `Measured` (the smallest certified lower gap bound between the planned robot
+  and any grown held neighbour, which neighbour it is, and that neighbour's age), `NoNeighbours`
+  (nothing
   heard) or `Untrusted` (a neighbor's age has no bound; it says which neighbor). A measured gap
   is always finite.
 
@@ -593,8 +699,8 @@ can also come from broken caps or geometry; only with those assumptions establis
 show an understated age. An age over 10 s is treated as unbounded, with no belief test.
 The cap check still runs for a held state with an unbounded belief age.
 
-Both checks place the two ends of each true link segment using the same kinematics and size
-tables as fored. Distance to a convex capsule is convex along the segment, so the endpoints
+Both bridge checks place the two ends of each true link segment using fore's retained kinematics
+and size tables. Distance to a convex capsule is convex along the segment, so the endpoints
 suffice. Subtracting the table radius certifies the whole enclosing capsule, hence every mesh
 point. The check uses double precision geometry and the reconstructed capsules' existing rounding
 allowance. It adds no spatial tolerance to turn an outside result into a pass.

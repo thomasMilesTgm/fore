@@ -48,7 +48,8 @@ about. The cost depends on how crowded its neighborhood is, not on the size of t
 
 Robots publish joint positions, base pose and a SHA-256 model id in wire version 2. Every daemon
 loads both demo models and reconstructs neighbour bounds once on receipt. The hash covers the exact
-URDF bytes, geometry tables and speed caps; an unknown id is counted as `unknown_model` and the
+URDF bytes, every referenced mesh, geometry tables, speed caps and the golf_simulation revision;
+an unknown id is counted as `unknown_model` and the
 controller holds position until a known model and usable clock bound arrive. Version 1 is refused.
 Arm states are 140 bytes (formerly 428), humanoid states
 260 bytes (formerly 996), including the FORE header and the controller's plan fields. Views

@@ -98,9 +98,10 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .map(|&model| {
             let path = urdf(model);
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("reading {} (scripts/fetch-models)", path.display()))?;
-            Body::from_urdf(model, &text).with_context(|| format!("reading {}", path.display()))
+            Ok(Body {
+                model,
+                shape: Shape::load_urdf(model, path)?,
+            })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let machine = Machine::here()?;
@@ -228,13 +229,6 @@ struct Body {
 }
 
 impl Body {
-    fn from_urdf(model: Model, urdf: &str) -> anyhow::Result<Self> {
-        Ok(Self {
-            model,
-            shape: Shape::from_urdf(model, urdf)?,
-        })
-    }
-
     fn name(&self) -> &'static str {
         match self.model {
             Model::RebotArm => "arm",
@@ -247,17 +241,28 @@ impl Body {
     }
 
     fn posture(&self, seed: usize) -> anyhow::Result<Vec<f32>> {
-        self.shape
+        let mut positions = self
+            .shape
             .tree()
             .moving_joints()
             .iter()
             .enumerate()
             .map(|(joint, (name, motion))| {
-                let (lower, upper) = motion.limits_as_f32();
+                let (mut lower, mut upper) = motion.limits_as_f32();
+                if f64::from(lower) < motion.lower {
+                    lower = lower.next_up();
+                }
+                if f64::from(upper) > motion.upper {
+                    upper = upper.next_down();
+                }
                 sample_joint(lower, upper, seed, joint)
                     .with_context(|| format!("joint {}", name.name))
             })
-            .collect()
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if self.model == Model::RebotArm {
+            positions[7] = -positions[6];
+        }
+        Ok(positions)
     }
 }
 
@@ -291,6 +296,7 @@ struct Robot {
 impl Robot {
     fn new(id: u32, body: &Body, neighbour: &Body, count: usize) -> anyhow::Result<Self> {
         let mut neighbours = Neighbours::new(id);
+        let mut ingest = fore::bounds::Workspace::default();
         for index in 0..count {
             let other = id + index as u32 + 1;
             let angle = 2. * PI * index as f32 / count as f32;
@@ -311,17 +317,13 @@ impl Robot {
                 },
             );
             neighbours.state(Received {
-                geometry: None,
+                geometry: ingest.robot_state(&neighbour.shape, pose, &neighbour.posture(index)?)?,
                 cell: 0,
                 robot: other,
                 seq: 1,
                 sent_ns,
                 received_ns: sent_ns,
-                capsules: neighbour
-                    .shape
-                    .capsules(pose, &neighbour.posture(index)?)?
-                    .into_iter()
-                    .collect(),
+                capsules: fore::bounds::Capsules::new(),
             });
         }
         let postures = (0..POSTURES)
@@ -397,7 +399,7 @@ impl Robot {
     fn query(&self, workspace: &mut fore::bounds::Workspace) -> anyhow::Result<Answer> {
         let joints = self.fresh_joints()?;
         let state = self.body.shape.checked(&joints)?;
-        let planned = workspace.capsules(&self.body.shape, state.pose, &state.plan)?;
+        let planned = workspace.planned(&self.body.shape, state.pose, &state.plan)?;
         let snapshot = {
             let mut neighbours = self
                 .neighbours
@@ -406,7 +408,7 @@ impl Robot {
             black_box(time::now_ns());
             neighbours.snapshot(FIXTURE_NOW_NS)
         };
-        Ok(snapshot.clearance(self.id, Some(&planned)))
+        Ok(snapshot.robot_clearance(self.id, planned))
     }
 }
 
@@ -552,14 +554,18 @@ fn time_operations_here(bodies: &[Body], op_time: Duration) -> anyhow::Result<Op
         })?;
         println!("{}", decode.row("decode one received state"));
         let models = fore::bounds::Models::new([body.shape.clone()]);
-        let mut workspace = fore::bounds::Workspace::default();
+        let mut workspace = fore::bounds::Workspace::for_shape(&body.shape)?;
         let receive = Timing::of(op_time, &query_setup, |measure| {
             if measure {
                 let message = Message::decode(black_box(&bytes))?;
                 let wire::Body::State(state) = message.body else {
                     anyhow::bail!("sizing fixture is not a state");
                 };
-                black_box(workspace.prepare(&models, &state)?);
+                black_box(workspace.robot_state(
+                    models.get(&state.model_id).context("fixture model")?,
+                    state.pose,
+                    &state.joints,
+                )?);
             }
             Ok(())
         })?;
@@ -732,7 +738,7 @@ fn run_trial(
                 scope.spawn(move || -> anyhow::Result<Trial> {
                     // Dropping either channel on error releases the coordinator or waiting worker.
                     let mut guard = CancelOnDrop(Some(cancelled));
-                    let mut workspace = fore::bounds::Workspace::default();
+                    let mut workspace = fore::bounds::Workspace::for_shape(&body.shape)?;
                     let mut fleet = (0..robots)
                         .map(|id| {
                             anyhow::ensure!(!cancelled.load(Ordering::Acquire), "trial cancelled");
