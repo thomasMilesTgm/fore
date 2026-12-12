@@ -2,3 +2,8 @@
 /tmp
 /vms
 /models
+
+/viewer/node_modules
+
+/viewer/vendor/golf-js/*.wasm
+/viewer/vendor/golf-js/*.wasm.gz
