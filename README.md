@@ -54,7 +54,12 @@ controller holds position until a known model and usable clock bound arrive. Ver
 Arm states are 140 bytes (formerly 428), humanoid states
 260 bytes (formerly 996), including the FORE header and the controller's plan fields. Views
 reference held states by robot and sequence. The bridge still sends capsules to the browser, so
-viewer frames and recordings keep their format.
+viewer frames keep the capsule arrays, and the original recording still replays.
+`golf_simulation` does the robot geometry, clearance and claim check. The bridge compares
+golf’s certified per-link displacement with each link’s speed bound times age. This certifies
+sampled poses under the model, speed and clock assumptions; it does not check continuous motion.
+A “certificate failed” result does not prove geometry escaped: the displacement bound may be
+conservative. Legacy recordings retain their capsule-check wording and original results.
 [The protocol](docs/design.md#model-identity-and-receiver-requirements)
 specifies the hash and required receiver models.
 
