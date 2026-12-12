@@ -535,10 +535,10 @@ with `{ "error": "…" }`.
 
 `--record FILE` writes gzip JSON lines: the WebSocket hello, then retained WebSocket frames.
 There is no separate recording schema. New hellos include
-`claim_check: "golf_displacement"`. Its absence identifies legacy capsule checks, including
-`viewer/recordings/demo.jsonl.gz`. Both readers accept those original frames and ignore the
-historical `centre_line_violations` counter. Playback preserves the recorded results; it does not
-recompute them with golf. `--record-hz N` retains at most N frames per second on
+`claim_check: "golf_displacement"`, including `viewer/recordings/demo.jsonl.gz`. Its absence
+identifies legacy capsule checks. Both readers retain support for the shared legacy test fixture
+and ignore the historical `centre_line_violations` counter. Playback preserves the recorded
+results; it does not recompute them with golf. `--record-hz N` retains at most N frames per second on
 fixed beats (1–20, default 20), without slowing viewing or claim checks. The first frame is
 retained; late frames advance to the next beat without duplicates. Ctrl-C or SIGTERM finishes
 the gzip trailer before copying the file.
@@ -558,8 +558,9 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
 limit decoded files to 256 MiB. The committed demo should stay below about 5 MB gzip.
-The committed demo has 20 ms daemon views and recording frames retained at 10 Hz
-with `--record-hz 10`.
+The committed demo has 20 ms daemon views and 2,336 recording frames at 20 Hz, spanning
+116.75 seconds. Its gzip file is 4,861,786 bytes (4.86 MB); decoded, it is 56,512,994 bytes
+and 2,337 lines including the hello.
 An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
 array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
 Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,

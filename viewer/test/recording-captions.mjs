@@ -21,7 +21,7 @@ function transitionTime(read, value, occurrence) {
 }
 // The prose is bound to an event and its occurrence, not a guessed timestamp.
 const events = [
-  [1, members, [0, 1], 1, 'Hand-over: the humanoid joins cell B while still sharing with cell A.'],
+  [1, members, [0, 1], 2, 'Hand-over: the humanoid joins cell B while still sharing with cell A.'],
   [2, cell, 1, 1, 'The humanoid crosses into B; both cells already hear it.'],
   [3, members, [1], 1, 'Hand-over complete: the humanoid leaves A and keeps publishing in B.'],
   [5, delay, 120, 1, 'arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow.'],
@@ -29,11 +29,18 @@ const events = [
   [7, members, [1], 3, 'The humanoid leaves A again. Its hand-over continues while delay is injected.'],
   [8, delay, 0, 1, 'Delay removed: arm-a1’s cones shrink as fresh states arrive.'],
   [9, cell, 1, 4, 'Back in cell B, with both cells listening through the hand-over.'],
-  [10, members, [0], 4, 'Hand-over back to A is complete. The legacy capsule recording still reports zero cap violations.'],
 ];
 assert.equal(captions.length, 11, 'review new captions against the recording');
 assert.equal(hello.robots.length, 5);
 assert.equal(hello.simulated, false);
+assert.equal(hello.claim_check, 'golf_displacement');
+const final = frames.at(-1).metrics;
+assert.equal(final.checked, 2598850);
+assert.equal(final.belief_violations, 0);
+assert.equal(captions[10].text,
+  `Zero certificate failures in ${final.checked.toLocaleString('en-US')} claim checks in this recording.`);
+assert.ok(captions[10].t >= frames.at(-1).t - start - 12);
+assert.ok(captions[10].t <= frames.at(-1).t - start);
 assert.ok(frames.every(frame => frame.metrics.violations === 0));
 const MAX_CAPTION_LAG_SECONDS = 0.5;
 for (const [index, read, value, occurrence, text] of events) {
@@ -51,4 +58,4 @@ for (const [index, read, value, occurrence, text] of events) {
     assert.ok(neighbors.length > 0 && neighbors.every(neighbor => neighbor.injected_ms === 120));
   }
 }
-console.log('recording captions: all 11 captions checked; 9 event timings passed');
+console.log('recording captions: all 11 captions checked; 8 event timings passed');

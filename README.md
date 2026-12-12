@@ -54,7 +54,7 @@ controller holds position until a known model and usable clock bound arrive. Ver
 Arm states are 140 bytes (formerly 428), humanoid states
 260 bytes (formerly 996), including the FORE header and the controller's plan fields. Views
 reference held states by robot and sequence. The bridge still sends capsules to the browser, so
-viewer frames keep the capsule arrays, and the original recording still replays.
+viewer frames keep the capsule arrays. The included recording uses golf displacement checks.
 `golf_simulation` does the robot geometry, clearance and claim check. The bridge compares
 golf’s certified per-link displacement with each link’s speed bound times age. This certifies
 sampled poses under the model, speed and clock assumptions; it does not check continuous motion.
@@ -129,9 +129,10 @@ Play the demo with Python 3 only:
 scripts/viewer --replay viewer/recordings/demo.jsonl.gz
 ```
 
-Open the printed URL. The included demo recording is of a live run on two QNX VMs. Playback has
-pause, scrubbing and 0.5×/1×/2× speed. Without meshes it draws published capsules. No QNX, Rust or
-bridge is needed.
+Open the printed URL. The included demo records five robots on two QNX VMs: 116.75 seconds
+at 20 Hz, in a 4.86 MB gzip file (4,861,786 bytes). It reports zero certificate failures in
+2,598,850 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. Without meshes it
+draws published capsules. No QNX, Rust or bridge is needed.
 
 Hosted preview (available once Pages is enabled):
 [Try Fore!](https://thomasmilestgm.github.io/fore/).
