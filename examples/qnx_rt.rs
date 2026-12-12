@@ -1,6 +1,10 @@
 //! Smoke test for the QNX-specific pieces fore depends on, called from Rust:
 //! fixed-priority scheduling, CPU affinity, timer pulses, and native message passing with
 //! priority inheritance. Run as root on a QNX 8.0 target:  qnx_rt [seconds-per-test]
+//!
+//! The periodic tests report how far each interval between wake-ups is from the period, which is
+//! what a controller sees. QNX 8.0's clock tick is fixed at 1 ms, so a wake-up's lateness against
+//! a deadline is mostly a constant phase within the tick: an artifact, not jitter.
 
 #[cfg(not(target_os = "qnx"))]
 fn main() {
@@ -23,7 +27,8 @@ mod qnx {
     use std::thread;
     use std::time::Instant;
 
-    const PERIOD_NS: i64 = 1_000_000; // 1 kHz
+    const PERIOD_NS: i64 = 1_000_000;
+    const RATE_HZ: usize = (1_000_000_000 / PERIOD_NS) as usize;
     const SIGEV_PULSE: c_int = 4;
     const PULSE_TICK: i16 = 1;
     const PULSE_STOP: i16 = 2;
@@ -101,40 +106,49 @@ mod qnx {
         }
     }
 
-    fn report(name: &str, mut late_ns: Vec<i64>) {
-        late_ns.sort_unstable();
-        let n = late_ns.len();
-        let mean = late_ns.iter().sum::<i64>() as f64 / n as f64;
+    fn report(name: &str, mut ns: Vec<i64>) {
+        ns.sort_unstable();
+        let n = ns.len();
+        let mean = ns.iter().sum::<i64>() as f64 / n as f64;
         let us = |ns: i64| ns as f64 / 1000.;
         println!(
-            "{name:<44} n={n:<6} mean={:>8.1}us p99={:>8.1}us max={:>9.1}us",
+            "{name:<44} n={n:<6} mean={:>9.1}us p99={:>9.1}us max={:>10.1}us",
             mean / 1000.,
-            us(late_ns[n * 99 / 100]),
-            us(late_ns[n - 1]),
+            us(ns[n * 99 / 100]),
+            us(ns[n - 1]),
         );
     }
 
-    /// Wake every period on an absolute deadline and record how late each wake-up was.
+    /// Returns the absolute difference between each wake-up interval and the period.
+    fn period_error(wakes: &[i64]) -> Vec<i64> {
+        wakes
+            .windows(2)
+            .map(|w| (w[1] - w[0] - PERIOD_NS).abs())
+            .collect()
+    }
+
+    /// Wakes every period on an absolute deadline and returns each wake-up time in monotonic
+    /// nanoseconds.
     fn periodic(cycles: usize) -> Vec<i64> {
-        let mut late = Vec::with_capacity(cycles);
-        let mut next = now_ns();
-        for _ in 0..cycles {
-            next += PERIOD_NS;
-            let at = libc::timespec {
-                tv_sec: (next / 1_000_000_000) as _,
-                tv_nsec: (next % 1_000_000_000) as _,
-            };
-            unsafe {
-                libc::clock_nanosleep(
-                    libc::CLOCK_MONOTONIC,
-                    libc::TIMER_ABSTIME as c_int,
-                    &at,
-                    null_mut(),
-                );
-            }
-            late.push(now_ns() - next);
-        }
-        late
+        let start = now_ns();
+        (1..=cycles as i64)
+            .map(|cycle| {
+                let next = start + cycle * PERIOD_NS;
+                let at = libc::timespec {
+                    tv_sec: (next / 1_000_000_000) as _,
+                    tv_nsec: (next % 1_000_000_000) as _,
+                };
+                unsafe {
+                    libc::clock_nanosleep(
+                        libc::CLOCK_MONOTONIC,
+                        libc::TIMER_ABSTIME as c_int,
+                        &at,
+                        null_mut(),
+                    );
+                }
+                now_ns()
+            })
+            .collect()
     }
 
     /// Busy threads at low priority on every core, standing in for heavy twin computation.
@@ -166,7 +180,7 @@ mod qnx {
             thread::spawn(move || {
                 pin_to(1);
                 set_priority(policy, priority);
-                periodic(cycles)
+                period_error(&periodic(cycles))
             })
             .join()
             .unwrap()
@@ -179,7 +193,7 @@ mod qnx {
     }
 
     fn timer_pulses(cycles: usize) {
-        let late = thread::spawn(move || unsafe {
+        let errors = thread::spawn(move || unsafe {
             pin_to(1);
             set_priority(libc::SCHED_FIFO, 50);
             let chid = check("ChannelCreate", libc::ChannelCreate(0));
@@ -201,23 +215,24 @@ mod qnx {
             check("timer_create", timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut id));
             let tick = libc::timespec { tv_sec: 0, tv_nsec: PERIOD_NS as _ };
             let spec = Itimerspec { it_value: tick, it_interval: tick };
-            let start = now_ns();
             check("timer_settime", timer_settime(id, 0, &spec, null_mut()));
-            let mut late = Vec::with_capacity(cycles);
             let mut pulse = [0u8; 64];
-            for i in 1..=cycles as i64 {
-                let rcvid = libc::MsgReceive(chid, pulse.as_mut_ptr().cast(), pulse.len(), null_mut());
-                assert_eq!(rcvid, 0, "expected a pulse");
-                late.push(now_ns() - (start + i * PERIOD_NS));
-            }
+            let wakes: Vec<i64> = (0..cycles)
+                .map(|_| {
+                    let rcvid =
+                        libc::MsgReceive(chid, pulse.as_mut_ptr().cast(), pulse.len(), null_mut());
+                    assert_eq!(rcvid, 0, "expected a pulse");
+                    now_ns()
+                })
+                .collect();
             timer_delete(id);
             libc::ConnectDetach(coid);
             libc::ChannelDestroy(chid);
-            late
+            period_error(&wakes)
         })
         .join()
         .unwrap();
-        report("1kHz QNX timer pulses, priority 50", late);
+        report("1kHz QNX timer pulses, priority 50", errors);
     }
 
     fn message_passing(sends: usize) {
@@ -286,11 +301,22 @@ mod qnx {
     }
 
     pub fn run() {
-        let seconds: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(3);
+        let seconds = match std::env::args().nth(1).map(|s| s.parse::<usize>()) {
+            None => 3,
+            Some(Ok(seconds)) if seconds > 0 => seconds,
+            Some(_) => {
+                eprintln!("usage: qnx_rt [seconds-per-test, at least 1]");
+                std::process::exit(2);
+            }
+        };
         let cores = thread::available_parallelism().map_or(1, |n| n.get());
-        println!("cores={cores}  each timing test: {seconds}s at 1kHz; figures are lateness past the deadline");
-        scheduling(seconds * 1000, cores);
-        timer_pulses(seconds * 1000);
+        println!("cores={cores}  each timing test: {seconds}s at {RATE_HZ}Hz");
+        println!(
+            "loop and timer pulse rows: |interval - period|, period {}us; MsgSend rows: round trip",
+            PERIOD_NS / 1000,
+        );
+        scheduling(seconds * RATE_HZ, cores);
+        timer_pulses(seconds * RATE_HZ);
         message_passing(20_000);
     }
 }
