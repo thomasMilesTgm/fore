@@ -54,10 +54,24 @@ The promise is only as good as its timing.
 - The network bounds the link.
 - `fore` turns those two bounds into the size of the cone.
 
-Without a real-time OS, a publish that runs late means a cone that is quietly too small, and a robot
-standing outside the space its neighbors think it could be in.
+Ages are counted from the moment a robot sampled its joints, so a late publish never makes a cone
+too small. It makes it bigger, and robots stop more often than they need to. A real-time OS keeps
+publishing on time, so the cones stay tight enough to be useful.
 
-<!-- TODO: the QNX mechanisms used, with pointers to the files -->
+What `fore` uses QNX for:
+
+- **Timer pulses at a fixed priority.** Each robot's twin publishes every 20 ms from a thread at
+  `SCHED_FIFO` priority 50, kept on one CPU and woken by a timer pulse. A late wake-up is
+  counted against the timer's deadlines, not hidden. [`src/rt/qnx.rs`](src/rt/qnx.rs)
+- **Native message passing.** The robot's controller asks its twin "is my planned motion clear?"
+  with `MsgSend` on a named channel. The twin answers at the controller's priority, inherited
+  through the message. A twin that does not answer within 5 ms releases the controller, and the
+  robot holds position.
+  [`src/local/qnx.rs`](src/local/qnx.rs)
+- **Kernel declarations Rust's `libc` lacks or gets wrong for QNX 8.0**, written from the SDP
+  headers, each with the header it comes from. [`src/qnx_sys.rs`](src/qnx_sys.rs)
+
+Which thread does what, and at what priority, is in [`src/bin/fored.rs`](src/bin/fored.rs).
 
 ## Adopting it
 
@@ -73,7 +87,18 @@ A robot vendor does not have to port their control stack to QNX. There are three
 Adoption can also be staged: observe only, then wire in a slow-down or stop signal, then share plans
 for tighter cones.
 
-<!-- TODO: sizing table, cores needed against robot complexity -->
+How many robots one core can twin, measured on a QNX VM (4 cores, real-time priorities granted).
+Each robot publishes at 50 Hz and asks for clearance at 100 Hz against 8 neighbors, and a core
+counts as full at half load:
+
+| Robot | Capsules | Publish | Clearance query | Robots per core |
+| --- | --- | --- | --- | --- |
+| reBot arm | 10 | 1.4 µs | 30 µs | about 144 |
+| Humanoid | 24 | 2.6 µs | 175 µs | about 28 |
+
+That is compute only: network and message-passing time are not in it. The query dominates, and it
+grows with the number of neighbors, not the size of the fleet. `examples/sizing.rs` produces this
+table.
 
 ## Try it
 
@@ -88,9 +113,9 @@ instructions.
 - Timing measured inside a VM shows the mechanism working. Hard numbers need real hardware.
 - The humanoid's walking is kinematic playback, not a balance controller.
 
-**Status: work in progress.** Today the repo builds Rust for QNX 8.0, runs `golf` and
-`golf_simulation` on a QNX VM, and passes messages between two VMs. The twin stack itself is being
-built.
+**Status: work in progress.** Five robots run on two QNX VMs: two cells of two arms, and a humanoid
+that walks between them and hands over from one cell to the other. A bridge on the host checks the
+promise on every ground-truth sample and feeds the viewer.
 
 ## Credits
 
