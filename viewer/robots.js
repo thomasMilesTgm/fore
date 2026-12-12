@@ -6,6 +6,8 @@ import URDFLoader from "urdf-loader";
 
 // The models are fetched by scripts/fetch-models and served beside the page. Colours and the
 // rough sizes used for picking and labels are the viewer's own.
+// Single switch for attempting model fetches on hosted pages. Models are not shipped there.
+const HOSTED_MESHES = false;
 const MODELS = {
   rebot_arm: { urdf: "models/rebot_arm/urdf/ReBot_Arm_DM.urdf", color: 0xc9d2cc, height: 0.72, girth: 0.3 },
   rpo: { urdf: "models/rpo/urdf/rpo.urdf", color: 0xe9e4d8, height: 1.32, girth: 0.3 },
@@ -40,6 +42,7 @@ function loadModel(name) {
 // Loads the models named, skipping with one warning any the viewer has no meshes for.
 export async function loadModels(names) {
   const templates = new Map();
+  if (!HOSTED_MESHES && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return templates;
   for (const name of names) {
     if (!MODELS[name]) {
       console.warn(`fore viewer: no meshes for model "${name}"; using published capsules`);
