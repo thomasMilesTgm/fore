@@ -61,7 +61,8 @@ Each one ends with something that runs, committed.
 - [x] Rebuild the VMs with 4 cores and a larger data disk; strip release binaries
   (`scripts/vm`).
 - [x] Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
-- [ ] Script that fetches the arm and humanoid meshes from their upstream repos.
+- [x] Script that fetches the arm and humanoid meshes from their upstream repos
+  (`scripts/fetch-models`). Uses the DM arm: the RS arm's original model has no upstream licence.
 - [ ] Viewer skeleton: both robots rendered and moving from a mock stream.
 
 ### M1: two arms, live (Sunday)
