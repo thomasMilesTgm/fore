@@ -566,7 +566,13 @@ completion and resume relative to the humanoid crossing y=0, and fails on an unm
 any continuous speed-zero hold over 10 s, or a claim/belief violation. A cell pass includes the
 approach, gap and upper return while |x| ≥ 0.9 m; deadlock checks cover the entire route.
 The report includes total and longest continuous stops, tuck counts per arm per lap, and
-per-pass deadlock, claim and belief violation counts (plus whole-run totals). A must have a
+per-pass deadlock, claim and belief violation counts (plus whole-run totals). After a one-second
+discovery window, every expected observer/neighbour pair must have a view no older than 100 ms
+and actual claim checks: each arm hears its own cell partner and the humanoid, and the humanoid
+hears all four arms (12 directed pairs). Acceptance requires at least 100 view entries and
+1,000 per-link claim checks per pair. Missing observations fail acceptance, including when
+all views or just one pair are withheld. Cap and belief uncertainties are reported separately
+from certified passes; zero violations does not certify uncertain checks. A must have a
 continuous stop of 1.5–4 seconds on every pass. B must remain at scale ≥0.99, with both arms
 fully tucked 1–4 seconds before crossing y=0. Every arm must tuck exactly once per lap and
 resume 2–6 seconds after passage. This is host evidence, not QNX timing evidence.
