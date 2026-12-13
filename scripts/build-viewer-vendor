@@ -2,13 +2,23 @@
 # Rebuild only first-party geometry software. Never bundle robot assets.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-revision=9798e36b8a101e2a6dfa9b11adf74aa9f1098850
+# One pin supplies both packages: thomasMilesTgm/DesignOnce, branch golf-sim-robots.
+revision=${FORE_DESIGNONCE_REVISION:-1edfa308bf4fc7ce0b5a214217a1f2022709e77a}
 build="$PWD/target/viewer-vendor"
+# Set FORE_DESIGNONCE_SOURCE to a jj checkout at the pinned revision to build without downloading.
+source=${FORE_DESIGNONCE_SOURCE:-}
 mkdir -p "$build/source"
-# An archive avoids altering the owner's DesignOnce checkout or any git repository.
-curl -L --fail "https://codeload.github.com/thomasMilesTgm/DesignOnce/tar.gz/$revision" -o "$build/source.tar.gz"
-tar -xzf "$build/source.tar.gz" --strip-components=1 -C "$build/source"
+if [ -n "$source" ] && [ -d "$source" ]; then
+  actual=$(jj --ignore-working-copy --at-operation @ -R "$source" log -r "heads(ancestors(@) & ~empty())" --no-graph -T commit_id)
+  [ "$actual" = "$revision" ] || { echo "DesignOnce source is $actual, expected $revision" >&2; exit 1; }
+  # Copy sources so generated build files never modify the read-only checkout.
+  rsync -a --delete --exclude=.git --exclude=.jj --exclude=target --exclude=node_modules "$source/" "$build/source/"
+else
+  curl -L --fail "https://codeload.github.com/thomasMilesTgm/DesignOnce/tar.gz/$revision" -o "$build/source.tar.gz"
+  tar -xzf "$build/source.tar.gz" --strip-components=1 -C "$build/source"
+fi
 toolchain=${FORE_WASM_TOOLCHAIN:-1.99.1}
+unset WASM_BINDGEN_MULTI_VALUE
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
 export CARGO_PROFILE_RELEASE_LTO=true
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
@@ -18,10 +28,6 @@ cargo +"$toolchain" build --locked --manifest-path "$build/source/Cargo.toml" -p
   --release --target wasm32-unknown-unknown --target-dir "$build/cargo"
 cargo +"$toolchain" install wasm-bindgen-cli --version 0.2.129 --locked \
   --root "$build/tools" --target-dir "$build/cli"
-# Release is wasm-bindgen's default; this CLI has no --release option.
-"$build/tools/bin/wasm-bindgen" --target web --remove-name-section --remove-producers-section \
-  --out-dir viewer/vendor/golf-js \
-  "$build/cargo/wasm32-unknown-unknown/release/golf_js.wasm"
 # Pin Binaryen too: older versions cannot parse this Rust toolchain's output.
 optimizer=${FORE_WASM_OPT:-}
 if [ -z "$optimizer" ]; then
@@ -36,6 +42,13 @@ if [ -z "$optimizer" ]; then
     tar -xzf "$build/$archive" --strip-components=1 -C "$build/binaryen"
   fi
 fi
+# Required by the generated RobotPose binding: use the stack return ABI.
+"$optimizer" --strip-target-features "$build/cargo/wasm32-unknown-unknown/release/golf_js.wasm" \
+  -o "$build/bindgen-input.wasm"
+# Release is wasm-bindgen's default; this CLI has no --release option.
+"$build/tools/bin/wasm-bindgen" --target web --remove-name-section --remove-producers-section \
+  --out-name golf_js --out-dir viewer/vendor/golf-js \
+  "$build/bindgen-input.wasm"
 wasm=viewer/vendor/golf-js/golf_js_bg.wasm
 wc -c "$build/cargo/wasm32-unknown-unknown/release/golf_js.wasm" "$wasm"
 "$optimizer" -Oz --all-features "$wasm" -o "$build/optimized.wasm"
@@ -62,3 +75,6 @@ for licence in MIT APACHE; do
   cp "$build/source/LICENSE-$licence" "viewer/vendor/cinema-js/LICENSE-golf-$licence.txt"
 done
 cp "$build/tools/node_modules/three/LICENSE" viewer/vendor/cinema-js/LICENSE-three.txt
+
+cp "$build/source/NOTICE" viewer/vendor/NOTICE
+cp "$build/source/cinema_js/THIRD_PARTY_LICENSES.txt" viewer/vendor/cinema-js/THIRD_PARTY_LICENSES.txt

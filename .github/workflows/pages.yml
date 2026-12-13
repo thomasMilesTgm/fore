@@ -22,8 +22,8 @@ jobs:
           key: viewer-wasm-${{ runner.os }}-${{ hashFiles('scripts/build-viewer-vendor') }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
-      - name: Build golf WASM from the pinned DesignOnce revision
-        run: scripts/build-viewer-vendor --wasm-only
+      - name: Build golf WASM and Cinema from one DesignOnce revision
+        run: scripts/build-viewer-vendor
       - name: Stage viewer without models or symlinks
         run: |
           mkdir -p "$RUNNER_TEMP/pages"
