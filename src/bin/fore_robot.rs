@@ -404,6 +404,7 @@ mod tests {
             gap_m: (joints[0] - obstacle).abs(),
             neighbour: 2,
             neighbour_age_ns: 0,
+            watched_pose: None,
         };
         assert_eq!(motion::speed_scale(answer(&stationary)), 1.);
         for tick in 1..=3 {
@@ -461,6 +462,7 @@ mod tests {
             retry_at_ns: 0,
         };
         let request = local::Request {
+            watch: 0,
             model_id: [0; 32],
             sample_seq: 42,
             sampled_ns: 123,

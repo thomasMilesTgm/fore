@@ -281,7 +281,8 @@ This argument depends on all of the following, in addition to the cone and clock
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
   neighbour. Once established, ordinary clearance and explicit departures apply. The local query
-  protocol is version 5; the reply includes readiness and the checked sample's sequence and time.
+  protocol is version 7 (456-byte request, 64-byte reply); the reply includes readiness and the
+  checked sample's sequence and time.
   The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
   without readiness reports startup failure on the status line and keeps holding; it never treats
   timeout as discovery. The transport exposes a connection generation; each new generation re-arms
@@ -429,10 +430,19 @@ no timing promise there, and a ticker's priority is ignored.
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
-  Both joint arrays have 48 fixed slots. IPC version 5 uses a 448-byte native request.
+  Both joint arrays have 48 fixed slots. IPC version 7 uses a 456-byte native request.
+  The final native u64 `watch` is zero for the authoritative all-neighbour query, or robot id
+  plus one for an advisory query restricted to that neighbour. All preceding offsets are
+  unchanged, including the QNX message kind at offset zero. Unknown versions are refused.
+  The advisory reply includes the watched robot's last sampled base pose when available.
+  `NoNeighbours` means the watched robot has not been heard; `Untrusted` means its gap cannot be bounded. It never authorizes motion.
+  Yield-enabled controllers make a separate advisory query after the all-neighbour query;
+  the ordinary all-neighbour answer carries no advisory pose.
   The daemon checks this sample directly; arrival on the separate publishing bus is irrelevant.
 - Reply: an answer, readiness, the checked sample sequence and time, and the serving priority.
-  The native reply is 48 bytes. A controller rejects a reply for another sample.
+  The native reply is 64 bytes. Its appended 16 bytes contain x, y, yaw and a presence flag;
+  Non-finite coordinates and unknown flags are refused. A controller rejects a reply for
+  another sample.
 - The answer is `Measured` (the smallest certified lower gap bound between the planned robot
   and any grown held neighbour, which neighbour it is, and that neighbour's age), `NoNeighbours`
   (nothing

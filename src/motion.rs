@@ -781,6 +781,7 @@ mod tests {
             gap_m,
             neighbour: 2,
             neighbour_age_ns: 0,
+            watched_pose: None,
         };
         for (clearance, scale) in [
             (Answer::NoNeighbours, 1.),

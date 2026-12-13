@@ -552,7 +552,7 @@ impl Daemon {
         if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
             return Answer::Untrusted { neighbour };
         }
-        snapshot.robot_clearance(self.robot, golf)
+        snapshot.watched_clearance(self.robot, golf, request.watch)
     }
 
     fn read_bus(&self, bus: &UdpSocket) -> anyhow::Result<Infallible> {
@@ -1213,6 +1213,7 @@ mod handover_tests {
                 gap_m: planned.gap(&obstacle, 0.).expect("finite gap"),
                 neighbour: 2,
                 neighbour_age_ns: 0,
+                watched_pose: None,
             };
             assert_eq!(
                 daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
@@ -1251,6 +1252,7 @@ mod handover_tests {
                     gap_m: planned.gap(&obstacle, 0.).expect("gap"),
                     neighbour: 2,
                     neighbour_age_ns: 0,
+                    watched_pose: None,
                 }
             } else {
                 Answer::NoNeighbours

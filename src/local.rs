@@ -37,6 +37,8 @@ pub fn query_name(robot: u32) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
+    /// Zero checks all neighbours; otherwise robot id plus one (advisory query only).
+    pub watch: u64,
     pub model_id: crate::wire::ModelId,
     pub sample_seq: u32,
     pub sampled_ns: u64,
@@ -53,6 +55,7 @@ impl Request {
             return Err(LocalError::Refused);
         }
         let mut request = Self {
+            watch: 0,
             model_id: state.model_id,
             sample_seq: seq,
             sampled_ns,
@@ -80,6 +83,8 @@ pub enum Answer {
         neighbour: u32,
         /// How old that neighbour's state is, in nanoseconds.
         neighbour_age_ns: u64,
+        /// Last sampled base pose, present only for advisory watched-robot queries.
+        watched_pose: Option<crate::wire::Pose>,
     },
     /// No neighbour has been heard: nothing is known to be in the way.
     NoNeighbours,
@@ -238,7 +243,7 @@ fn lossy(name: &CStr) -> String {
 /// keeps the types up to `_IO_MAX` (0x1FF) for its own I/O messages, so this is above them.
 const QUERY_KIND: u16 = 0x4651;
 const REPLY_KIND: u16 = 0x4652;
-const VERSION: u16 = 5;
+const VERSION: u16 = 7;
 
 const STATUS_MEASURED: u32 = 0;
 const STATUS_NO_NEIGHBOURS: u32 = 1;
@@ -261,6 +266,7 @@ struct RawRequest {
     joint_count: u32,
     joints: [f32; crate::wire::MAX_JOINTS],
     plan: [f32; crate::wire::MAX_JOINTS],
+    watch: u64,
 }
 
 /// A reply as the two processes exchange it: native byte order, no padding.
@@ -278,15 +284,17 @@ struct RawReply {
     sampled_ns: u64,
     sample_seq: u32,
     reserved: u32,
+    watched_pose: [f32; 3],
+    has_watched_pose: u32,
 }
 
 const REQUEST_SIZE: usize = size_of::<RawRequest>();
 const REPLY_SIZE: usize = size_of::<RawReply>();
 
 // Each size is the sum of the fields' sizes: no padding, so every byte is initialised.
-const REQUEST_FIXED_BYTES: usize = 64;
+const REQUEST_FIXED_BYTES: usize = 72;
 const JOINT_PAIR_BYTES: usize = 2 * size_of::<f32>();
-const REPLY_BYTES: usize = 48;
+const REPLY_BYTES: usize = 64;
 const _: () =
     assert!(REQUEST_SIZE == REQUEST_FIXED_BYTES + JOINT_PAIR_BYTES * crate::wire::MAX_JOINTS);
 const _: () = assert!(REPLY_SIZE == REPLY_BYTES);
@@ -294,6 +302,7 @@ const _: () = assert!(REPLY_SIZE == REPLY_BYTES);
 impl From<Request> for RawRequest {
     fn from(request: Request) -> Self {
         Self {
+            watch: request.watch,
             kind: QUERY_KIND,
             version: VERSION,
             sample_seq: request.sample_seq,
@@ -320,6 +329,8 @@ impl RawReply {
         sampled_ns: 0,
         sample_seq: 0,
         reserved: 0,
+        watched_pose: [0.; 3],
+        has_watched_pose: 0,
     };
 
     fn new(answer: Answer, server_priority: rt::Priority) -> Self {
@@ -329,11 +340,18 @@ impl RawReply {
                 gap_m,
                 neighbour,
                 neighbour_age_ns,
+                ..
             } => (STATUS_MEASURED, gap_m, neighbour, neighbour_age_ns),
             Answer::NoNeighbours => (STATUS_NO_NEIGHBOURS, 0., 0, 0),
             Answer::Untrusted { neighbour } => (STATUS_UNTRUSTED, 0., neighbour, 0),
         };
+        let watched_pose = match answer {
+            Answer::Measured { watched_pose, .. } => watched_pose,
+            _ => None,
+        };
         Self {
+            watched_pose: watched_pose.map_or([0.; 3], |pose| [pose.x, pose.y, pose.yaw]),
+            has_watched_pose: u32::from(watched_pose.is_some()),
             status,
             gap_m,
             neighbour,
@@ -368,6 +386,11 @@ mod bytes {
     impl RawRequest {
         pub(in crate::local) fn to_bytes(self) -> [u8; REQUEST_SIZE] {
             let mut bytes = [0; REQUEST_SIZE];
+            put(
+                &mut bytes,
+                offset_of!(Self, watch),
+                self.watch.to_ne_bytes(),
+            );
             put(&mut bytes, offset_of!(Self, kind), self.kind.to_ne_bytes());
             put(
                 &mut bytes,
@@ -415,6 +438,7 @@ mod bytes {
         }
         pub(in crate::local) fn from_bytes(bytes: [u8; REQUEST_SIZE]) -> Self {
             Self {
+                watch: u64::from_ne_bytes(take(&bytes, offset_of!(Self, watch))),
                 kind: u16::from_ne_bytes(take(&bytes, offset_of!(Self, kind))),
                 version: u16::from_ne_bytes(take(&bytes, offset_of!(Self, version))),
                 sample_seq: u32::from_ne_bytes(take(&bytes, offset_of!(Self, sample_seq))),
@@ -446,6 +470,18 @@ mod bytes {
     impl RawReply {
         pub(in crate::local) fn to_bytes(self) -> [u8; REPLY_SIZE] {
             let mut bytes = [0; REPLY_SIZE];
+            for (index, coordinate) in self.watched_pose.iter().enumerate() {
+                put(
+                    &mut bytes,
+                    offset_of!(Self, watched_pose) + index * size_of::<f32>(),
+                    coordinate.to_ne_bytes(),
+                );
+            }
+            put(
+                &mut bytes,
+                offset_of!(Self, has_watched_pose),
+                self.has_watched_pose.to_ne_bytes(),
+            );
             put(&mut bytes, offset_of!(Self, kind), self.kind.to_ne_bytes());
             put(
                 &mut bytes,
@@ -502,6 +538,16 @@ mod bytes {
 
         pub(in crate::local) fn from_bytes(bytes: [u8; REPLY_SIZE]) -> Self {
             Self {
+                watched_pose: std::array::from_fn(|index| {
+                    f32::from_ne_bytes(take(
+                        &bytes,
+                        offset_of!(Self, watched_pose) + index * size_of::<f32>(),
+                    ))
+                }),
+                has_watched_pose: u32::from_ne_bytes(take(
+                    &bytes,
+                    offset_of!(Self, has_watched_pose),
+                )),
                 kind: u16::from_ne_bytes(take(&bytes, offset_of!(Self, kind))),
                 version: u16::from_ne_bytes(take(&bytes, offset_of!(Self, version))),
                 status: u32::from_ne_bytes(take(&bytes, offset_of!(Self, status))),
@@ -531,12 +577,23 @@ impl TryFrom<RawReply> for Reply {
         if (raw.kind, raw.version) != (REPLY_KIND, VERSION) {
             return Err(LocalError::BadReply);
         }
+        if raw.has_watched_pose > 1
+            || (raw.has_watched_pose == 1
+                && !raw.watched_pose.iter().all(|value| value.is_finite()))
+        {
+            return Err(LocalError::BadReply);
+        }
         let answer = match raw.status {
             STATUS_REFUSED => return Err(LocalError::Refused),
             STATUS_MEASURED if raw.gap_m.is_finite() => Answer::Measured {
                 gap_m: raw.gap_m,
                 neighbour: raw.neighbour,
                 neighbour_age_ns: raw.neighbour_age_ns,
+                watched_pose: (raw.has_watched_pose == 1).then_some(crate::wire::Pose {
+                    x: raw.watched_pose[0],
+                    y: raw.watched_pose[1],
+                    yaw: raw.watched_pose[2],
+                }),
             },
             STATUS_NO_NEIGHBOURS => Answer::NoNeighbours,
             STATUS_UNTRUSTED => Answer::Untrusted {
@@ -574,6 +631,7 @@ fn reply_to(
         return RawReply::REFUSED;
     }
     let answer = answer(Request {
+        watch: request.watch,
         sample_seq: request.sample_seq,
         sampled_ns: request.sampled_ns,
         model_id: request.model_id,
@@ -611,6 +669,7 @@ mod tests {
                     gap_m: checked.pose[0],
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    watched_pose: None,
                 }
             });
             let reply = Reply::try_from(RawReply::from_bytes(answer.to_bytes())).expect("reply");
@@ -620,7 +679,8 @@ mod tests {
                 Answer::Measured {
                     gap_m: x,
                     neighbour: 3,
-                    neighbour_age_ns: 0
+                    neighbour_age_ns: 0,
+                    watched_pose: None,
                 }
             );
         }
@@ -646,8 +706,10 @@ mod tests {
         gap_m: 0.125,
         neighbour: 3,
         neighbour_age_ns: 4_000_000,
+        watched_pose: None,
     };
     const REQUEST: Request = Request {
+        watch: 11,
         model_id: [7; 32],
         sample_seq: 42,
         sampled_ns: 123,
@@ -736,6 +798,7 @@ mod tests {
                     gap_m: request.pose[0],
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    watched_pose: None,
                 })
             })
         });
@@ -760,6 +823,7 @@ mod tests {
             gap_m,
             neighbour: 3,
             neighbour_age_ns: 0,
+            watched_pose: None,
         };
         assert_eq!(gaps, [measured(1.), measured(2.)]);
     }
@@ -951,6 +1015,16 @@ mod tests {
     fn each_answer_comes_back_as_it_was_given() {
         for answer in [
             ANSWER,
+            Answer::Measured {
+                gap_m: 0.5,
+                neighbour: 10,
+                neighbour_age_ns: 20_000_000,
+                watched_pose: Some(crate::wire::Pose {
+                    x: -2.2,
+                    y: -1.8,
+                    yaw: 1.5,
+                }),
+            },
             Answer::NoNeighbours,
             Answer::Untrusted { neighbour: 7 },
         ] {
@@ -970,6 +1044,7 @@ mod tests {
                     gap_m,
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    watched_pose: None,
                 },
             );
             assert_eq!((reply.status, reply.gap_m), (STATUS_NO_ANSWER, 0.));
@@ -990,6 +1065,15 @@ mod tests {
                 ..good
             },
             RawReply { status: 3, ..good },
+            RawReply {
+                has_watched_pose: 2,
+                ..good
+            },
+            RawReply {
+                has_watched_pose: 1,
+                watched_pose: [f32::NAN, 0., 0.],
+                ..good
+            },
             RawReply {
                 gap_m: f32::INFINITY,
                 ..good
