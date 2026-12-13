@@ -649,7 +649,6 @@ Expect `stopped node1` and `stopped node2`. The images remain for your next sess
 
 ## 9. Where to go next
 
-Part 2, **Run a fore network**, comes later. It will use these VMs for robot state publishers,
-local controller queries and a host viewer. Until then, [SETUP.md](../../SETUP.md#7-run-the-robots)
-contains the existing demo commands. You have exercised the OS and network
-mechanisms without needing the robot application.
+Continue with [Part 2: Run a fore network](part-2-run-a-fore-network.md).
+Use these VMs for robot state publishers, local controller queries and a live host viewer.
+Add delay, stop a daemon, watch cell hand-over, then record and replay a run.
