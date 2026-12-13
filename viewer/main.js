@@ -197,7 +197,7 @@ async function build(scene) {
   const showProgress = () => {
     note.textContent = `Loading · WASM ${downloadProgress.wasm.toLocaleString()} bytes received`
       + ` · meshes ${downloadProgress.meshes.toLocaleString()} bytes received`
-      + ' · preparing models; published capsules remain visible';
+      + ` · ${downloadProgress.done}/${downloadProgress.total} meshes ready; published capsules remain visible`;
   };
   window.addEventListener('mesh-progress', showProgress);
   showProgress();
@@ -314,12 +314,13 @@ function draw(now, dt) {
     stage.lightCells(selected === null ? null : litCells);
     if (selected === null || !robots.byId.get(selected)?.heard) stage.mark(null);
 
-    const w = window.innerWidth, h = window.innerHeight;
+    const rect = document.getElementById('scene').getBoundingClientRect();
+    const w = rect.width, h = rect.height;
     for (const robot of robots.list) {
       const tag = tags.get(robot.id);
       point.set(robot.x, robot.height + 0.1, -robot.y).project(stage.camera);
       const shown = robot.heard && tag && point.z < 1 && Math.abs(point.x) < 1.1 && Math.abs(point.y) < 1.1;
-      if (shown) labels.place(robot.id, (point.x + 1) * w / 2, (1 - point.y) * h / 2, tag.text, tag.style);
+      if (shown) labels.place(robot.id, rect.left + (point.x + 1) * w / 2, rect.top + (1 - point.y) * h / 2, tag.text, tag.style);
       else labels.place(robot.id, null);
     }
     const followed = following && selected !== null && robots.byId.get(selected);
@@ -337,7 +338,9 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let pressedAt = null;
 function robotUnder(event) {
-  pointer.set((event.clientX / window.innerWidth) * 2 - 1, 1 - (event.clientY / window.innerHeight) * 2);
+  const rect = document.getElementById('scene').getBoundingClientRect();
+  pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1,
+    1 - ((event.clientY - rect.top) / rect.height) * 2);
   raycaster.setFromCamera(pointer, stage.camera);
   return robots.pick(raycaster);
 }

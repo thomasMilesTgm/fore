@@ -1,17 +1,25 @@
 import * as THREE from 'three';
 import { download } from './download.js';
-const cache = new Map(), pending = new Map();
+const cache = new Map(), pending = new Map(), expected = new Set();
 let worker, workerFailure, sequence = 0;
-export const downloadProgress = { wasm: 0, meshes: 0 };
+export const downloadProgress = { wasm: 0, meshes: 0, done: 0, total: 0 };
 function progress() {
   window.dispatchEvent(new CustomEvent('mesh-progress', { detail: downloadProgress }));
 }
+export function expectMeshes(urls) {
+  urls.forEach(url => expected.add(url));
+  downloadProgress.total = expected.size;
+  progress();
+}
 export const meshMetrics = { bytes: 0, started: performance.now(), meshes: [] };
 export function golfMesh(url) {
-  if (!cache.has(url)) cache.set(url, load(url).catch(error => {
-    const mesh = new URL(url, document.baseURI).pathname.split('/').pop();
-    throw new Error(`${mesh}: ${error.message}`, { cause: error });
-  }));
+  if (!cache.has(url)) {
+    expectMeshes([url]);
+    cache.set(url, load(url).catch(error => {
+      const mesh = new URL(url, document.baseURI).pathname.split('/').pop();
+      throw new Error(`${mesh}: ${error.message}`, { cause: error });
+    }));
+  }
   return cache.get(url);
 }
 async function load(url) {
@@ -41,16 +49,17 @@ async function load(url) {
       pending.delete(id); reject(new Error(`Golf conversion timed out: ${url}`));
     }, 120000);
     pending.set(id, { resolve, reject, timer });
-    worker.postMessage({ id, bytes, full: new URLSearchParams(location.search).has('fullMeshes') },
+    worker.postMessage({ id, bytes },
       [bytes.buffer]);
   });
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
   geometry.setIndex(new THREE.BufferAttribute(result.indices, 1));
-  geometry.computeVertexNormals();
+  geometry.setAttribute('normal', new THREE.BufferAttribute(result.normals, 3));
   meshMetrics.firstMs ??= performance.now() - meshMetrics.started;
   meshMetrics.allMs = performance.now() - meshMetrics.started;
   meshMetrics.meshes.push({ url, bytes: sourceBytes, method: result.method, sourceTriangles: result.sourceTriangles,
     triangles: result.triangles, sheets: result.sheets, conversionMs: result.ms });
+  downloadProgress.done++; progress();
   return geometry;
 }

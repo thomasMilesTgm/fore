@@ -6,7 +6,7 @@ import { cinema } from "./runtime.js";
 const FLOOR = 0x0f1512;
 const ACCENT = 0x6fcf9b;
 // The default view takes in both cells and the aisle the humanoid walks.
-const HOME = { position: [0, 5.4, 8.0], target: [0, 0.45, 0.1] };
+const HOME = { position: [0, 2.8, 5.0], target: [0, 0.55, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
 
@@ -14,6 +14,8 @@ export function createStage() {
   cinema.on("error", error => console.error("fore viewer: Cinema render failed", error));
   const { renderer, scene } = cinema.three;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   scene.fog = new THREE.Fog(FLOOR, 10, 24);
@@ -26,13 +28,18 @@ export function createStage() {
   };
   // Cinema owns rendering and navigation. Interop retains the floor, shadows and custom shells.
   for (const child of [...scene.children]) if (child.isLight) scene.remove(child);
-  scene.add(new THREE.HemisphereLight(0xdfeee4, 0x1a221d, 0.9));
+  scene.add(new THREE.HemisphereLight(0xdfeee4, 0x293d48, 1.2));
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(3, 6, 4);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 4, bottom: -4, near: 0.5, far: 20 });
+  sun.shadow.bias = -0.00015;
+  sun.shadow.normalBias = 0.015;
   scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xddeaff, 0.8);
+  fill.position.set(-4, 3, -2);
+  scene.add(fill);
 
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(40, 40),
@@ -55,19 +62,16 @@ export function createStage() {
   world.add(cells);
   const outlines = new Map();
 
-  // The picture is centred in the space between the side panels, not in the window.
-  function resize() {
-    const w = window.innerWidth;
-    const left = document.getElementById("left")?.getBoundingClientRect().right ?? 0;
-    const right = w - (document.getElementById("right")?.getBoundingClientRect().left ?? w);
-    cinema.camera.filmOffset = w > 1100 ? 35 * (right - left) / (2 * w) : 0;
-  }
-  window.addEventListener("resize", resize);
-  resize();
+  // The stage itself occupies the space between the panels.
+  cinema.camera.filmOffset = 0;
 
   function resetView(view = HOME) {
     cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 1, 0],
-      position: view.position, target: view.target });
+      position: view === HOME ? (() => {
+        const rect = document.getElementById('scene').getBoundingClientRect();
+        const scale = Math.max(1, 1.35 / (rect.width / rect.height));
+        return view.position.map((x, i) => view.target[i] + (x - view.target[i]) * scale);
+      })() : view.position, target: view.target });
   }
   resetView();
 
@@ -105,7 +109,7 @@ export function createStage() {
         outline.position.set(cell.x, cell.y, 0.003);
         cells.add(outline);
         const name = nameplate(String(cell.name));
-        name.position.set(cell.x - hw + 0.62, cell.y - hd - 0.17, 0.004);
+        name.position.set(cell.x, cell.y - hd + 0.16, 0.004);
         cells.add(name);
         outlines.set(cell.id, [material, name.material]);
       }

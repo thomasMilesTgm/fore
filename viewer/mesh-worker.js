@@ -1,6 +1,7 @@
 // Golf owns STL import and tessellation, off the animation thread.
 import init, { import_stl } from './vendor/golf-js/golf_js.js';
 import { convertStl } from './mesh-conversion.js';
+import { shadeMesh } from './mesh-normals.js';
 import { download } from './download.js';
 const ready = (async () => {
   let bytes = await download(new URL('./vendor/golf-js/golf_js_bg.wasm.gz', import.meta.url),
@@ -14,13 +15,15 @@ const ready = (async () => {
 })();
 // Report startup failures even if no mesh has reached the worker yet.
 ready.catch(error => self.postMessage({ startupError: `WASM unavailable: ${error.message}` }));
-self.onmessage = async ({ data: { id, bytes, full } }) => {
+self.onmessage = async ({ data: { id, bytes } }) => {
   try {
     await ready.catch(error => { throw new Error(`WASM unavailable: ${error.message}`); });
     const start = performance.now();
-    const { positions, indices, reduced, sheets } = await convertStl(bytes, full, import_stl);
-    self.postMessage({ id, positions, indices, sourceTriangles: reduced.sourceTriangles,
-      method: reduced.method, sheets: sheets.length, triangles: indices.length / 3, ms: performance.now() - start },
-      [positions.buffer, indices.buffer]);
+    const converted = await convertStl(bytes, import_stl);
+    const { normalized, sheets } = converted;
+    const { positions, indices, normals } = shadeMesh(converted.positions, converted.indices);
+    self.postMessage({ id, positions, indices, normals, sourceTriangles: normalized.sourceTriangles,
+      method: normalized.method, sheets: sheets.length, triangles: indices.length / 3, ms: performance.now() - start },
+      [positions.buffer, indices.buffer, normals.buffer]);
   } catch (error) { self.postMessage({ id, error: error.message ?? String(error) }); }
 };

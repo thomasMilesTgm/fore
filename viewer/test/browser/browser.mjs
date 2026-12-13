@@ -86,7 +86,7 @@ try {
   assert.ok(sawProgress, 'download byte counters are visible during loading');
   await evaluate('window.app = await import("./main.js");undefined');
   assert.equal(await evaluate('app.stage.cinema.preloadKernel'), false);
-  assert.equal(await evaluate('(await import("./golf-mesh.js")).meshMetrics.meshes.length'), 34, 'golf worker converted each selected STL');
+  assert.equal(await evaluate('(await import("./golf-mesh.js")).meshMetrics.meshes.length'), 58, 'golf worker converted each selected STL');
   assert.equal(await evaluate('app.robots.list.every(r => !r.capsuleOnly)'), true, 'local meshes offline');
   assert.equal(await evaluate('document.querySelector("#geometry-mode").value'), 'overlay');
   assert.equal(await evaluate('(await import("./test/capsule-robot.mjs")).testCapsuleRobot()'), 9);
@@ -119,15 +119,28 @@ try {
   await evaluate(`document.querySelector('#follow').checked=false;
     document.querySelector('#follow').dispatchEvent(new Event('change'));
     document.querySelector('#reset-view').click();${twoFrames}`);
-  assert.deepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'), [0, 0.45, 0.1]);
+  assert.deepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'), [0, 0.55, 0.1]);
   await evaluate(`window.pickPoint = new (await import('./runtime.js')).THREE.Vector3(1.7, 0.35, 0)
     .project(app.stage.camera).toArray();undefined`);
   const point = await evaluate('pickPoint');
-  const click = { x: (point[0] + 1) * 800, y: (1 - point[1]) * 500, button: 'left' };
+  const rect = await evaluate(`(()=>{const r=document.querySelector('#scene').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()`);
+  const click = { x: rect.x + (point[0] + 1) * rect.w / 2,
+    y: rect.y + (1 - point[1]) * rect.h / 2, button: 'left' };
   await call('Input.dispatchMouseEvent', { ...click, type: 'mousePressed', buttons: 1, clickCount: 1 });
   await call('Input.dispatchMouseEvent', { ...click, type: 'mouseReleased', buttons: 0, clickCount: 1 });
   assert.equal(await evaluate('document.querySelector("#view-title").textContent'), "arm-b2's view");
   await screenshot('selected-overlay');
+  assert.equal(await evaluate('app.stage.cinema.assemblyTree'), false);
+  assert.equal(await evaluate(`document.querySelector('.golf-assembly-tree').getClientRects().length`), 0);
+  await call('Emulation.setDeviceMetricsOverride',
+    {width:390,height:844,deviceScaleFactor:1,mobile:false});
+  await evaluate(`document.querySelectorAll('#robot-list button')[0].click()`);
+  assert.equal(await evaluate(`document.querySelector('#view').getClientRects().length`), 0,
+    'phone ground truth hides the selected-robot panel');
+  await call('Emulation.setDeviceMetricsOverride',
+    {width:1600,height:1000,deviceScaleFactor:1,mobile:false});
+  await evaluate(`document.querySelector('#reset-view').click();${twoFrames}`);
+
   const beforeOrbit = await evaluate('app.stage.cinema.camera.toJSON()');
   await call('Input.dispatchMouseEvent',
     { type: 'mousePressed', x: 800, y: 740, button: 'left', buttons: 1 });
@@ -138,7 +151,7 @@ try {
   await evaluate(twoFrames);
   assert.notDeepEqual(await evaluate('app.stage.cinema.camera.toJSON()'), beforeOrbit, 'Cinema orbit');
   // One degenerate STL must reject the whole arm model and retain its capsules.
-  await call('Fetch.enable', { patterns: [{ urlPattern: '*rebot_arm*base_link.STL' }] });
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*rebot_arm*colored_base_link_silver_trim.stl' }] });
   const emptyOrigin = await evaluate('performance.timeOrigin');
   await call('Page.reload', { ignoreCache: true });
   const emptyStart = Date.now();
@@ -152,7 +165,7 @@ try {
     [true, true, true, true, false]);
   assert.equal(await evaluate('app.robots.list.filter(r => r.capsuleOnly).every(r => r.root.visible)'), true);
   assert.equal(await evaluate('document.querySelector("#mesh-note").textContent'),
-    'rebot_arm: base_link.STL: Empty STL conversion · using published capsules');
+    'rebot_arm: colored_base_link_silver_trim.stl: Empty STL conversion · using published capsules');
   await screenshot('empty-stl-capsules');
   await call('Fetch.disable');
   // Force both URDF sources to fail: the rendered fallback must still work in every mode.

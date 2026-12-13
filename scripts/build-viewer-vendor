@@ -43,7 +43,7 @@ cp "$build/optimized.wasm" "$wasm"
 gzip -n -9 -c "$wasm" > "$wasm.gz"
 wc -c "$wasm" "$wasm.gz"
 [ "${1:-}" != --wasm-only ] || exit 0
-npm install --cache "$build/npm-cache" --prefix "$build/tools" esbuild@0.25.12 three@0.180.0 meshoptimizer@0.25.0
+npm install --cache "$build/npm-cache" --prefix "$build/tools" esbuild@0.25.12 three@0.180.0
 python3 - "$build/source" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -62,6 +62,3 @@ for licence in MIT APACHE; do
   cp "$build/source/LICENSE-$licence" "viewer/vendor/cinema-js/LICENSE-golf-$licence.txt"
 done
 cp "$build/tools/node_modules/three/LICENSE" viewer/vendor/cinema-js/LICENSE-three.txt
-mkdir -p viewer/vendor/meshoptimizer
-cp "$build/tools/node_modules/meshoptimizer/meshopt_simplifier.module.js" viewer/vendor/meshoptimizer/
-cp "$build/tools/node_modules/meshoptimizer/LICENSE.md" viewer/vendor/meshoptimizer/
