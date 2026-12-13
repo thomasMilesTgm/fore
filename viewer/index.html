@@ -9,9 +9,7 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "./three.js",
-    "three/examples/jsm/": "./vendor/three/examples/jsm/",
-    "urdf-loader": "./vendor/urdf-loader/src/URDFLoader.js"
+    "three": "./three.js"
   }
 }
 </script>
@@ -41,7 +39,7 @@
     <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the violation count, delay and the humanoid’s hand-over between cells.</li>
   </ul>
   <h3>Credits</h3>
-  <p><a href="https://github.com/thomasMilesTgm/DesignOnce/tree/9798e36b8a101e2a6dfa9b11adf74aa9f1098850">Cinema JS + golf_js</a>
+  <p><a href="https://github.com/thomasMilesTgm/DesignOnce/tree/golf-sim-robots">Cinema JS + golf_js</a>
     by Admix · <a href="vendor/cinema-js/LICENSE-golf-MIT.txt">MIT</a> or
     <a href="vendor/cinema-js/LICENSE-golf-APACHE.txt">Apache-2.0</a>.</p>
   <p>Robot models are fetched from their projects and keep their own licences:</p>
@@ -67,6 +65,8 @@
     <div id="robot-list" role="group" aria-label="Whose view to show"></div>
     <p class="hint">Click a robot, or press <kbd>1</kbd>–<kbd>9</kbd>. <kbd>0</kbd> shows ground truth.</p>
   </nav>
+
+  <div id="assembly" class="golf-viewer-ui" aria-label="Robot assemblies"></div>
 
   <section class="panel" id="legend" aria-label="Legend">
     <h2>Legend</h2>
@@ -137,11 +137,12 @@
   <button type="button" id="show-intro">What am I looking at?</button>
   <label><input type="checkbox" id="follow"> Follow selected</label>
   <label>Geometry <select id="geometry-mode" aria-keyshortcuts="v">
-    <option value="meshes">Meshes</option>
-    <option value="overlay">Meshes + claim overlay</option>
-    <option value="capsules">Capsules only</option>
+    <option value="meshes">Visual</option>
+    <option value="overlay">Visual + claim overlay</option>
+    <option value="collision">Collision</option>
+    <option value="capsules">Capsules</option>
   </select> <kbd>V</kbd></label>
-  <span title="The overlay shows what the claim is checked against">Enclosures + cones</span>
+  <span title="The overlay shows what the claim is checked against">What the claim is checked against</span>
   <span class="num" id="stats"></span>
 </div>
 

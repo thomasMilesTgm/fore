@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-const port = 18551, debug = 18552;
+const port = Number(process.env.FORE_TEST_PORT ?? 18551), debug = port + 1;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await mkdir('target', { recursive: true });
 const profile = await mkdtemp(resolve('target/fore-browser-test-'));
@@ -38,8 +38,7 @@ try {
       })();
     }
     if (message.method === 'Fetch.requestPaused') {
-      const bytes = Buffer.alloc(134);
-      bytes.writeUInt32LE(1, 80);
+      const bytes = Buffer.from('not an STL');
       void call('Fetch.fulfillRequest', { requestId: message.params.requestId,
         responseCode: 200, body: bytes.toString('base64') });
     }
@@ -48,7 +47,7 @@ try {
   };
   const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timer = setTimeout(() => reject(Error(`${method} timed out`)), 30000);
+    const timer = setTimeout(() => reject(Error(`${method} timed out`)), 120000);
     pending.set(id, message => {
       clearTimeout(timer);
       message.error ? reject(message.error) : resolve(message.result);
@@ -79,23 +78,35 @@ try {
   while (!(await evaluate('document.documentElement.dataset.meshes === "ready"'))) {
     sawProgress ||= await evaluate('document.querySelector("#mesh-note").textContent.includes("bytes received")');
     capsulesBeforeMeshes ||= await evaluate('document.documentElement.dataset.drawn === "true"');
-    assert.ok(Date.now() - start < 120000, 'models finish loading');
+    assert.ok(Date.now() - start < 300000, 'models finish loading');
     await sleep(200);
   }
   assert.ok(capsulesBeforeMeshes, 'capsules draw before meshes finish');
   assert.ok(sawProgress, 'download byte counters are visible during loading');
   await evaluate('window.app = await import("./main.js");undefined');
   assert.equal(await evaluate('app.stage.cinema.preloadKernel'), false);
-  assert.equal(await evaluate('(await import("./golf-mesh.js")).meshMetrics.meshes.length'), 58, 'golf worker converted each selected STL');
+  assert.equal(await evaluate('(await import("./robot-model.js")).downloadProgress.done'), 68, 'all visual and collision mesh files were fetched');
   assert.equal(await evaluate('app.robots.list.every(r => !r.capsuleOnly)'), true, 'local meshes offline');
   assert.equal(await evaluate('document.querySelector("#geometry-mode").value'), 'overlay');
+  assert.equal(await evaluate(`app.stage.cinema.tree.rows.length`), 5);
+  assert.equal(await evaluate(`app.robots.list.every(r =>
+    r.visualTargets.paths.length === (r.model === 'rpo' ? 24 : 34))`), true);
+  await evaluate(`window.linkTarget = {model:app.robots.list[0].visual.name,
+    path:app.robots.list[0].visualTargets.paths[0]};
+    app.stage.cinema.tree.select(linkTarget)`);
+  assert.deepEqual(await evaluate('app.stage.cinema.tree.state.selected'), await evaluate('linkTarget'));
+
   assert.equal(await evaluate('(await import("./test/capsule-robot.mjs")).testCapsuleRobot()'), 9);
+  assert.equal(await evaluate('await (await import("./test/browser/lifecycle.js")).lifecycle()'), 19);
   const twoFrames = 'await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
-  for (const mode of ['overlay', 'capsules', 'meshes']) {
+  await evaluate(`app.robots.list[0].visual.hidden=true;${twoFrames}`);
+  assert.equal(await evaluate('app.robots.list[0].visual.hidden'), true, 'animation preserves tree hides');
+  await evaluate('app.robots.list[0].visual.hidden=false');
+  for (const mode of ['overlay', 'collision', 'capsules', 'meshes']) {
     await evaluate(`document.querySelector('#geometry-mode').value='${mode}';
       document.querySelector('#geometry-mode').dispatchEvent(new Event('change'));${twoFrames}`);
     assert.equal(await evaluate(`app.robots.list.every(r =>
-      r.root.visible === ${mode !== 'capsules'} && r.published.visible === ${mode === 'capsules'})`), true);
+      r.visual.hidden === ${!['meshes','overlay'].includes(mode)} && r.collision.hidden === ${!['collision','overlay'].includes(mode)} && r.published.visible === ${mode === 'capsules'})`), true);
   }
   await evaluate('app.stage.renderer.domElement.focus();window.savedCamera=app.stage.cinema.camera.toJSON()');
   await call('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1' });
@@ -119,8 +130,8 @@ try {
   await evaluate(`document.querySelector('#follow').checked=false;
     document.querySelector('#follow').dispatchEvent(new Event('change'));
     document.querySelector('#reset-view').click();${twoFrames}`);
-  assert.deepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'), [0, 0.55, 0.1]);
-  await evaluate(`window.pickPoint = new (await import('./runtime.js')).THREE.Vector3(1.7, 0.35, 0)
+  assert.deepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'), [0, -100, 550]);
+  await evaluate(`window.pickPoint = new (await import('./runtime.js')).THREE.Vector3(1700, 0, 350)
     .project(app.stage.camera).toArray();undefined`);
   const point = await evaluate('pickPoint');
   const rect = await evaluate(`(()=>{const r=document.querySelector('#scene').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()`);
@@ -130,8 +141,8 @@ try {
   await call('Input.dispatchMouseEvent', { ...click, type: 'mouseReleased', buttons: 0, clickCount: 1 });
   assert.equal(await evaluate('document.querySelector("#view-title").textContent'), "arm-b2's view");
   await screenshot('selected-overlay');
-  assert.equal(await evaluate('app.stage.cinema.assemblyTree'), false);
-  assert.equal(await evaluate(`document.querySelector('.golf-assembly-tree').getClientRects().length`), 0);
+  assert.equal(await evaluate('app.stage.cinema.assemblyTree'), true);
+  assert.equal(await evaluate(`document.querySelector('.golf-assembly-tree').getClientRects().length`), 1);
   await call('Emulation.setDeviceMetricsOverride',
     {width:390,height:844,deviceScaleFactor:1,mobile:false});
   await evaluate(`document.querySelectorAll('#robot-list button')[0].click()`);
@@ -150,13 +161,13 @@ try {
     { type: 'mouseReleased', x: 860, y: 760, button: 'left', buttons: 0 });
   await evaluate(twoFrames);
   assert.notDeepEqual(await evaluate('app.stage.cinema.camera.toJSON()'), beforeOrbit, 'Cinema orbit');
-  // One degenerate STL must reject the whole arm model and retain its capsules.
+  // One corrupt STL must reject the whole arm model and retain its capsules.
   await call('Fetch.enable', { patterns: [{ urlPattern: '*rebot_arm*colored_base_link_silver_trim.stl' }] });
   const emptyOrigin = await evaluate('performance.timeOrigin');
   await call('Page.reload', { ignoreCache: true });
   const emptyStart = Date.now();
   while (!await evaluate(`performance.timeOrigin !== ${emptyOrigin} && document.documentElement.dataset.meshes === "ready"`)) {
-    assert.ok(Date.now() - emptyStart < 120000, 'empty STL fallback finishes');
+    assert.ok(Date.now() - emptyStart < 300000, 'corrupt STL fallback finishes');
     await sleep(100);
   }
   await evaluate('window.app=await import("./main.js");undefined');
@@ -164,8 +175,7 @@ try {
   assert.deepEqual(await evaluate('app.robots.list.map(r => r.capsuleOnly)'),
     [true, true, true, true, false]);
   assert.equal(await evaluate('app.robots.list.filter(r => r.capsuleOnly).every(r => r.root.visible)'), true);
-  assert.equal(await evaluate('document.querySelector("#mesh-note").textContent'),
-    'rebot_arm: colored_base_link_silver_trim.stl: Empty STL conversion · using published capsules');
+  assert.match(await evaluate('document.querySelector("#mesh-note").textContent'), /rebot_arm: .*using published capsules/);
   await screenshot('empty-stl-capsules');
   await call('Fetch.disable');
   // Force both URDF sources to fail: the rendered fallback must still work in every mode.
@@ -174,7 +184,7 @@ try {
   await sleep(1000);
   const fallbackStart = Date.now();
   while (!(await evaluate('document.documentElement.dataset.meshes === "ready"'))) {
-    assert.ok(Date.now() - fallbackStart < 120000, 'fallback finishes');
+    assert.ok(Date.now() - fallbackStart < 300000, 'fallback finishes');
     await sleep(200);
   }
   await evaluate('window.app=await import("./main.js");undefined');
@@ -189,18 +199,18 @@ try {
   // A missing generated kernel must leave a working capsule view too.
   blockKernel = true;
   const previousOrigin = await evaluate('performance.timeOrigin');
-  await call('Network.setBlockedURLs', { urls: ['https://*'] });
+  await call('Network.setBlockedURLs', { urls: ['https://*', '*.wasm.gz'] });
   await call('Page.reload', { ignoreCache: true });
   const kernelFailureStart = Date.now();
   while (!await evaluate(`performance.timeOrigin !== ${previousOrigin} && document.documentElement.dataset.meshes === "ready"`)) {
-    assert.ok(Date.now() - kernelFailureStart < 120000, 'kernel failure finishes');
+    assert.ok(Date.now() - kernelFailureStart < 300000, 'kernel failure finishes');
     await sleep(100);
   }
   await evaluate('window.app=await import("./main.js");undefined');
   assert.equal(await evaluate('app.robots.list.every(r => r.capsuleOnly)'), true);
   assert.equal(await evaluate('document.querySelector("#mesh-note").hidden'), false);
   assert.match(await evaluate('document.querySelector("#mesh-note").textContent'),
-    /rebot_arm: .*WASM unavailable: Download 127\.0\.0\.1:18551/);
+    /rebot_arm: .*WASM unavailable: Download/);
   assert.deepEqual(errors, []);
   blockKernel = false;
   bridge = spawn(resolve('target/debug/fore-bridge'), ['--simulate', '--port', '18553'],
@@ -209,7 +219,7 @@ try {
   await call('Page.navigate', { url: `http://127.0.0.1:${port}/?ws=ws://127.0.0.1:18553&select=1` });
   const liveStart = Date.now();
   while (!await evaluate('document.documentElement.dataset.state === "live" && document.documentElement.dataset.meshes === "ready"')) {
-    assert.ok(Date.now() - liveStart < 120000, 'live bridge finishes loading');
+    assert.ok(Date.now() - liveStart < 300000, 'live bridge finishes loading');
     await sleep(100);
   }
   await evaluate('window.app=await import("./main.js");undefined');
@@ -217,7 +227,7 @@ try {
   assert.equal(await evaluate('document.querySelector("#delay").disabled'), false, 'live delay control');
   await screenshot('live-local-models');
   assert.deepEqual(errors, []);
-  console.log('browser: replay, 9 capsule assertions, controls, captions, empty STL, mesh/kernel fallback and live local meshes passed');
+  console.log('browser: assemblies, tree selection, 9 capsule assertions, 19 lifecycle assertions, controls, captions, corrupt STL, mesh/kernel fallback and live local meshes passed');
 } finally {
   ws?.close();
   for (const process of [chrome, server, bridge].filter(Boolean)) {

@@ -134,44 +134,49 @@ at 20 Hz, in a 4.86 MB gzip file (4,861,786 bytes). It reports zero certificate 
 2,598,850 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. The page draws published capsules immediately, then loads the pinned robot meshes from upstream.
 No QNX, Rust or bridge is needed. A failed model download keeps its capsules and displays a notice.
 
-The geometry selector (or **V**) switches between meshes, meshes with the claim overlay, and
-capsules. The overlay is on by default: golf's published enclosures and the selected robot's
-neighbour cones show what the claim is checked against. Captions and results still come from the
-recording, not from browser geometry checks.
+The geometry selector (or **V**) offers Visual, Visual + claim overlay, Collision and Capsules.
+The default overlay shows translucent collision geometry, golf's published enclosures and the
+selected robot's neighbour cones: **what the claim is checked against**. Captions and results
+come from the recording. The browser does not check the claim.
 
-STLs pass through `golf_js.import_stl` in a worker and golf tessellates each part. Cinema JS draws
-those buffers and owns the camera and renderer. Both robots use their full visual STLs without
-simplification, with URDF colours and crease-aware smooth normals. Topology cleanup removes
-coincident facets and repairs winding before golf import; it never changes the bridge's
-enclosures or claim results. See [viewer measurements](docs/viewer-meshes.md) for
-per-file choices, load timings, software-rendering rates and the placement comparison.
+`golf_js.Robot.from_urdf` imports both visual and collision meshes once per model on the main
+thread. Each robot instance loads its Cinema assemblies once. Golf computes independent and mimic
+joint motion; the viewer maps frame joint names and converts radians/metres to degrees/millimetres.
+Cinema's `setPlacements` moves every body occurrence belonging to each link. Its native Assembly
+panel shows robots and nested links; selecting a row highlights the geometry. Fore's 0–9 robot
+shortcuts still work. Published capsules remain visible while loading or after any model/pose
+failure, with the reason shown.
 
-Pages serves no robot model files. Models are fetched from `raw.githubusercontent.com` at exactly
-the revisions in `scripts/fetch-models`. A local viewer tries `models/` first. Offline use needs
-local models; the first-party renderer and generated WASM are served with the page.
-WASM is not committed: the optimized module is 9.70 MB (4.08 MB gzip). Pages builds it from
-DesignOnce revision `9798e36b8a101e2a6dfa9b11adf74aa9f1098850` with cached Cargo inputs.
-For local mesh rendering, first run `scripts/build-viewer-vendor --wasm-only`. Without it,
-playback remains available with capsules and a mesh-unavailable notice. WASM and mesh downloads
-show received bytes and meshes ready / total while capsules remain visible for each loading model.
-The stage has its own space between the desktop panels. On phones, controls and results follow
-the stage in a scrollable page. Cinema’s unused Assembly panel is deliberately hidden.
+Pages serves no robot assets. Models come from `raw.githubusercontent.com` at the exact revisions
+in `scripts/fetch-models`; a local viewer tries `models/` first. Both geometry layers are loaded,
+including every referenced mesh. See [viewer measurements](docs/viewer-meshes.md) for bytes,
+software-rendering performance and the Rust placement comparison.
 
-Rebuild the vendored libraries with `scripts/build-viewer-vendor` (Cargo, npm, curl and tar).
-Install Rust 1.99.1 with `wasm32-unknown-unknown` first, or set `FORE_WASM_TOOLCHAIN` to an installed
-compatible toolchain. The script builds under `target/` from the same DesignOnce revision as
-Cargo.toml and installs wasm-bindgen 0.2.129 and checksum-verified Binaryen 129 there.
-It uses size optimization, LTO, one codegen unit, abort panics, stripped names and `wasm-opt -Oz`.
-The worker fetches a deterministic `.wasm.gz` and decompresses it, including on static servers
-without automatic WASM compression. `--wasm-only` needs no npm. Linux x86_64 is the default
-Binaryen download; set `FORE_WASM_OPT` to a compatible optimizer on another platform. It does not modify a DesignOnce checkout.
-For viewer tests, run `npm ci --prefix viewer`, then `npm test --prefix viewer`.
-`node viewer/test/browser/browser.mjs` checks local meshes, controls, captions and failed fetches in Chrome;
-`node viewer/test/browser/benchmark.mjs` measures cold upstream loads in SwiftShader (full visual meshes). Both commands run from the repository root with
-`/opt/google/chrome/chrome` in headless mode.
-They save screenshots to `target/meshes-shots/`; set `FORE_SCREENSHOT_DIR` to override it.
-The browser check requires local models, built WASM and `cargo build --features bridge --bin fore-bridge`.
-The URDF tests require fetched models.
+Build both first-party libraries with `scripts/build-viewer-vendor`. Install Rust 1.99.1 with
+`wasm32-unknown-unknown`, or set `FORE_WASM_TOOLCHAIN`. The single revision variable is
+`FORE_DESIGNONCE_REVISION` in that script; it names a commit on the `golf-sim-robots` branch of
+[thomasMilesTgm/DesignOnce](https://github.com/thomasMilesTgm/DesignOnce). The script downloads that
+revision's archive and builds under `target/`. To build from a local jj checkout at the same
+revision instead, set `FORE_DESIGNONCE_SOURCE` to its path; the script checks the revision and
+copies the sources before building, so the checkout is never modified.
+
+WASM is generated, not committed. The build uses size optimization and preserves the required
+`wasm-opt --strip-target-features` step before wasm-bindgen. The viewer downloads explicit gzip
+WASM and decompresses it, so compressed delivery works on a plain static server. `--wasm-only`
+rebuilds only that package and requires no npm.
+
+Run `npm ci --prefix viewer --cache target/npm-cache`, then `npm test --prefix viewer`.
+`node viewer/test/browser/browser.mjs` checks assemblies, controls, replay, fallback and the live
+bridge. It needs fetched models, built vendor assets and
+`cargo build --features bridge --bin fore-bridge`.
+`node viewer/test/browser/benchmark.mjs` measures cold upstream loads and captures screenshots;
+`FORE_SCREENSHOT_DIR` selects their directory. Both use `/opt/google/chrome/chrome` with
+SwiftShader software rendering. The placement comparison is:
+
+```sh
+cargo build --features bridge --example viewer_placements
+node viewer/test/browser/placements.mjs
+```
 
 Hosted preview (available once Pages is enabled):
 [Try Fore!](https://thomasmilestgm.github.io/fore/).

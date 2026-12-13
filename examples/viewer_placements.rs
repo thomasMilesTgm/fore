@@ -1,9 +1,10 @@
-// Compare the browser's URDF poses with golf using one unmodified recording frame.
+// Emit the twin's full world placements for an unmodified recording frame.
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context;
 use golf::modelling_api::Location;
+use golf::modelling_api::Vector3;
 use golf_simulation::physics::robot::Robot;
 use golf_simulation::physics::robot::RobotJointKind;
 use serde::Deserialize;
@@ -68,10 +69,15 @@ fn main() -> anyhow::Result<()> {
                 .iter()
                 .zip(state.placements()?)
                 .map(|(link, at)| {
-                    (
-                        link.name().to_owned(),
-                        at.position().to_array().map(|v| v / MM_PER_METRE),
-                    )
+                    (link.name().to_owned(), {
+                        let [x, y, z] =
+                            [Vector3::X, Vector3::Y, Vector3::Z].map(|axis| at.vector(axis));
+                        let p = at.position();
+                        [
+                            x.x, x.y, x.z, 0., y.x, y.y, y.z, 0., z.x, z.y, z.z, 0., p.x, p.y, p.z,
+                            1.,
+                        ]
+                    })
                 })
                 .collect::<BTreeMap<_, _>>();
             Ok((truth.id, links))

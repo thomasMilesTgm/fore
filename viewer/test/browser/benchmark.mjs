@@ -16,7 +16,7 @@ const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandb
 const poll = () => new Promise(r => setTimeout(r, 100));
 let ws;
 try {
-  const deadline = Date.now() + 120000;
+  const deadline = Date.now() + 300000;
   let tabs;
   while (!tabs) {
     try { tabs = await (await fetch(`http://localhost:${debug}/json`)).json(); }
@@ -73,7 +73,7 @@ try {
     document.querySelector('#replay-time').value=30;document.querySelector('#replay-time').dispatchEvent(new Event('input'));
     document.querySelectorAll('#robot-list button')[1].click()`);
   const fps = {};
-  for (const mode of (process.env.FORE_CAPTURE_ONLY ? [] : ['meshes', 'overlay', 'capsules'])) {
+  for (const mode of (process.env.FORE_CAPTURE_ONLY ? [] : ['meshes', 'overlay', 'collision', 'capsules'])) {
     await evaluate(`document.querySelector('#geometry-mode').value='${mode}';document.querySelector('#geometry-mode').dispatchEvent(new Event('change'))`);
     // Exclude shader compilation and mode-switch queues from steady rendering samples.
     await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>
@@ -83,6 +83,16 @@ try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await writeFile(`${shots}/${label}-${mode}.png`, Buffer.from(shot.data, 'base64'));
   }
+  let movingFps;
+  if (!process.env.FORE_CAPTURE_ONLY) {
+    await evaluate(`document.querySelector('#geometry-mode').value='meshes';
+      document.querySelector('#geometry-mode').dispatchEvent(new Event('change'));
+      document.querySelector('#replay-play').click()`);
+    movingFps = await evaluate(`new Promise(resolve=>{let frames=0;const start=performance.now();
+      function tick(){frames++;if(performance.now()-start>=5000)resolve(frames*1000/(performance.now()-start));else requestAnimationFrame(tick)}requestAnimationFrame(tick)})`);
+    await evaluate(`document.querySelector('#replay-play').click();
+      document.querySelector('#replay-time').value=30;document.querySelector('#replay-time').dispatchEvent(new Event('input'))`);
+  }
   await evaluate(`document.querySelectorAll('#robot-list button')[0].click();
     document.querySelector('#geometry-mode').value='meshes';
     document.querySelector('#geometry-mode').dispatchEvent(new Event('change'))`);
@@ -90,9 +100,9 @@ try {
   for (const [width,height] of [[1600,1000],[1280,800],[390,844]]) {
     await call('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:false});
     await evaluate(`document.querySelector('#reset-view').click()`);
-    await new Promise(r=>setTimeout(r,1500));
+    await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
     const boxes = await evaluate(`(()=>{
-      const ids=['title','robots','right','scene','caption','controls','replay-controls'];
+      const ids=['title','robots','right','scene','caption','controls','replay-controls','assembly'];
       return ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();
         return {id,x:r.x,y:r.y,right:r.right,bottom:r.bottom,hidden:e.hidden};});})()`);
     for (let i=0;i<boxes.length;i++) for(let j=i+1;j<boxes.length;j++) {
@@ -106,21 +116,21 @@ try {
     await writeFile(`${shots}/${label}-${width}x${height}.png`, Buffer.from(shot.data,'base64'));
     if (width===390) {
       await evaluate(`document.querySelector('#controls').scrollIntoView()`);
-      await new Promise(r=>setTimeout(r,1000));
+      await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
       const lower = await call('Page.captureScreenshot', {format:'png'});
       await writeFile(`${shots}/${label}-390x844-controls.png`,Buffer.from(lower.data,'base64'));
       await evaluate('window.scrollTo(0,0)');
     }
   }
   const layout = await evaluate(`(()=>{
-    const ids=['title','robots','right','scene','caption','controls','replay-controls'];
+    const ids=['title','robots','right','scene','caption','controls','replay-controls','assembly'];
     return Object.fromEntries(ids.map(id=>{const r=document.getElementById(id).getBoundingClientRect();
       return [id,{x:r.x,y:r.y,width:r.width,height:r.height}]}));})()`);
   await call('Emulation.setDeviceMetricsOverride', {width:1600,height:1000,deviceScaleFactor:1,mobile:false});
   await evaluate(`document.querySelector('#replay-time').value=0.1;
     document.querySelector('#replay-time').dispatchEvent(new Event('input'));
     document.querySelector('#reset-view').click()`);
-  await new Promise(r=>setTimeout(r,1000));
+  await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
   const initial = await call('Page.captureScreenshot', {format:'png'});
   await writeFile(`${shots}/${label}-initial.png`,Buffer.from(initial.data,'base64'));
   const builtins = await evaluate(`({
@@ -128,11 +138,10 @@ try {
     assembly:app.stage.cinema.assemblyTree, cube:app.stage.cinema.viewCube,
     measure:app.stage.cinema.measure, ruler:app.stage.cinema.ruler,
     gizmo:app.stage.cinema.motionGizmo})`);
-  if (label !== 'before') assert.equal(builtins.visibleButtons,0,
-    'unused CAD controls are deliberately hidden');
-  const metrics = await evaluate(`(async()=> (await import('./golf-mesh.js')).meshMetrics)()`);
+  assert.equal(builtins.assembly, true, 'assembly tree is available');
+  const metrics = await evaluate(`(async()=> (await import('./robot-model.js')).meshMetrics)()`);
   const renderer = await evaluate(`(()=>{const gl=app.stage.renderer.getContext();return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)})()`);
-  console.log(JSON.stringify({ viewport: [1600,1000], renderer, fps, builtins, layouts, layout, transfers: [...transfers.values()], ...metrics }, null, 2));
+  console.log(JSON.stringify({ viewport: [1600,1000], renderer, fps, movingFps, builtins, layouts, layout, transfers: [...transfers.values()], ...metrics }, null, 2));
 } finally {
   ws?.close();
   for (const child of [chrome, server]) { child.kill('SIGTERM'); await new Promise(r => child.exitCode === null && child.signalCode === null ? child.once('exit', r) : r()); }

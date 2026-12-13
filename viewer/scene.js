@@ -18,44 +18,46 @@ export function createStage() {
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  scene.fog = new THREE.Fog(FLOOR, 10, 24);
+  scene.fog = new THREE.Fog(FLOOR, 10000, 24000);
   // Cinema fits clip planes to CAD models. Our interop floor and robots are outside those bounds.
   // Set the bridge's stage range before Three.js projects it, retaining floor-label precision.
   scene.onBeforeRender = (_renderer, _scene, camera) => {
-    camera.near = 0.05;
-    camera.far = 100;
+    camera.near = 50;
+    camera.far = 100000;
     camera.updateProjectionMatrix();
   };
   // Cinema owns rendering and navigation. Interop retains the floor, shadows and custom shells.
   for (const child of [...scene.children]) if (child.isLight) scene.remove(child);
-  scene.add(new THREE.HemisphereLight(0xdfeee4, 0x293d48, 1.2));
+  const ambient = new THREE.HemisphereLight(0xdfeee4, 0x293d48, 1.2);
+  ambient.position.set(0, 0, 1);
+  scene.add(ambient);
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.position.set(3, 6, 4);
+  sun.position.set(3000, -4000, 6000);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 4, bottom: -4, near: 0.5, far: 20 });
+  Object.assign(sun.shadow.camera, { left: -5000, right: 5000, top: 4000, bottom: -4000, near: 500, far: 20000 });
   sun.shadow.bias = -0.00015;
-  sun.shadow.normalBias = 0.015;
+  sun.shadow.normalBias = 15;
   scene.add(sun);
   const fill = new THREE.DirectionalLight(0xddeaff, 0.8);
-  fill.position.set(-4, 3, -2);
+  fill.position.set(-4000, 2000, 3000);
   scene.add(fill);
 
   const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 40),
+    new THREE.PlaneGeometry(40000, 40000),
     new THREE.MeshStandardMaterial({ color: 0x151d19, roughness: 0.95 }),
   );
-  floor.rotation.x = -Math.PI / 2;
+
   floor.receiveShadow = true;
   scene.add(floor);
-  const grid = new THREE.GridHelper(40, 80, 0x34433a, 0x222d27);
-  grid.position.y = 0.001;
+  const grid = new THREE.GridHelper(40000, 80, 0x34433a, 0x222d27);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.z = 1;
   scene.add(grid);
 
-  // The data is Z up (the robotics convention) and three.js is Y up. Everything from the bridge
-  // goes in this group.
+  // Bridge interop uses metres; Cinema and golf share a Z-up millimetre stage.
   const world = new THREE.Group();
-  world.rotation.x = -Math.PI / 2;
+  world.scale.setScalar(1000);
   scene.add(world);
 
   const cells = new THREE.Group();
@@ -65,13 +67,14 @@ export function createStage() {
   // The stage itself occupies the space between the panels.
   cinema.camera.filmOffset = 0;
 
+  const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
   function resetView(view = HOME) {
-    cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 1, 0],
-      position: view === HOME ? (() => {
+    cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 0, 1],
+      position: millimetres(view === HOME ? (() => {
         const rect = document.getElementById('scene').getBoundingClientRect();
         const scale = Math.max(1, 1.35 / (rect.width / rect.height));
         return view.position.map((x, i) => view.target[i] + (x - view.target[i]) * scale);
-      })() : view.position, target: view.target });
+      })() : view.position), target: millimetres(view.target) });
   }
   resetView();
 

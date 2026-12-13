@@ -4,7 +4,7 @@
 //   ws=ws://host:port   the bridge's WebSocket (default: port 8124 on the page's host)
 //   select=arm-a1       start in that robot's view, by name or id
 //   delay=120           set the selected robot's injected delay, in milliseconds, on connecting
-//   geometry=meshes|overlay|capsules  how to draw robots (twins aliases overlay)
+//   geometry=meshes|overlay|collision|capsules  how to draw robots
 //   follow              start with "Follow selected" on
 //   cam=x,y,z,tx,ty,tz  camera position and target, in three.js coordinates (Y up)
 //
@@ -15,7 +15,7 @@ import * as THREE from "three";
 import { Capsules, Fog, TWIN_COLOR, ageColor } from "./cones.js";
 import { playRecording } from "./replay.js";
 import { connect } from "./connection.js";
-import { meshMetrics, downloadProgress } from "./golf-mesh.js";
+import { meshMetrics, downloadProgress } from "./robot-model.js";
 import { Robots, loadModels } from "./robots.js";
 import { createStage } from "./scene.js";
 import { Labels, createUi } from "./ui.js";
@@ -58,7 +58,11 @@ if (params.has("cam")) {
   if (c.length === 6 && c.every(Number.isFinite)) stage.resetView({ position: c.slice(0, 3), target: c.slice(3) });
 }
 
-const robots = new Robots(stage.world);
+const robots = new Robots(stage.world, (robot, reason) => {
+  const note = document.getElementById('mesh-note');
+  note.hidden = false;
+  note.textContent = `${robot.name}: ${reason} · using published capsules`;
+});
 const capsules = new Capsules(stage.world, MAX_CAPSULES);
 const fog = new Fog(stage.world, 8);
 const labels = new Labels();
@@ -75,7 +79,7 @@ let selected = null;
 let everClosed = false;
 let following = params.has("follow");
 const geometryMode = params.get("geometry") ?? "overlay";
-robots.mode = ["meshes", "overlay", "capsules"].includes(geometryMode) ? geometryMode : "meshes";
+robots.mode = ["meshes", "overlay", "collision", "capsules"].includes(geometryMode) ? geometryMode : "meshes";
 let delayPending = params.has("delay") ? Number(params.get("delay")) : null;
 document.getElementById("follow").checked = following;
 document.getElementById("geometry-mode").value = robots.mode;
@@ -184,10 +188,17 @@ if (replayUrl) {
 } else link = connect(url, handlers);
 
 // Loads the meshes a scene needs and builds its robots. Only the models can fail here.
-async function build(scene) {
+let building = Promise.resolve();
+function build(scene) {
+  building = building.then(() => buildScene(scene)).catch(error => {
+    ui.setNotice({ title: "Robot models unavailable", lines: [error.message] });
+  });
+}
+async function buildScene(scene) {
+  if (scene !== hello) return;
   // Published capsules can be drawn while the optional meshes are still loading.
   delete root.dataset.meshes;
-  robots.reset(scene.robots, templates);
+  robots.reset(scene.robots);
   built = true;
   ui.setNotice({ title: "Loading the robot models…" });
   const missing = Object.keys(scene.models ?? {}).filter((name) => !templates.has(name));
@@ -202,19 +213,25 @@ async function build(scene) {
   window.addEventListener('mesh-progress', showProgress);
   showProgress();
   const failures = new Map();
-  await loadModels(missing, (name, template) => {
+  for (const [name, template] of templates) await robots.install(name, template);
+  await loadModels(missing, async (name, template) => {
     templates.set(name, template);
     if (scene !== hello || replayFailed) return;
-    robots.reset(scene.robots, templates);
+    await robots.install(name, template);
     requestAnimationFrame(() => { meshMetrics.firstVisibleMs ??= performance.now(); });
   }, (name, error) => failures.set(name, error.message));
   window.removeEventListener('mesh-progress', showProgress);
   if (scene !== hello || replayFailed) return;
-  robots.reset(scene.robots, templates);
   const unavailable = [...new Set(robots.list.filter(r => r.capsuleOnly).map(r => r.model))];
   note.hidden = unavailable.length === 0;
   note.textContent = unavailable.map(name =>
-    `${name}: ${failures.get(name) ?? 'Meshes unavailable'} · using published capsules`).join('; ');
+    `${name}: ${failures.get(name) ?? robots.list.find(r => r.model === name && r.failure)?.failure ?? 'Meshes unavailable'} · using published capsules`).join('; ');
+  // Start with all robot names visible; Cinema owns expansion, keyboard navigation and selection.
+  const focused = document.activeElement;
+  for (const row of document.querySelectorAll('#assembly [aria-level="1"][aria-expanded="true"]')) {
+    row.querySelector('.golf-assembly-chevron').click();
+  }
+  focused?.focus();
   requestAnimationFrame(() => { meshMetrics.allReadyMs = performance.now(); });
   built = true;
   root.dataset.meshes = "ready";
@@ -305,7 +322,7 @@ function draw(now, dt) {
       const held = view?.byId.get(robot.id);
       if (held?.bounded && held.capsules.length > 0) {
         robots.dress(robot, "ghost");
-        if (robots.mode !== "meshes") drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
+        if (["overlay", "capsules"].includes(robots.mode)) drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
       } else {
         robots.dress(robot, "faint");
         fog.add(robot.x, robot.y, robot.height);
@@ -318,13 +335,13 @@ function draw(now, dt) {
     const w = rect.width, h = rect.height;
     for (const robot of robots.list) {
       const tag = tags.get(robot.id);
-      point.set(robot.x, robot.height + 0.1, -robot.y).project(stage.camera);
+      point.set(robot.x * 1000, robot.y * 1000, (robot.height + 0.1) * 1000).project(stage.camera);
       const shown = robot.heard && tag && point.z < 1 && Math.abs(point.x) < 1.1 && Math.abs(point.y) < 1.1;
       if (shown) labels.place(robot.id, rect.left + (point.x + 1) * w / 2, rect.top + (1 - point.y) * h / 2, tag.text, tag.style);
       else labels.place(robot.id, null);
     }
     const followed = following && selected !== null && robots.byId.get(selected);
-    if (followed && followed.heard) stage.follow(point.set(followed.x, 0.45, -followed.y), dt);
+    if (followed && followed.heard) stage.follow(point.set(followed.x * 1000, followed.y * 1000, 450), dt);
     if (!root.dataset.drawn && robots.list.some((robot) => robot.heard)) root.dataset.drawn = "true";
   }
   capsules.end();
