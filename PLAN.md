@@ -135,9 +135,12 @@ Each one ends with something that runs, committed.
 - [ ] Demo video linked from the README after upload.
 - [x] Licence files, model credits and licences; GitHub detects Apache-2.0, with the
   MIT OR Apache-2.0 choice retained in the README and Cargo metadata.
-- Tutorial Parts 1 and 2 published. Part 1's QNX steps were run on the VMs on 13 Dec.
-- Three-minute video recorded, edited and uploaded.
-- Devpost description, including where to find the QNX evidence. Submit.
+- [x] Tutorial Parts 1 and 2 published (PRs #11 and #13). Every QNX step in both was run on the
+  VMs on 13 Dec.
+- [x] Pages workflow on Node 24 actions, pinned by SHA (PR #12).
+- [x] Devpost text, video script and recording checklist drafted for Tom's review.
+- [ ] Tom: record, edit and upload the video (public YouTube, under three minutes).
+- [ ] Tom: decide the open-source entry, eligibility and form questions; paste the text; submit.
 
 ## If we fall behind
 
