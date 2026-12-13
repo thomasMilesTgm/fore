@@ -120,6 +120,9 @@ table.
 
 ## Try it
 
+New to QNX? Start with [Rust on QNX 8.0 in QEMU](docs/tutorial/part-1-rust-on-qnx.md).
+The codelab covers Rust, VM networking, timer pulses and native message passing.
+
 `fore` targets QNX OS 8.0 on x86_64, running in QEMU. See [SETUP.md](SETUP.md) for build and run
 instructions.
 

@@ -47,8 +47,7 @@ const FIXED_ANSWER: Answer = Answer::Measured {
     neighbour_age_ns: 3_000_000,
 };
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long after its timeout a query may return, in `late`: QNX's clock tick is 1 ms, and a
-/// timeout ends on the tick after it is due.
+/// Allowed delay after a timeout in `late`, including timer rounding and scheduling delay.
 const TIMEOUT_SLACK: Duration = Duration::from_millis(5);
 const TICK_CPU: usize = 0;
 const CELL: u8 = 0;

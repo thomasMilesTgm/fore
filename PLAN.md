@@ -169,7 +169,8 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
   from Rust (`examples/qnx_rt.rs`).
 - A 1 kHz loop at priority 50 holds its 1 ms spacing to about 5 µs on average (99th percentile
   16 µs) with every core loaded; at the load's priority it is off by 6.6 ms (re-run 13 Dec for the
-  tutorial). QNX 8.0's clock tick is fixed at 1 ms, so loop rates are whole milliseconds.
+  tutorial). Fore uses whole-millisecond periods with the VMs' default nominal 1 ms tick;
+  see [clock configuration and QNX sources](docs/design.md#publishing-on-qnx).
 - Multicast between nodes and to the host, with groups kept separate
   (`examples/mcast_smoke.rs`). The host has to join on the VM bridge's address.
 

@@ -3,8 +3,8 @@
 //! priority inheritance. Run as root on a QNX 8.0 target:  qnx_rt [seconds-per-test]
 //!
 //! The periodic tests report how far each interval between wake-ups is from the period, which is
-//! what a controller sees. QNX 8.0's clock tick is fixed at 1 ms, so a wake-up's lateness against
-//! a deadline is mostly a constant phase within the tick: an artifact, not jitter.
+//! what a controller sees. Deadline lateness can include a constant phase within the normal
+//! timer tick. These VMs select the default nominal 1 ms tick; see docs/design.md for sources.
 
 #[cfg(not(target_os = "qnx"))]
 fn main() {
