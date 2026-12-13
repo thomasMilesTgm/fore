@@ -32,7 +32,9 @@ use fore::wire::State;
 const PROGRAM: &str = "fore-robot";
 const USAGE: &str = "\
 fore-robot --id <n> --model rebot-arm|rpo --cell <n> --base <x>,<y>,<yaw> --urdf <file>
-           --script still|reach|walk
+           --script still|reach|walk|figure8
+           [--restart-gap <metres>]  walker restart hysteresis
+           [--yield-to <id> --yield-gap <metres>]  tuck for a watched robot
            [--seed <n>]             makes an arm's cycle longer, so arms drift out of step
            [--rate-scale <0 to 1>]  slows the script and lowers every rate cap
            [--ignore-twin]          never slow down, to show what the twin prevents
@@ -213,6 +215,11 @@ fn main() -> anyhow::Result<()> {
     let base: Pose = args.required("--base")?;
     let urdf_path: String = args.required("--urdf")?;
     let script: String = args.required("--script")?;
+    let restart_gap: Option<f64> = args.optional("--restart-gap")?;
+    let yield_to: Option<u32> = args.optional("--yield-to")?;
+    let yield_gap: f64 = args
+        .optional("--yield-gap")?
+        .unwrap_or(f64::from(motion::DEFAULT_YIELD_GAP_M));
     let seed = args.optional("--seed")?.unwrap_or(0);
     let rate_scale = args.optional("--rate-scale")?.unwrap_or(1.);
     let interface = args
@@ -233,6 +240,20 @@ fn main() -> anyhow::Result<()> {
     let tree = Tree::from_urdf(&urdf).with_context(|| format!("in {urdf_path}"))?;
     let model_id = fore::bounds::file_model_id(std::path::Path::new(&urdf_path), model)?;
     let mut motion = Motion::new(model, &tree, base, &script, seed, rate_scale)?;
+    anyhow::ensure!(
+        yield_gap.is_finite() && yield_gap > 0.,
+        "--yield-gap must be positive and finite"
+    );
+    if let Some(gap) = restart_gap {
+        motion.set_restart_gap(gap as f32)?;
+    }
+    if yield_to.is_some() {
+        anyhow::ensure!(
+            model == Model::RebotArm && script == "reach",
+            "yield needs an arm reach script"
+        );
+        motion.enable_yield(&tree, yield_gap as f32)?;
+    }
     let socket = net::sender(interface)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);
     let truth = SocketAddrV4::new(net::TRUTH_GROUP, net::TRUTH_PORT);
@@ -326,12 +347,31 @@ fn main() -> anyhow::Result<()> {
             twin.client.as_ref().map(local::Client::generation),
             answered.as_ref(),
         );
+        speed_scale = speed_scale.min(
+            motion.speed_scale(
+                answered
+                    .as_ref()
+                    .map_or(Answer::Untrusted { neighbour: 0 }, |reply| reply.answer),
+            ),
+        );
         if startup.released && !was_released && !quiet {
             log(format_args!(
                 "startup released: expected neighbours have states and clock bounds"
             ));
         }
 
+        if let Some(watched) = yield_to {
+            let mut advisory = request;
+            advisory.watch = u64::from(watched) + 1;
+            advisory.plan[..advisory.joint_count as usize].copy_from_slice(&motion.watch_plan());
+            let watched_answer = twin
+                .ask(now_ns, advisory, quiet)
+                .and_then(Result::ok)
+                .map_or(Answer::Untrusted { neighbour: watched }, |r| r.answer);
+            if motion.observe(now_ns, watched_answer) {
+                speed_scale = 0.;
+            }
+        }
         status.slowest = status.slowest.min(speed_scale);
         if now_ns >= status_due_ns {
             // From now, so that a stalled loop prints one line, not a burst.

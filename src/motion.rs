@@ -44,7 +44,32 @@ const SMOOTHSTEP_PEAK: f64 = 1.5;
 /// arms drift in and out of step.
 const SEED_WAIT_S: f64 = 1.;
 
-/// The ends of the humanoid's walk along X, in metres.
+/// Corners of the demo route; each vertical leg passes through one cell centre.
+pub const FIGURE8: [(f64, f64); 8] = [
+    (-2.2, -1.8),
+    (-2.2, 2.5),
+    (-0.3, 2.5),
+    (0., 0.),
+    (2.2, -1.8),
+    (2.2, 2.5),
+    (0.3, 2.5),
+    (0., 0.),
+];
+const YIELD_NEAR_NS: u64 = 2_500_000_000;
+const YIELD_MIN_HOLD_NS: u64 = 2_000_000_000;
+const YIELD_RELEASE_EXTRA_M: f32 = 0.4;
+const TUCK_TURN_RAD: f64 = 2.8;
+const WORK_FOLD_RAD: f64 = -2.8;
+const TUCK_WRIST_RAD: f64 = 0.3;
+pub const DEFAULT_YIELD_GAP_M: f32 = 0.6;
+pub const CELL_A_YIELD_GAP_M: f32 = 0.2;
+pub const CELL_B_YIELD_GAP_M: f32 = 1.4;
+pub const CELL_HALF_SPACING_M: f32 = 0.85;
+const APPROACH_HALF_WIDTH_M: f32 = 0.4;
+// Treat sub-10-nanometre route residue as arrival to avoid normalising a near-zero leg.
+const ROUTE_EPSILON_M: f64 = 1e-8;
+// Skip negligible heading corrections to avoid spending a control tick on rounding noise.
+const ROUTE_EPSILON_RAD: f64 = 1e-8;
 const WALK_X_MIN: f64 = -2.5;
 const WALK_X_MAX: f64 = 2.5;
 /// The distance the humanoid covers in one cycle of its gait, in metres.
@@ -59,7 +84,9 @@ const ELBOW_BEND: f64 = -0.3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MotionError {
-    #[error("there is no motion script named {0:?}: the scripts are still, reach and walk")]
+    #[error(
+        "there is no motion script named {0:?}: the scripts are still, reach, walk and figure8"
+    )]
     UnknownScript(String),
     #[error("the {script} script moves joint `{joint}`, which the URDF does not have")]
     NoJoint {
@@ -68,6 +95,8 @@ pub enum MotionError {
     },
     #[error("a rate scale is from 0 to 1, and {0} is not")]
     BadRateScale(f64),
+    #[error("restart gap {0} requires a walker and a finite gap at least SLOW_DOWN_M")]
+    BadRestartGap(f32),
     #[error("the walk is along x from {WALK_X_MIN} to {WALK_X_MAX}, and it cannot start at {0}")]
     OffTheWalk(f32),
 }
@@ -219,6 +248,9 @@ enum Script {
     },
     /// Back and forth along X, turning on the spot at each end.
     Walk {
+        y: f64,
+        route: Option<usize>,
+        laps: u32,
         /// The place of each of [`GAIT`]'s joints in the robot's joint order.
         joints: Vec<usize>,
         x: f64,
@@ -231,9 +263,22 @@ enum Script {
     },
 }
 
+#[derive(Clone, Debug)]
+struct Yield {
+    gap: f32,
+    tuck: Vec<f64>,
+    watch_plan: Vec<f32>,
+    tucking: bool,
+    held_since: u64,
+    near_since: Option<u64>,
+}
+
 /// A robot following a script within its limits and rate caps.
 #[derive(Clone, Debug)]
 pub struct Motion {
+    yielding: Option<Yield>,
+    restart_gap: Option<f32>,
+    stopped: bool,
     script: Script,
     joints: Vec<f32>,
     pose: Pose,
@@ -324,7 +369,10 @@ impl Motion {
             "walk" if !(WALK_X_MIN..=WALK_X_MAX).contains(&f64::from(base.x)) => {
                 return Err(MotionError::OffTheWalk(base.x));
             }
-            "walk" => Script::Walk {
+            "walk" | "figure8" => Script::Walk {
+                y: f64::from(base.y),
+                route: (script == "figure8").then_some(0),
+                laps: 0,
                 joints: GAIT
                     .iter()
                     .map(|swing| place("walk", swing.joint))
@@ -348,6 +396,9 @@ impl Motion {
             .map(|(target, (lower, upper))| (*target as f32).clamp(*lower, *upper))
             .collect();
         Ok(Self {
+            yielding: None,
+            restart_gap: None,
+            stopped: false,
             pose: Pose {
                 x: script.base_x().map_or(base.x, |x| x as f32),
                 ..base
@@ -358,6 +409,152 @@ impl Motion {
             rates,
             limits,
             rate_scale,
+        })
+    }
+
+    pub fn set_restart_gap(&mut self, gap: f32) -> Result<(), MotionError> {
+        if !matches!(self.script, Script::Walk { .. }) || !gap.is_finite() || gap < SLOW_DOWN_M {
+            return Err(MotionError::BadRestartGap(gap));
+        }
+        self.restart_gap = Some(gap);
+        Ok(())
+    }
+
+    /// A stopped walker waits for a wider gap; this can only reduce the ordinary permission.
+    pub fn speed_scale(&mut self, answer: Answer) -> f64 {
+        let scale = speed_scale(answer);
+        if let Some(restart_gap) = self.restart_gap {
+            if scale == 0. {
+                self.stopped = true;
+            } else if matches!(answer, Answer::NoNeighbours)
+                || matches!(answer, Answer::Measured { gap_m, .. } if gap_m >= restart_gap)
+            {
+                self.stopped = false;
+            }
+            if self.stopped {
+                return 0.;
+            }
+        }
+        scale
+    }
+
+    /// Enable an arm's advisory yield policy. All targets still use the normal limiter.
+    pub fn enable_yield(&mut self, tree: &Tree, gap: f32) -> Result<(), MotionError> {
+        let mut tuck = vec![0.; self.joints.len()];
+        let values = [
+            TUCK_TURN_RAD * f64::from(self.pose.yaw).cos().signum(),
+            WORK_FOLD_RAD,
+            WORK_FOLD_RAD,
+            TUCK_WRIST_RAD,
+            0.,
+            0.,
+            OPEN,
+            -OPEN,
+        ];
+        for ((joint, _), target) in tree.moving_joints().iter().zip(&mut tuck) {
+            if let Some(i) = ARM_JOINTS.iter().position(|name| *name == joint.name) {
+                *target = values[i];
+            }
+        }
+        // A yield-enabled work cycle reaches into the gap; the two-arm tutorial keeps REACH.
+        if let Script::Reach { legs, .. } = &mut self.script {
+            for (name, value) in [
+                ("joint1", 0.),
+                ("joint2", WORK_FOLD_RAD),
+                ("joint3", WORK_FOLD_RAD),
+            ] {
+                let index = tree
+                    .moving_joints()
+                    .iter()
+                    .position(|(joint, _)| joint.name == name)
+                    .ok_or(MotionError::NoJoint {
+                        script: "yield",
+                        joint: name,
+                    })?;
+                for leg in &mut *legs {
+                    leg.from[index] = value;
+                }
+                self.joints[index] = value as f32;
+            }
+        }
+        self.yielding = Some(Yield {
+            gap,
+            watch_plan: self.joints.clone(),
+            tuck,
+            tucking: false,
+            held_since: 0,
+            near_since: None,
+        });
+        Ok(())
+    }
+
+    /// Select a target from a watched-cone answer. A changed plan must be queried before moving.
+    pub fn observe(&mut self, now_ns: u64, answer: Answer) -> bool {
+        let Some(yielding) = &mut self.yielding else {
+            return false;
+        };
+        let gap = match answer {
+            Answer::Measured { gap_m, .. } => Some(gap_m),
+            Answer::NoNeighbours => Some(f32::INFINITY),
+            Answer::Untrusted { .. } => None,
+        };
+        let watched_pose = match answer {
+            Answer::Measured { watched_pose, .. } => watched_pose,
+            _ => None,
+        };
+        let centre_x = self.pose.x + CELL_HALF_SPACING_M * self.pose.yaw.cos();
+        let approaching = watched_pose.is_some_and(|pose| {
+            (pose.x - centre_x).abs() <= APPROACH_HALF_WIDTH_M && pose.y < self.pose.y
+        });
+        let passed = watched_pose.is_some_and(|pose| pose.y > self.pose.y)
+            || matches!(answer, Answer::NoNeighbours);
+        let before = yielding.tucking;
+        if yielding.tucking {
+            if passed
+                && now_ns.saturating_sub(yielding.held_since) >= YIELD_MIN_HOLD_NS
+                && gap.is_some_and(|gap| gap > yielding.gap + YIELD_RELEASE_EXTRA_M)
+            {
+                yielding.tucking = false;
+                yielding.near_since = None;
+            }
+        } else if approaching
+            && (gap.is_some_and(|gap| gap < yielding.gap)
+                || (yielding.near_since.is_some()
+                    && gap.is_some_and(|gap| gap <= yielding.gap + YIELD_RELEASE_EXTRA_M)))
+        {
+            let since = *yielding.near_since.get_or_insert(now_ns);
+            if now_ns.saturating_sub(since) >= YIELD_NEAR_NS {
+                yielding.tucking = true;
+                yielding.held_since = now_ns;
+            }
+        } else {
+            yielding.near_since = None;
+        }
+        before != yielding.tucking
+    }
+
+    /// A fixed work pose makes the yield distance independent of the chosen tuck target.
+    /// This advisory geometry cannot authorize motion.
+    pub fn watch_plan(&self) -> Vec<f32> {
+        self.yielding
+            .as_ref()
+            .map_or_else(|| self.plan(), |yielding| yielding.watch_plan.clone())
+    }
+
+    pub fn tucking(&self) -> bool {
+        self.yielding
+            .as_ref()
+            .is_some_and(|yielding| yielding.tucking)
+    }
+
+    pub fn tucked(&self) -> bool {
+        self.yielding.as_ref().is_some_and(|yielding| {
+            yielding.tucking
+                && self
+                    .joints
+                    .iter()
+                    .zip(&yielding.tuck)
+                    .all(|(actual, target)| *actual == *target as f32)
         })
     }
 
@@ -391,7 +588,10 @@ impl Motion {
         };
         self.script
             .advance(dt_s, self.rate_scale, allowed, &self.limits);
-        let targets = self.script.targets(self.joints.len());
+        let targets = match &self.yielding {
+            Some(yielding) if yielding.tucking => yielding.tuck.clone(),
+            _ => self.script.targets(self.joints.len()),
+        };
         self.joints
             .iter_mut()
             .zip(targets)
@@ -400,10 +600,47 @@ impl Motion {
                 let target = (target as f32).clamp(*lower, *upper);
                 *joint = limited(*joint, target, rate * allowed * dt_s);
             });
-        if let Script::Walk { x, yaw, .. } = self.script {
+        if let Script::Walk { x, y, yaw, .. } = self.script {
             let (walk, turn) = (self.limits.base_speed, self.limits.base_turn_rate);
-            self.pose.x = limited(self.pose.x, x as f32, walk * allowed * dt_s);
+            // Limit the Euclidean displacement, including f32 rounding on both axes.
+            let dx = x - f64::from(self.pose.x);
+            let dy = y - f64::from(self.pose.y);
+            let distance = dx.hypot(dy);
+            let budget = walk * allowed * dt_s;
+            let previous = self.pose;
+            if distance > 0. {
+                self.pose.x = limited(self.pose.x, x as f32, budget * dx.abs() / distance);
+                self.pose.y = limited(self.pose.y, y as f32, budget * dy.abs() / distance);
+            }
+            while (f64::from(self.pose.x) - f64::from(previous.x))
+                .hypot(f64::from(self.pose.y) - f64::from(previous.y))
+                > budget
+            {
+                self.pose.x = limited(
+                    previous.x,
+                    self.pose.x,
+                    (f64::from(self.pose.x) - f64::from(previous.x))
+                        .abs()
+                        .next_down()
+                        .max(0.),
+                );
+                self.pose.y = limited(
+                    previous.y,
+                    self.pose.y,
+                    (f64::from(self.pose.y) - f64::from(previous.y))
+                        .abs()
+                        .next_down()
+                        .max(0.),
+                );
+            }
             self.pose.yaw = limited(self.pose.yaw, yaw as f32, turn * allowed * dt_s);
+        }
+    }
+
+    pub fn laps(&self) -> u32 {
+        match self.script {
+            Script::Walk { laps, .. } => laps,
+            _ => 0,
         }
     }
 
@@ -427,13 +664,40 @@ impl Script {
             }
             Self::Walk {
                 x,
+                y,
+                route,
+                laps,
                 yaw,
                 toward_max,
                 turning,
                 walked_m,
                 ..
             } => {
-                if *turning {
+                if let Some(at) = route {
+                    let (gx, gy) = FIGURE8[*at];
+                    let (dx, dy) = (gx - *x, gy - *y);
+                    let distance = dx.hypot(dy);
+                    if distance < ROUTE_EPSILON_M {
+                        *at = (*at + 1) % FIGURE8.len();
+                        if *at == 0 {
+                            *laps += 1;
+                        }
+                    } else {
+                        let goal = dy.atan2(dx);
+                        let angle = goal - *yaw;
+                        let turn = limits.base_turn_rate * allowed * dt_s;
+                        if angle.abs() > ROUTE_EPSILON_RAD {
+                            let moved = angle.abs().min(turn);
+                            *yaw += moved.copysign(angle);
+                            *walked_m += moved * TURN_STRIDE_M_PER_RAD;
+                        } else {
+                            let moved = distance.min(limits.base_speed * allowed * dt_s);
+                            *x += dx / distance * moved;
+                            *y += dy / distance * moved;
+                            *walked_m += moved;
+                        }
+                    }
+                } else if *turning {
                     let goal = if *toward_max { 0. } else { PI };
                     let step = limits.base_turn_rate * allowed * dt_s;
                     let left = goal - *yaw;
@@ -739,6 +1003,176 @@ mod tests {
                 pose
             })
             .collect()
+    }
+
+    #[test]
+    fn yield_requires_near_time_and_exact_hold_and_gap_boundaries() {
+        let mut motion = arm(0, 1.);
+        motion
+            .enable_yield(&chain(&ARM), CELL_A_YIELD_GAP_M)
+            .expect("arm joints exist");
+        let gap = |gap_m| Answer::Measured {
+            gap_m,
+            neighbour: 10,
+            neighbour_age_ns: 40_000_000,
+            watched_pose: Some(Pose {
+                x: ARM_BASE.x + CELL_HALF_SPACING_M * ARM_BASE.yaw.cos(),
+                y: ARM_BASE.y + if gap_m > CELL_A_YIELD_GAP_M { 1. } else { -1. },
+                yaw: 0.,
+            }),
+        };
+        let near = gap(CELL_A_YIELD_GAP_M.next_down());
+        assert!(!motion.observe(0, near));
+        assert!(!motion.observe(
+            YIELD_NEAR_NS - 1,
+            gap((CELL_A_YIELD_GAP_M + YIELD_RELEASE_EXTRA_M).next_up())
+        ));
+        let started = YIELD_NEAR_NS;
+        assert!(!motion.observe(started, near));
+        assert!(!motion.observe(started + YIELD_NEAR_NS - 1, near));
+        let tucked_at = started + YIELD_NEAR_NS;
+        assert!(motion.observe(tucked_at, near));
+        let before = motion.joints().to_vec();
+        motion.step(TICK_NS, 0.);
+        assert_eq!(before, motion.joints());
+        let release_gap = CELL_A_YIELD_GAP_M + YIELD_RELEASE_EXTRA_M;
+        assert!(!motion.observe(
+            tucked_at + YIELD_MIN_HOLD_NS - 1,
+            gap(release_gap.next_up())
+        ));
+        let release_at = tucked_at + YIELD_MIN_HOLD_NS;
+        assert!(!motion.observe(release_at, Answer::Untrusted { neighbour: 10 }));
+        assert!(!motion.observe(release_at, gap(release_gap)));
+        assert!(motion.observe(release_at, gap(release_gap.next_up())));
+        assert!(!motion.tucking());
+        assert!(!motion.observe(release_at + 1, near));
+        assert!(!motion.tucking());
+    }
+
+    #[test]
+    fn yield_ignores_other_route_legs_and_waits_for_passage_to_resume() {
+        let mut motion = arm(0, 1.);
+        motion
+            .enable_yield(&chain(&ARM), CELL_B_YIELD_GAP_M)
+            .expect("arm joints");
+        let centre = ARM_BASE.x + CELL_HALF_SPACING_M * ARM_BASE.yaw.cos();
+        let observed = |x, y, gap_m| Answer::Measured {
+            gap_m,
+            neighbour: 10,
+            neighbour_age_ns: 20_000_000,
+            watched_pose: Some(Pose { x, y, yaw: 0. }),
+        };
+        let approach = observed(centre, ARM_BASE.y - 1., CELL_B_YIELD_GAP_M.next_down());
+        for answer in [
+            observed(centre + 2. * APPROACH_HALF_WIDTH_M, ARM_BASE.y - 1., 0.),
+            observed(centre, ARM_BASE.y + 1., 0.),
+        ] {
+            assert!(!motion.observe(0, answer));
+            assert!(!motion.observe(YIELD_NEAR_NS, answer));
+            assert!(!motion.tucking());
+        }
+        assert!(!motion.observe(YIELD_NEAR_NS, approach));
+        // Small gap growth does not reset the near timer.
+        assert!(motion.observe(
+            2 * YIELD_NEAR_NS,
+            observed(
+                centre,
+                ARM_BASE.y - 1.,
+                CELL_B_YIELD_GAP_M + YIELD_RELEASE_EXTRA_M
+            )
+        ));
+        let release_at = 2 * YIELD_NEAR_NS + YIELD_MIN_HOLD_NS;
+        let clear = (CELL_B_YIELD_GAP_M + YIELD_RELEASE_EXTRA_M).next_up();
+        assert!(!motion.observe(release_at, observed(centre, ARM_BASE.y - 1., clear)));
+        assert!(motion.observe(release_at, observed(centre, ARM_BASE.y + 1., clear)));
+        assert!(!motion.observe(
+            release_at + YIELD_NEAR_NS,
+            observed(centre, ARM_BASE.y + 1., 0.)
+        ));
+        assert!(!motion.tucking());
+    }
+
+    #[test]
+    fn walker_restart_is_conservative_and_arms_cannot_enable_it() {
+        let mut walker = Motion::new(
+            Model::Rpo,
+            &chain(&HUMANOID),
+            Pose {
+                x: 0.,
+                y: 0.,
+                yaw: 0.,
+            },
+            "figure8",
+            0,
+            1.,
+        )
+        .expect("walker");
+        let gap = |gap_m| Answer::Measured {
+            gap_m,
+            neighbour: 1,
+            neighbour_age_ns: 0,
+            watched_pose: None,
+        };
+        let partial = gap((MARGIN_M + SLOW_DOWN_M) / 2.);
+        walker
+            .set_restart_gap(SLOW_DOWN_M)
+            .expect("valid restart gap");
+        assert_eq!(walker.speed_scale(partial), speed_scale(partial));
+        assert_eq!(walker.speed_scale(gap(MARGIN_M)), 0.);
+        assert_eq!(walker.speed_scale(partial), 0.);
+        assert_eq!(walker.speed_scale(gap(SLOW_DOWN_M.next_down())), 0.);
+        assert_eq!(walker.speed_scale(Answer::Untrusted { neighbour: 1 }), 0.);
+        assert_eq!(walker.speed_scale(gap(SLOW_DOWN_M)), 1.);
+        assert_eq!(walker.speed_scale(partial), speed_scale(partial));
+        assert_eq!(walker.speed_scale(gap(f32::NAN)), 0.);
+        assert_eq!(walker.speed_scale(Answer::NoNeighbours), 1.);
+        for invalid in [f32::NAN, f32::INFINITY, SLOW_DOWN_M.next_down()] {
+            assert!(walker.set_restart_gap(invalid).is_err());
+        }
+        let mut arm = arm(0, 1.);
+        assert!(arm.set_restart_gap(SLOW_DOWN_M).is_err());
+        assert_eq!(arm.speed_scale(gap(MARGIN_M)), 0.);
+        assert_eq!(arm.speed_scale(partial), speed_scale(partial));
+    }
+
+    #[test]
+    fn figure_eight_completes_laps_with_exact_planar_caps() {
+        let mut motion = Motion::new(
+            Model::Rpo,
+            &chain(&HUMANOID),
+            Pose {
+                x: 0.,
+                y: 0.,
+                yaw: 0.,
+            },
+            "figure8",
+            0,
+            1.,
+        )
+        .expect("figure-eight joints exist");
+        let mut limits = [f32::INFINITY, f32::NEG_INFINITY];
+        const RUN_TICKS: u64 = 20_000;
+        const HOLD_EVERY_TICKS: u64 = 37;
+        let caps = Limits::of(Model::Rpo);
+        for tick in 0..RUN_TICKS {
+            let previous = motion.pose();
+            let scale = if tick % HOLD_EVERY_TICKS == 0 { 0. } else { 1. };
+            motion.step(TICK_NS, scale);
+            let pose = motion.pose();
+            assert!(
+                (f64::from(pose.x) - f64::from(previous.x))
+                    .hypot(f64::from(pose.y) - f64::from(previous.y))
+                    <= caps.base_speed * seconds(TICK_NS) * scale
+            );
+            assert!(
+                (f64::from(pose.yaw) - f64::from(previous.yaw)).abs()
+                    <= caps.base_turn_rate * seconds(TICK_NS) * scale
+            );
+            limits[0] = limits[0].min(pose.y);
+            limits[1] = limits[1].max(pose.y);
+        }
+        assert_eq!(motion.laps(), 3);
+        assert_eq!(limits, [-1.8, 2.5]);
     }
 
     #[test]
