@@ -4,6 +4,26 @@ These runs are observations under their stated conditions, not timing guarantees
 [design.md](design.md) states the current design and assumptions. Historical capsule results
 are not displacement certificates.
 
+## QNX scheduling and message passing (13 December 2026)
+
+`examples/qnx_rt.rs` and `examples/qnx_ipc.rs` on node1 (QNX SDP 8.0 image, four cores, idle
+host), one 3 s run of each timing row at 1 kHz. Loop and pulse rows are `|interval - period|`;
+the ticker row is `|interval - periods due|`. Message rows are round trips.
+
+| Test | n | Mean | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Loop, priority 50, idle | 2,999 | 5.9 µs | 32.3 µs | 998.8 µs |
+| Loop, priority 50, all cores loaded | 2,999 | 4.9 µs | 15.6 µs | 182.7 µs |
+| Loop at the load's priority (9) | 2,999 | 6,614.9 µs | 7,994.5 µs | 12,009.7 µs |
+| QNX timer pulses, priority 50 | 2,999 | 2.7 µs | 49.3 µs | 850.9 µs |
+| Library ticker, 1 ms (`qnx_ipc tick 1 3`), 0 periods missed | 2,999 | 3.6 µs | 34.7 µs | 190.0 µs |
+| `MsgSend`, client priority 15 (served at 15) | 20,000 | 4.3 µs | 10.1 µs | 40.3 µs |
+| `MsgSend`, client priority 40 (served at 40) | 20,000 | 4.1 µs | 10.0 µs | 46.9 µs |
+| Named query, `qnx_ipc client 15` | 20,000 | 7.5 µs | 13.9 µs | 67.0 µs |
+
+These are single runs in a QEMU guest, not worst-case bounds. A 5 ms query timeout against a
+server stalling 100 ms returned `Err(TimedOut)` after 5.29 ms.
+
 ## Host protocol and controller runs — 12–13 December 2026
 
 ### Compute-only host sizing of the protocol change
