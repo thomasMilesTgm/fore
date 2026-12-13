@@ -94,8 +94,8 @@ Each one ends with something that runs, committed.
   checks. Review in progress.
 - [x] Latency control and claim checker. [x] Recording and replay; the viewer on GitHub Pages
   plays a committed QNX recording with captions (PRs #2, #3).
-- [x] Thread-scaling benchmark (`examples/sizing.rs`). On a QNX node: about 144 arms or 28
-  humanoids per CPU, compute only. [x] Sizing table in the README.
+- [x] Thread-scaling benchmark (`examples/sizing.rs`). On a QNX node with golf geometry: about
+  78 arms or 16 humanoids per CPU, compute only (13 Dec). [x] Sizing table in the README.
 - [x] Exact geometry through golf, done as a full move onto golf_simulation instead of a layer.
 - **Done when:** the whole demo runs start to finish without intervention. Done.
 
@@ -130,9 +130,11 @@ Each one ends with something that runs, committed.
 ### M3: ship (Tuesday)
 
 - **Feature freeze at midday.** After that, only fixes and polish.
-- README finished: demo clip, QNX mechanisms with file pointers, sizing table, replay
-  instructions; "work in progress" line removed.
-- Licence file, model credits and licences.
+- [x] README finished: live viewer and credited still, QNX mechanisms with file/function pointers,
+  QNX compute sizing table, measured results, build and replay instructions; "work in progress" removed.
+- [ ] Demo video linked from the README after upload.
+- [x] Licence files, model credits and licences; GitHub detects Apache-2.0, with the
+  MIT OR Apache-2.0 choice retained in the README and Cargo metadata.
 - Tutorial Parts 1 and 2 published. Part 1's QNX steps were run on the VMs on 13 Dec.
 - Three-minute video recorded, edited and uploaded.
 - Devpost description, including where to find the QNX evidence. Submit.
@@ -181,10 +183,11 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 
 ## Submission checklist
 
-- [ ] Public repository with a licence file detected on the repository page
-- [ ] Build and run instructions naming the QNX version, target and toolchain
-- [ ] Text description of features and functionality
-- [ ] Explanation of QNX use, pointing at files, functions and demo footage
+- [x] Public repository with a licence file detected on the repository page
+- [x] Build and run instructions naming the QNX version, target and toolchain
+- [x] Text description of features and functionality
+- [x] Explanation of QNX use, pointing at files and functions, with a live viewer and still
+- [ ] QNX explanation linked to demo footage after video upload
 - [ ] Video under three minutes, public on YouTube, no third-party trademarks or copyrighted music
 - [ ] Category selected: Robotics & Medical
 - [ ] Tutorial URL entered in the codelab field
