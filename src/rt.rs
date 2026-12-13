@@ -50,10 +50,7 @@ pub enum RtError {
     ZeroDeadline,
     #[error("the next timer deadline exceeds the clock range")]
     DeadlineOverflow,
-    #[error(
-        "a period of {0:?} cannot be kept: QNX's clock tick is fixed at 1 ms, so a period is a \
-         whole number of milliseconds, and at least one"
-    )]
+    #[error("invalid period {0:?}: fore requires a whole number of milliseconds, and at least one")]
     BadPeriod(Duration),
     #[error("a timer's pulse cannot carry priority {0}: it is outside 16 bits")]
     BadPriority(Priority),

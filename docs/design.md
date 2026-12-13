@@ -400,7 +400,25 @@ The bound holds while all of these do:
 - The controller's queries arrive on a second channel by native message passing. The serving
   thread waits at priority 5 and, while it serves a query, runs at the priority of the thread
   that asked. Shared locks and resources can still delay it behind lower-priority work.
-- QNX's clock tick is fixed at 1 ms, so periods are whole milliseconds.
+- Fore requires positive whole-millisecond periods to match the VMs' default normal-timer
+  granularity; it does not request high-resolution timers.
+
+QNX 8.0 is tickless but retains a nominal tick for normal timers and round-robin scheduling.
+The default is 1 kHz (1 ms); boot-time `procnto -C frequency[,priority]` changes it, subject to
+hardware rounding. [ClockPeriod()] gets the actual period; its `new` argument must be NULL,
+so it cannot change the period at runtime. See [procnto -C].
+[High-resolution timers] use hardware granularity with `TIMER_TOLERANCE` below the tick size
+and require `PROCMGR_AID_HIGH_RESOLUTION_TIMER`. Whole milliseconds are Fore's policy, not a
+QNX API restriction or a wake-up latency guarantee.
+
+The inspected `vms/node{1,2}/output/build/ifs.build` files boot
+`procnto-smp-instr -mr -d 0777 -u 0777`, without `-C`, selecting the default.
+`scripts/vm create` uses `mkqnximage --type=qemu --arch=x86_64` without a clock override.
+This describes the image configuration, not a runtime measurement.
+
+[procnto -C]: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/procnto.html
+[ClockPeriod()]: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/c/clockperiod.html
+[High-resolution timers]: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/timing_tolerance.html
 
 On Linux the same code runs with a sleep loop and a Unix socket, for development and tests. It makes
 no timing promise there, and a ticker's priority is ignored.

@@ -41,13 +41,29 @@ The tests run on the host: `cargo test`.
 ## 3. Set up the VM network (once per host boot)
 
 The VMs attach to a host bridge, `br0` at `172.31.1.1/24`, with `dnsmasq` handing out addresses. The
-SDP ships a script that creates it:
+SDP ships a script that creates it. First check on the host:
+
+```bash
+brctl show
+```
+
+Expect the bridge table with **no `virbr0` row**. In NAT mode, the SDP's
+`host/common/mkqnximage/qemu/net.sh` exits without setting up `br0` when `virbr0` exists,
+and its `runimage` selects `virbr0` even if `br0` also exists. That would invalidate the
+lease-file, firewall and `172.31.1.1` assumptions below. The simplest option is a dedicated
+Linux lab host without an active libvirt network. If `virbr0` exists, use such a host before
+continuing; do not remove a bridge used by other guests. Keep `virbr0` absent while running
+this lab, and repeat this check before starting the VMs.
+
+Then create `br0`:
 
 ```bash
 sudo ~/qnx800/host/common/mkqnximage/qemu/net.sh \
     "$(qemu-system-x86_64 --help | grep qemu-bridge-helper | head -n 1 | sed 's/.*default=\([^)]*\)).*/\1/')" \
     /etc/qemu/bridge.conf nat
 ```
+
+Check `ifconfig br0`: expect `UP`, address `172.31.1.1` and netmask `255.255.255.0`.
 
 If the host runs a firewall, it also has to let the bridge through:
 
