@@ -1,0 +1,584 @@
+# Part 2: Run a fore network
+
+Run two robot arms on QNX, then add a second cell and a walking humanoid.
+Watch what each robot knows about its neighbours. Add delay, stop a daemon, and replay a run.
+
+Start with [Part 1](part-1-rust-on-qnx.md). You need its two VM images, host network,
+Rust toolchain and QNX SDP. Run commands from the repository root in Bash.
+**Host**, **Terminal A** and **Terminal B** all mean shells on the Linux host.
+Commands through `scripts/vm ssh` run inside a guest.
+You also need Python 3 and Git for the model downloader.
+
+**Validation:** on 13 December 2026, these steps ran on this project's two QNX 8.0 VMs.
+Each VM had four cores, and the host was idle. The run covered model checks, host and QNX builds,
+deployment, both layouts, delay, daemon restart, hand-over, recording, replay and shutdown.
+The models were already up to date. Delay used the same WebSocket message as the viewer slider:
+200 ms, then 0 ms; the recording used 150 ms. The markers below identify those commands.
+Timings, counters and addresses will differ on your machines. Output blocks are short excerpts.
+
+## 1. Fetch the models and build
+
+Each robot has two processes. `fore-robot` simulates its joints and asks whether its next
+motion is clear. `fored` shares those joints and answers using its neighbours' growing cones.
+The host's `fore-bridge` checks sampled motion and feeds the browser.
+
+**Host:**
+
+```bash
+scripts/fetch-models
+cargo build --features bridge --bin fore-bridge
+```
+
+The downloader puts the pinned arm and humanoid models in `models/rebot_arm` and `models/rpo`.
+It prints each download's source and size. This run found both models already present:
+
+Example output:
+
+```text
+rebot_arm: up to date
+rpo: up to date
+```
+
+These messages come from [`scripts/fetch-models:37`](../../scripts/fetch-models#L37).
+Troubleshooting: `models/` must be a real directory, not a symlink.
+Both daemons load both models.
+Their model identities must agree, including mesh digests and speed caps.
+See [model identity](../design.md#model-identity-and-receiver-requirements) for the full rule.
+
+**Host:**
+
+```bash
+scripts/demo build
+```
+
+Example output (excerpts):
+
+```text
+   Compiling fore v0.1.0 (/home/user/code/qnx-hackathon/fore-tutorial-2)
+    Finished `release` profile [optimized] target(s) in 51.61s
+```
+
+This sources `${QNX_SDP:-$HOME/qnx800}/qnxsdp-env.sh`, then runs
+`cargo qnx-x86 --release --bin fored --bin fore-robot`
+([`scripts/demo:123`](../../scripts/demo#L123)).
+The binaries go in `target/x86_64-pc-qnx/release/`. The bridge stays on Linux.
+
+## 2. Deploy and start two arms
+
+Part 1 stopped the VMs. Bring them back after checking its host network setup.
+
+**Host:**
+
+```bash
+for node in node1 node2; do
+    scripts/vm start "$node"
+    scripts/vm wait "$node"
+done
+scripts/demo stop
+scripts/demo push
+scripts/demo start arms
+```
+
+Example output (excerpts):
+
+```text
+node1 is already running
+172.31.1.83
+node2 is already running
+172.31.1.139
+stopped the robots on node1
+stopped the robots on node2
+pushed to node1
+pushed to node2
+ready daemon 1 (rebot-arm) on node1
+ready daemon 2 (rebot-arm) on node2
+started controller 1 (rebot-arm) on node1
+started controller 2 (rebot-arm) on node2
+```
+
+These VMs were already running. If stopped, `start` prints a console path instead
+([`scripts/vm:102`](../../scripts/vm#L102)). `wait` prints each VM's address.
+Stopping the robots first lets `push` replace the binaries. It also copies the geometry to
+`/data/models/`.
+
+Sources: [`scripts/demo:154`](../../scripts/demo#L154),
+[`scripts/demo:206`](../../scripts/demo#L206) and
+[`scripts/demo:221`](../../scripts/demo#L221).
+All daemons become ready before any controller starts. Each gets the initial fleet through
+`--expect`. Controllers hold until the expected neighbours have states and clock bounds.
+
+**Host:**
+
+```bash
+scripts/demo status
+scripts/demo logs node1 20
+scripts/demo logs node2 20
+```
+
+Example output (excerpts):
+
+```text
+== node1
+10592277 fored               50f RECEIVE        publish
+10649622 fore-robot          40f RECEIVE        1
+== node2
+ 8462357 fored               50f RECEIVE        publish
+ 8519702 fore-robot          40f RECEIVE        1
+== /data/log/fore-robot-1.log
+fore-robot: startup released: expected neighbours have states and clock bounds
+fore-robot: seq 201 speed 1.00 slowest 0.00 Measured { gap_m: 0.6003619, neighbour: 2, neighbour_age_ns: 20320879 } server priority 40 queries 101 unanswered 0 round trip mean_us 22.4 max_us 37.4 …
+== /data/log/fored-1.log
+fored: ready: sockets open and all workers started
+fored: publishing: joint states are arriving
+fored: published 311 missed 0 send_failed 0 unpublishable 0 heard 255 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 8 queries 624 untrusted_plans 0 gap_m 0.082 hold_ms 0 set_delays 0 neighbours 1 [robot 2 age_us 27142 delay_us 129] …
+== /data/log/fore-robot-2.log
+fore-robot: startup released: expected neighbours have states and clock bounds
+fore-robot: seq 100 speed 1.00 slowest 1.00 Measured { gap_m: 0.6099198, neighbour: 1, neighbour_age_ns: 10466250 } server priority 40 queries 100 unanswered 0 round trip mean_us 23.3 max_us 126.9 …
+== /data/log/fored-2.log
+fored: ready: sockets open and all workers started
+fored: publishing: joint states are arriving
+fored: published 520 missed 0 send_failed 0 unpublishable 0 heard 316 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 8 queries 522 untrusted_plans 0 gap_m 0.077 hold_ms 0 set_delays 0 neighbours 1 [robot 1 age_us 14393 delay_us 190] …
+```
+
+`status` prints `== node1` and `== node2`, process rows, and each log's last line.
+`logs` prints headings such as `== /data/log/fored-1.log`
+([`scripts/demo:237`](../../scripts/demo#L237), [`scripts/demo:252`](../../scripts/demo#L252)).
+Sources: [`src/bin/fored.rs:394`](../../src/bin/fored.rs#L394),
+[`src/bin/fored.rs:951`](../../src/bin/fored.rs#L951) and
+[`src/bin/fore_robot.rs:331`](../../src/bin/fore_robot.rs#L331).
+Use a larger line count if startup has scrolled out of the last 20 lines.
+
+The daemon's counters include `published`, `missed`, `heard`, `queries`, `gap_m` and `hold_ms`
+([`src/bin/fored.rs:988`](../../src/bin/fored.rs#L988)).
+`published` and `queries` should increase. `missed` counts publish deadlines missed.
+The controller reports `speed`, `slowest`, `unanswered` and round-trip times
+([`src/bin/fore_robot.rs:361`](../../src/bin/fore_robot.rs#L361)).
+`slowest` is the lowest speed scale during the last reporting interval. It is not a joint speed.
+
+The [publish loop](../../src/bin/fored.rs#L604) uses Part 1's timer ticker every 20 ms,
+at priority 50 on one CPU. Published states retain the joint sample time.
+The [query server](../../src/bin/fored.rs#L482) uses the named channel `fore-query-<id>`.
+On QNX it inherits the controller's priority. The controller allows 5 ms for a reply,
+then holds position. [Queries](../design.md#queries) explains the clearance rule.
+
+## 3. Open the live viewer and add delay
+
+**Terminal A:**
+
+```bash
+scripts/viewer --interface 172.31.1.1 --verbose
+```
+
+Example output (excerpts):
+
+```text
+viewer: open http://localhost:8123/?live
+viewer: Ctrl-C stops it
+fore-bridge: listening on 172.31.1.1 for cells [0, 1], ground truth and views
+fore-bridge: viewers connect to ws://localhost:8124
+fore-bridge: 1 s  450 msg/s  2/5 robots live  2 views  0 viewers  checked 1970  cap certificate failed 0  unchecked 2 …
+```
+
+Open `http://localhost:8123/?live`. Leave Terminal A running.
+The script starts both the bridge and the page server. Do not start another bridge on port 8124.
+The URL comes from [`scripts/viewer:125`](../../scripts/viewer#L125).
+The bridge prints its listener and WebSocket addresses
+([`src/bin/fore_bridge.rs:236`](../../src/bin/fore_bridge.rs#L236),
+[`src/bin/fore_bridge.rs:266`](../../src/bin/fore_bridge.rs#L266)). Their order can vary.
+The bridge knows the five-robot scene, so `2/5 robots live` is right for this layout
+([`src/bin/fore_bridge.rs:401`](../../src/bin/fore_bridge.rs#L401)).
+Capsules remain available while meshes load, or if a model or renderer fails to load.
+
+Select **arm-a1**. Choose **Visual + claim overlay** or **Capsules** in the geometry selector.
+The neighbour cone shows where arm-a2 could be, given the state arm-a1 holds and its age.
+The displayed cone and age use the peak over the frame interval. The gap is instantaneous.
+Move **Injected delay** from 0 to 200 ms. Watch the cone widen.
+Arm-a1 should slow or hold when its planned clearance shrinks. Compare several motion cycles;
+its speed also changes with the scripted pose. The daemon log shows the held age and the hold.
+
+Example output (excerpts):
+
+```text
+$ (viewer slider: arm-a1 delay 200 ms)
+```
+
+The slider delays incoming states at the selected robot. It does not slow the network itself.
+The labels and 0–200 ms range come from
+[`viewer/index.html:114`](../../viewer/index.html#L114).
+The bridge sends the command to the daemon's learned address
+([`src/bin/fore_bridge.rs:367`](../../src/bin/fore_bridge.rs#L367)).
+The daemon applies it in [`src/bin/fored.rs:868`](../../src/bin/fored.rs#L868).
+
+**Terminal B:**
+
+```bash
+scripts/demo logs node1 5
+```
+
+Example output (excerpts):
+
+```text
+== /data/log/fore-robot-1.log
+fore-robot: seq 9250 speed 0.00 slowest 0.00 Measured { gap_m: -0.31015593, neighbour: 2, neighbour_age_ns: 217703188 } server priority 40 queries 100 unanswered 0 …
+== /data/log/fored-1.log
+fored: published 4621 missed 0 send_failed 0 unpublishable 0 heard 4561 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 94 queries 9242 untrusted_plans 0 gap_m -0.344 hold_ms 200 set_delays 1 neighbours 1 [robot 2 age_us 226631 delay_us 114] …
+```
+
+Look for `hold_ms 200` in the daemon and a reduced `speed` or `slowest` in the controller.
+In step 2, arm-a1 reported `age_us 27142` with `hold_ms 0`. Here it reports
+`age_us 226631` with `hold_ms 200`, and the controller holds at `speed 0.00`.
+Those fields come from the status formats cited in step 2.
+The controller uses full speed at a gap of at least 0.15 m, stops at 0.05 m or less,
+and scales between them. An untrusted neighbour also means stop.
+Return the slider to **0 ms** before continuing. Wait for fresh states and clearance to recover.
+This run first crept at `speed 0.02`,
+then reached `speed 1.00`. Clearing delay does not guarantee immediate full speed.
+
+Example output (excerpts):
+
+```text
+$ (viewer slider: arm-a1 delay 0 ms)
+== /data/log/fore-robot-1.log
+fore-robot: seq 9956 speed 0.02 slowest 0.00 Measured { gap_m: 0.05205717, neighbour: 2, neighbour_age_ns: 12108679 } server priority 40 queries 101 unanswered 0 …
+fore-robot: seq 10358 speed 1.00 slowest 0.27 Measured { gap_m: 0.5080724, neighbour: 2, neighbour_age_ns: 8956986 } server priority 40 queries 101 unanswered 0 …
+== /data/log/fored-1.log
+fored: published 5172 missed 0 send_failed 0 unpublishable 0 heard 5112 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 105 queries 10345 untrusted_plans 0 gap_m 0.436 hold_ms 0 set_delays 2 neighbours 1 [robot 2 age_us 25867 delay_us 135] …
+```
+
+## 4. Stop one daemon and watch its neighbour
+
+Keep the `arms` layout for this step. Node 2 has exactly one daemon: arm-a2's.
+Let the arms run for several seconds before stopping it.
+
+**Terminal B:**
+
+```bash
+scripts/vm ssh node2 'slay -f fored'
+```
+
+Status lines are written once a second. Wait a few seconds, then read the logs; repeat if needed:
+
+```bash
+scripts/demo logs node2 5
+scripts/demo logs node1 5
+```
+
+Example output (excerpts):
+
+```text
+== /data/log/fore-robot-2.log
+fore-robot: seq 11569 speed 0.00 slowest 0.00 twin not answering queries 0 unanswered 101 …
+== /data/log/fore-robot-1.log
+fore-robot: seq 11364 speed 0.62 slowest 0.00 Measured { gap_m: 0.1122361, neighbour: 2, neighbour_age_ns: 21008508 } server priority 40 queries 101 unanswered 0 …
+fore-robot: seq 11465 speed 0.00 slowest 0.00 Measured { gap_m: -1.8152063, neighbour: 2, neighbour_age_ns: 551308904 } server priority 40 queries 101 unanswered 0 …
+fore-robot: seq 11766 speed 0.00 slowest 0.00 Measured { gap_m: -13.58549, neighbour: 2, neighbour_age_ns: 3562526424 } server priority 40 queries 100 unanswered 0 …
+```
+
+Select **arm-a1** in the viewer. Arm-a2's last state stays in its neighbour table.
+Its cone grows until arm-a1 cannot certify clearance and stops.
+Arm-a2's controller also stops because its own daemon no longer answers.
+Its status includes `twin not answering` and `speed 0.00`
+([`src/bin/fore_robot.rs:341`](../../src/bin/fore_robot.rs#L341),
+[`src/bin/fore_robot.rs:361`](../../src/bin/fore_robot.rs#L361)).
+Both controllers still publish ground truth. A bridge count of live robots does not mean
+both daemons are alive.
+
+Silence does not remove a known neighbour. Only a valid departure or leaving its last shared
+cell can remove it. See [hand-over](../design.md#hand-over-between-cells).
+This is why stopping a daemon cannot make its neighbour's path look empty.
+
+Restart only arm-a2's daemon with the same options as the `arms` launcher.
+Do not use `scripts/demo start` here: that would restart both controllers too.
+
+**Terminal B:**
+
+```bash
+node1_ip=$(scripts/vm ip node1)
+node2_ip=$(scripts/vm ip node2)
+scripts/vm ssh node2 "/data/fored --id 2 --model rebot-arm --cell 0 \
+    --urdf /data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf \
+    --arm-urdf /data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf \
+    --humanoid-urdf /data/models/rpo/urdf/rpo.urdf \
+    --interface $node2_ip --port 7400 --bus-port 7401 \
+    --peer 1@$node1_ip:7400 \
+    --expect 1@rebot-arm@-1.7,0,0 --expect 2@rebot-arm@-0.9,0,3.1415927 \
+    >>/data/log/fored-2.log 2>&1 </dev/null &"
+scripts/demo logs node2 10
+scripts/demo logs node1 5
+```
+
+Example output (excerpts):
+
+```text
+== /data/log/fore-robot-2.log
+fore-robot: seq 12374 speed 0.00 slowest 0.00 twin not answering queries 0 unanswered 101 round trip mean_us 0.0 max_us 0.0 missed 0 unsent 0 self_untrusted 0 startup FAILED: readiness timeout; holding
+fore-robot: startup released: expected neighbours have states and clock bounds
+fore-robot: seq 12475 speed 1.00 slowest 0.00 Measured { gap_m: 0.42247838, neighbour: 1, neighbour_age_ns: 19489699 } server priority 40 queries 76 unanswered 25 …
+== /data/log/fored-2.log
+fored: ready: sockets open and all workers started
+fored: publishing: joint states are arriving
+== /data/log/fore-robot-1.log
+fore-robot: seq 12772 speed 1.00 slowest 1.00 Measured { gap_m: 0.60692495, neighbour: 2, neighbour_age_ns: 9819895 } server priority 40 queries 100 unanswered 0 …
+== /data/log/fored-1.log
+fored: published 6425 missed 0 send_failed 0 unpublishable 0 heard 5829 late 0 duplicates 0 backlog 0 table_full 0 restarts 1 rejected 0 dropped 0 pongs 120 queries 12851 untrusted_plans 0 gap_m 0.603 hold_ms 0 set_delays 2 neighbours 1 [robot 2 age_us 24947 delay_us 105] …
+```
+
+Wait for `fored: ready: sockets open and all workers started` again.
+Repeat the log commands after a few seconds. The controller reconnects and waits for readiness.
+Fresh states and a new clock bound let the neighbours recover when clearance permits.
+The daemon counts detected restarts in `restarts`; it recognises a sequence reset more than
+50 behind the previous state. The earlier wait makes that reset visible.
+The log excerpt includes `startup FAILED: readiness timeout; holding` before release.
+[`Startup`](../../src/bin/fore_robot.rs#L53) reports this after ten seconds without readiness.
+It keeps sampling and holding. It does not exit or release on timeout.
+A new connection generation resets the barrier. A ready reply releases it, and clearance
+then sets the speed. The timeout line here still says `twin not answering`.
+The controller's reconnect loop is in
+[`src/bin/fore_robot.rs:132`](../../src/bin/fore_robot.rs#L132).
+
+## 5. Run five robots and watch hand-over
+
+**Terminal B:**
+
+```bash
+scripts/demo start five
+scripts/demo status
+scripts/demo logs node1 10
+scripts/demo logs node2 10
+```
+
+Example output (excerpts):
+
+```text
+ready daemon 1 (rebot-arm) on node1
+ready daemon 2 (rebot-arm) on node1
+ready daemon 10 (rpo) on node1
+ready daemon 3 (rebot-arm) on node2
+ready daemon 4 (rebot-arm) on node2
+started controller 1 (rebot-arm) on node1
+started controller 2 (rebot-arm) on node1
+started controller 10 (rpo) on node1
+started controller 3 (rebot-arm) on node2
+started controller 4 (rebot-arm) on node2
+== node1
+11206677 fored               50f RECEIVE        publish
+11272214 fored               50f RECEIVE        publish
+11337751 fored               50f RECEIVE        publish
+11395096 fore-robot          40f RECEIVE        1
+11436057 fore-robot          40f RECEIVE        1
+11477018 fore-robot          40f RECEIVE        1
+== node2
+ 8970261 fored               50f RECEIVE        publish
+ 9035798 fored               50f RECEIVE        publish
+ 9093143 fore-robot          40f RECEIVE        1
+ 9134104 fore-robot          40f RECEIVE        1
+fore-bridge: 95 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 392810  cap certificate failed 0  unchecked 3 …
+```
+
+`start` stops the arms layout and clears its logs. Save any output you need first.
+The startup lines use the same formats as step 2, in this order:
+
+| Node | Robot ID | Name | Model in startup line |
+| --- | --- | --- | --- |
+| node1 | 1 | arm-a1 | rebot-arm |
+| node1 | 2 | arm-a2 | rebot-arm |
+| node1 | 10 | humanoid-1 | rpo |
+| node2 | 3 | arm-b1 | rebot-arm |
+| node2 | 4 | arm-b2 | rebot-arm |
+
+This is the [`five` layout](../../scripts/demo#L65).
+Each daemon now has a separate ping/control port, `7500 + id`, and a local joint bus port,
+`7600 + id`. Cell states still use multicast port 7400.
+The viewer should reach `5/5 robots live` and five views. Its counters continue from step 3.
+
+Select **humanoid-1**. Watch it walk between the two cells.
+Its membership overlaps during hand-over, so it can hear the next cell before leaving the old one.
+After a traverse, inspect its daemon log:
+
+**Terminal B:**
+
+```bash
+scripts/vm ssh node1 'tail -n 20 /data/log/fored-10.log'
+```
+
+Example output (excerpts):
+
+```text
+fored: published 1896 missed 0 send_failed 0 unpublishable 0 heard 4290 late 0 duplicates 1509 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 104 queries 2282 untrusted_plans 0 gap_m 0.491 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 24048 delay_us 41] [robot 2 age_us 28031 delay_us 43] [robot 3 age_us 21283 delay_us 124] [robot 4 age_us 10262 delay_us 124] joins 2 leaves 1 cells [0, 1] …
+fored: published 1980 missed 0 send_failed 0 unpublishable 0 heard 4476 late 0 duplicates 1579 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 108 queries 2382 untrusted_plans 0 gap_m 0.571 hold_ms 0 set_delays 0 neighbours 3 [robot 1 age_us 28026 delay_us 41] [robot 2 age_us 12041 delay_us 43] [robot 3 age_us 4453 delay_us 97] joins 2 leaves 2 cells [0] …
+fored: published 2235 missed 0 send_failed 0 unpublishable 0 heard 5231 late 0 duplicates 1586 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 129 queries 2884 untrusted_plans 0 gap_m 0.479 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 24031 delay_us 35] [robot 2 age_us 28028 delay_us 34] [robot 3 age_us 16501 delay_us 114] [robot 4 age_us 5433 delay_us 99] joins 3 leaves 2 cells [0, 1] …
+```
+
+Look for `cells [0, 1]` during overlap, then a single cell after departure.
+`joins` and `leaves` count subscription changes
+([`src/bin/fored.rs:992`](../../src/bin/fored.rs#L992)).
+Repeat the command as it walks; the exact times depend on clearance and scheduling.
+
+[`Membership::update`](../../src/cells.rs#L91) selects cells from body reach, base speed and pose.
+The [publish loop](../../src/bin/fored.rs#L636) updates membership from the sampled state.
+[`Handover::publish`](../../src/bin/fored.rs#L157) joins before publishing to a new cell.
+It sends the same state sequence to every member cell and repeats a departure five times.
+[The design](../design.md#hand-over-between-cells) gives the reach rule and delivery assumptions.
+
+## 6. Record and replay
+
+Keep Terminal A's viewer running. Start a recording bridge in Terminal B on a separate
+WebSocket port. Both bridges hear multicast; each has its own counters and start time.
+The recording bridge needs no browser connection to record.
+Its options are listed in [`src/bin/fore_bridge.rs:48`](../../src/bin/fore_bridge.rs#L48);
+`scripts/viewer` does not accept `--record`.
+
+**Terminal B:**
+
+```bash
+target/debug/fore-bridge --interface 172.31.1.1 --port 8125 \
+    --record target/tutorial-run.jsonl.gz --record-hz 20
+```
+
+Example output (excerpts):
+
+```text
+fore-bridge: listening on 172.31.1.1 for cells [0, 1], ground truth and views
+fore-bridge: viewers connect to ws://localhost:8125
+fore-bridge: 1 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 19660  cap certificate failed 0  unchecked 14 …
+fore-bridge: 48 s  1150 msg/s  5/5 robots live  5 views  0 viewers  checked 1074064  cap certificate failed 0  unchecked 14  worst margin 0.0002663434946521548 mm  invalid 0 belief certificate failed 0 uncertain 959 certified 1072769  dropped 0 cap passed 1073286 uncertain 778 unknown_model 0
+```
+
+Expect `fore-bridge: viewers connect to ws://localhost:8125`, from
+[`src/bin/fore_bridge.rs:266`](../../src/bin/fore_bridge.rs#L266).
+Let the humanoid cross a cell boundary. In the live viewer, add delay to an arm, then clear it.
+This run used 150 ms.
+The recorder hears those changed views too. This command replaces any previous file at that path.
+
+Press **Ctrl-C in Terminal B** and wait for the prompt. This finishes the gzip file
+([`src/bin/fore_bridge.rs:331`](../../src/bin/fore_bridge.rs#L331)).
+Then press **Ctrl-C in Terminal A** to stop the live viewer and its bridge.
+The following final status belongs to that live bridge. Its counters differ from the recorder's.
+The recorder's last printed status above precedes its final saved frame.
+
+Example output (excerpts):
+
+```text
+$ (Ctrl-C in terminal A)
+fore-bridge: 190 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 2498968  cap certificate failed 0  unchecked 3 …
+viewer: fore-bridge stopped (its message is above)
+```
+
+**Host:**
+
+```bash
+ls -lh target/tutorial-run.jsonl.gz
+scripts/viewer --replay target/tutorial-run.jsonl.gz
+```
+
+Example output (excerpts):
+
+```text
+-rw-r--r-- 1 user user 2.3M Dec 13 15:15 target/tutorial-run.jsonl.gz
+viewer: playing recorded run: target/tutorial-run.jsonl.gz
+viewer: open http://localhost:8123/?replay=replay.jsonl.gz
+viewer: Ctrl-C stops it
+```
+
+Source: [`scripts/viewer:115`](../../scripts/viewer#L115).
+Open that URL. Pause, scrub, and change playback speed.
+The delay slider is read-only. Replay needs neither running robots nor a bridge.
+It shows the recorded results; it does not check rounded display geometry again.
+See [recording and replay](../design.md#recording-and-replay) for the file format.
+
+## 7. Read the claim counters
+
+Open **The claim → Details** in the viewer. These labels come from
+[`viewer/index.html:85`](../../viewer/index.html#L85) and
+[`viewer/ui.js:162`](../../viewer/ui.js#L162).
+
+| Counter | What it means |
+| --- | --- |
+| Links checked | Per-link cap checks, not robot incidents. |
+| cap certificate failed | Golf could not certify containment even with the upper age bound. |
+| Cap check · clock bounds | Certified and uncertain cap checks. |
+| Smallest cap margin | The smallest reported growth budget minus displacement bound. |
+| Not checkable | Missing held states, or truth sampled before the held state. |
+| Belief check · 2 ms transit assumption | Separate certified, failed and uncertain belief checks. |
+
+The cap check compares two samples on the same robot's clock, with a 200 ppm clock-rate bound.
+The belief check uses the age reported by the observing robot. It assumes at most 2 ms difference
+between truth and view transit times. An uncertain result is not a pass.
+
+[`src/bridge/check.rs:20`](../../src/bridge/check.rs#L20) calls golf's `displacement_bounds`
+and compares each link's bound with its speed cap times age.
+[`src/bridge/world.rs`](../../src/bridge/world.rs) classifies and counts the results.
+`cap_passed + cap_uncertain + violations = checked`.
+The terminal status also reports `invalid`, `dropped` and `unknown_model`
+([`src/bin/fore_bridge.rs:401`](../../src/bin/fore_bridge.rs#L401)).
+These expose unusable input, queue loss and incompatible models. They are not successful checks.
+
+This recording had zero failed cap and belief certificates. It also had uncertain checks.
+The final saved metrics below include frames after the recorder's last terminal status.
+A failed certificate does not prove geometry escaped: the displacement bound may be conservative.
+Checks cover sampled poses and only states named in received views. They do not prove continuous
+motion safe or cover a robot never heard. Read [the claim check](../design.md#the-claim-check)
+for the assumptions behind each result.
+
+Print the last frame's metrics from the recording:
+
+```bash
+zcat target/tutorial-run.jsonl.gz | tail -n 1 | python3 -c 'import json, sys; [print(f"{k}: {v}") for k, v in sorted(json.load(sys.stdin)["metrics"].items())]'
+```
+
+Example output:
+
+```text
+belief_passed: 1093965
+belief_uncertain: 959
+belief_violations: 0
+cap_passed: 1094482
+cap_uncertain: 778
+checked: 1095260
+dropped: 0
+invalid: 0
+leaves: 20
+messages_per_s: 1150
+unchecked: 14
+violations: 0
+worst_margin_mm: 0.0002663434946521548
+```
+
+## 8. Stop everything
+
+Press **Ctrl-C** in the replay terminal. The recording remains in `target/`.
+
+**Host:**
+
+```bash
+scripts/demo stop
+scripts/demo status
+scripts/vm stop node1
+scripts/vm stop node2
+```
+
+Example output (excerpts):
+
+```text
+stopped the robots on node1
+stopped the robots on node2
+== node1
+/data/log/fore-robot-1.log: fore-robot: seq 11566 speed 1.00 slowest 1.00 Measured { gap_m: 0.61179614, neighbour: 2, neighbour_age_ns: 14286161 } server priority 40 queries 100 unanswered 0 …
+== node2
+/data/log/fore-robot-3.log: fore-robot: seq 11359 speed 0.00 slowest 0.00 Measured { gap_m: -7.620869, neighbour: 10, neighbour_age_ns: 842981958 } server priority 40 queries 101 unanswered 0 …
+/data/log/fore-robot-4.log: fore-robot: seq 11263 speed 0.00 slowest 0.00 Measured { gap_m: -9.161258, neighbour: 10, neighbour_age_ns: 973454575 } server priority 40 queries 100 unanswered 0 …
+stopped node1
+stopped node2
+```
+
+Expect `stopped the robots on node1` and `stopped the robots on node2`
+([`scripts/demo:228`](../../scripts/demo#L228)).
+`status` should show no fore process rows. It still prints the old log tails; those are not
+running processes. `stop` stops node1 first. While node2 was still running, node1's robots
+went silent. Their cones grew, so node2's arms stopped with large negative gap bounds.
+This is the claim working: silence makes the known space larger. It does not prove a collision.
+`status` prints each log's last line even after stop. Finally expect `stopped node1` and `stopped node2`
+([`scripts/vm:135`](../../scripts/vm#L135)).
+
+You have run the timer, query and multicast mechanisms from Part 1 as a robot network.
+[The design](../design.md) connects the processes, cells, clock bounds and claim checks in detail.
