@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Rebuild only first-party geometry software. Never bundle robot assets.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=9798e36b8a101e2a6dfa9b11adf74aa9f1098850
+build="$PWD/target/viewer-vendor"
+mkdir -p "$build/source"
+# An archive avoids altering the owner's DesignOnce checkout or any git repository.
+curl -L --fail "https://codeload.github.com/thomasMilesTgm/DesignOnce/tar.gz/$revision" -o "$build/source.tar.gz"
+tar -xzf "$build/source.tar.gz" --strip-components=1 -C "$build/source"
+toolchain=${FORE_WASM_TOOLCHAIN:-1.99.1}
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+export CARGO_PROFILE_RELEASE_LTO=true
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+export CARGO_PROFILE_RELEASE_PANIC=abort
+export CARGO_PROFILE_RELEASE_STRIP=debuginfo
+cargo +"$toolchain" build --locked --manifest-path "$build/source/Cargo.toml" -p golf_js \
+  --release --target wasm32-unknown-unknown --target-dir "$build/cargo"
+cargo +"$toolchain" install wasm-bindgen-cli --version 0.2.129 --locked \
+  --root "$build/tools" --target-dir "$build/cli"
+# Release is wasm-bindgen's default; this CLI has no --release option.
+"$build/tools/bin/wasm-bindgen" --target web --remove-name-section --remove-producers-section \
+  --out-dir viewer/vendor/golf-js \
+  "$build/cargo/wasm32-unknown-unknown/release/golf_js.wasm"
+# Pin Binaryen too: older versions cannot parse this Rust toolchain's output.
+optimizer=${FORE_WASM_OPT:-}
+if [ -z "$optimizer" ]; then
+  optimizer="$build/binaryen/bin/wasm-opt"
+  if [ ! -x "$optimizer" ]; then
+    archive=binaryen-version_129-x86_64-linux.tar.gz
+    curl -L --fail "https://github.com/WebAssembly/binaryen/releases/download/version_129/$archive" \
+      -o "$build/$archive"
+    (cd "$build" && echo "50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba  $archive" \
+      | sha256sum --check)
+    mkdir -p "$build/binaryen"
+    tar -xzf "$build/$archive" --strip-components=1 -C "$build/binaryen"
+  fi
+fi
+wasm=viewer/vendor/golf-js/golf_js_bg.wasm
+wc -c "$build/cargo/wasm32-unknown-unknown/release/golf_js.wasm" "$wasm"
+"$optimizer" -Oz --all-features "$wasm" -o "$build/optimized.wasm"
+cp "$build/optimized.wasm" "$wasm"
+gzip -n -9 -c "$wasm" > "$wasm.gz"
+wc -c "$wasm" "$wasm.gz"
+[ "${1:-}" != --wasm-only ] || exit 0
+npm install --cache "$build/npm-cache" --prefix "$build/tools" esbuild@0.25.12 three@0.180.0 meshoptimizer@0.25.0
+python3 - "$build/source" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+(root / 'cinema_js/src/core/look.ts').write_text('export const look = ' +
+    (root / 'golf_render/src/look.json').read_text().strip() + ' as const;\n')
+PY
+export NODE_PATH="$build/tools/node_modules"
+for entry in index kernel/worker; do
+  output=cinema
+  [ "$entry" = index ] || output=worker
+  "$build/tools/node_modules/.bin/esbuild" "$build/source/cinema_js/src/$entry.ts" \
+    --bundle --format=esm --minify --outfile="viewer/vendor/cinema-js/$output.js"
+done
+for licence in MIT APACHE; do
+  cp "$build/source/LICENSE-$licence" "viewer/vendor/golf-js/LICENSE-$licence"
+  cp "$build/source/LICENSE-$licence" "viewer/vendor/cinema-js/LICENSE-golf-$licence.txt"
+done
+cp "$build/tools/node_modules/three/LICENSE" viewer/vendor/cinema-js/LICENSE-three.txt
+mkdir -p viewer/vendor/meshoptimizer
+cp "$build/tools/node_modules/meshoptimizer/meshopt_simplifier.module.js" viewer/vendor/meshoptimizer/
+cp "$build/tools/node_modules/meshoptimizer/LICENSE.md" viewer/vendor/meshoptimizer/

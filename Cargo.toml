@@ -39,3 +39,7 @@ required-features = ["bridge"]
 # QNX nodes have small disks: an unstripped release binary is 14 to 19 MB.
 [profile.release]
 strip = true
+
+[[example]]
+name = "viewer_placements"
+required-features = ["bridge"]

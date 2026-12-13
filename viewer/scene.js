@@ -1,7 +1,7 @@
 // The stage: renderer, camera, lights, floor and cell outlines.
 
 import * as THREE from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { cinema } from "./runtime.js";
 
 const FLOOR = 0x0f1512;
 const ACCENT = 0x6fcf9b;
@@ -10,23 +10,22 @@ const HOME = { position: [0, 5.4, 8.0], target: [0, 0.45, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
 
-export function createStage(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+export function createStage() {
+  cinema.on("error", error => console.error("fore viewer: Cinema render failed", error));
+  const { renderer, scene } = cinema.three;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(FLOOR);
   scene.fog = new THREE.Fog(FLOOR, 10, 24);
-
-  const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 100);
-  const controls = new OrbitControls(camera, canvas);
-  controls.enableDamping = true;
-  controls.maxPolarAngle = Math.PI / 2 - 0.02;
-  controls.minDistance = 0.6;
-  controls.maxDistance = 14;
-
+  // Cinema fits clip planes to CAD models. Our interop floor and robots are outside those bounds.
+  // Set the bridge's stage range before Three.js projects it, retaining floor-label precision.
+  scene.onBeforeRender = (_renderer, _scene, camera) => {
+    camera.near = 0.05;
+    camera.far = 100;
+    camera.updateProjectionMatrix();
+  };
+  // Cinema owns rendering and navigation. Interop retains the floor, shadows and custom shells.
+  for (const child of [...scene.children]) if (child.isLight) scene.remove(child);
   scene.add(new THREE.HemisphereLight(0xdfeee4, 0x1a221d, 0.9));
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(3, 6, 4);
@@ -58,21 +57,17 @@ export function createStage(canvas) {
 
   // The picture is centred in the space between the side panels, not in the window.
   function resize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = window.innerWidth;
     const left = document.getElementById("left")?.getBoundingClientRect().right ?? 0;
     const right = w - (document.getElementById("right")?.getBoundingClientRect().left ?? w);
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.setViewOffset(w, h, w > 1100 ? (right - left) / 2 : 0, 0, w, h);
-    camera.updateProjectionMatrix();
+    cinema.camera.filmOffset = w > 1100 ? 35 * (right - left) / (2 * w) : 0;
   }
   window.addEventListener("resize", resize);
   resize();
 
   function resetView(view = HOME) {
-    camera.position.fromArray(view.position);
-    controls.target.fromArray(view.target);
-    controls.update();
+    cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 1, 0],
+      position: view.position, target: view.target });
   }
   resetView();
 
@@ -88,7 +83,7 @@ export function createStage(canvas) {
   world.add(ring);
 
   return {
-    renderer, scene, camera, controls, world, resetView,
+    cinema, renderer, scene, get camera() { return cinema.three.camera; }, world, resetView,
 
     // Draws the outline and name of each cell: [{ id, name, x, y, w, d }].
     async setCells(list) {
@@ -134,9 +129,10 @@ export function createStage(canvas) {
     // Moves the camera with `point` (in three.js coordinates), keeping its angle and distance.
     follow(point, dt) {
       goal.copy(point);
-      offset.copy(goal).sub(controls.target).multiplyScalar(Math.min(1, FOLLOW_RATE * dt));
-      controls.target.add(offset);
-      camera.position.add(offset);
+      offset.copy(goal).sub(cinema.camera.target).multiplyScalar(Math.min(1, FOLLOW_RATE * dt));
+      const position = new THREE.Vector3().copy(cinema.camera.position).add(offset);
+      const target = new THREE.Vector3().copy(cinema.camera.target).add(offset);
+      cinema.camera.set({ position: position.toArray(), target: target.toArray() });
     },
   };
 }

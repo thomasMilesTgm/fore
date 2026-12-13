@@ -2,15 +2,15 @@
 
 import * as THREE from "three";
 import { capsuleRobot } from "./capsule-robot.js";
-import URDFLoader from "urdf-loader";
+import { parseRobot, poseRobot } from "./urdf.js";
+import { golfMesh } from "./golf-mesh.js";
+import { modelSource } from "./model-sources.js";
 
-// The models are fetched by scripts/fetch-models and served beside the page. Colours and the
-// rough sizes used for picking and labels are the viewer's own.
-// Single switch for attempting model fetches on hosted pages. Models are not shipped there.
-const HOSTED_MESHES = false;
+// Models come from local models/ or their pinned upstream sources. Colours and the rough
+// sizes used for picking and labels are the viewer's own.
 const MODELS = {
-  rebot_arm: { urdf: "models/rebot_arm/urdf/ReBot_Arm_DM.urdf", color: 0xc9d2cc, height: 0.72, girth: 0.3 },
-  rpo: { urdf: "models/rpo/urdf/rpo.urdf", color: 0xe9e4d8, height: 1.32, girth: 0.3 },
+  rebot_arm: { color: 0xc9d2cc, height: 0.72, girth: 0.3 },
+  rpo: { color: 0xe9e4d8, height: 1.32, girth: 0.3 },
 };
 
 // How a robot is drawn. `solid` is ground truth; `self` is the robot whose view is shown;
@@ -25,31 +25,40 @@ const STALE_COLOR = 0x6d7772;
 
 export class ModelsMissing extends Error {}
 
-function loadModel(name) {
-  const { urdf } = MODELS[name];
+async function loadModel(name) {
+  const { url: urdf, text } = await modelSource(name);
   return new Promise((resolve, reject) => {
     const manager = new THREE.LoadingManager();
-    const loader = new URDFLoader(manager);
-    const failed = () => reject(new ModelsMissing(urdf));
+    const failed = url => reject(new ModelsMissing(`Mesh unavailable: ${url}`));
     let robot;
     // urdf-loader reports a failed fetch and then still finishes loading, with no robot.
     manager.onLoad = () => (robot ? resolve(robot) : failed());
     manager.onError = failed;
-    loader.load(urdf, (loaded) => { robot = loaded; }, undefined, failed);
+    const loadMesh = (url, manager, done) => {
+      manager.itemStart(url);
+      golfMesh(url).then(geometry => done(new THREE.Mesh(geometry)), error => {
+        reject(new ModelsMissing(error.message, { cause: error }));
+        done(null, error); manager.itemError(url);
+      }).finally(() => manager.itemEnd(url));
+    };
+    manager.itemStart(urdf);
+    try { robot = parseRobot(text, urdf, manager, loadMesh, name === "rebot_arm"); }
+    catch (error) { reject(error); }
+    manager.itemEnd(urdf);
   });
 }
 
 // Loads the models named, skipping with one warning any the viewer has no meshes for.
-export async function loadModels(names) {
+export async function loadModels(names, onReady = () => {}, onFailure = () => {}) {
   const templates = new Map();
-  if (!HOSTED_MESHES && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return templates;
   for (const name of names) {
     if (!MODELS[name]) {
+      onFailure(name, new ModelsMissing("Unknown model"));
       console.warn(`fore viewer: no meshes for model "${name}"; using published capsules`);
       continue;
     }
-    try { templates.set(name, await loadModel(name)); }
-    catch (error) { if (!(error instanceof ModelsMissing)) throw error; }
+    try { const template = await loadModel(name); templates.set(name, template); onReady(name, template); }
+    catch (error) { onFailure(name, error); console.warn(`fore viewer: ${name} meshes unavailable; using published capsules`, error); }
   }
   return templates;
 }
@@ -64,12 +73,13 @@ export class Robots {
     this.list = [];
     this.byId = new Map();
     this.pickables = [];
+    this.mode = "meshes";
   }
 
   // Replaces every robot with those of a hello: [{ id, name, model, cell }].
   reset(robots, templates) {
     for (const robot of this.list) {
-      this.world.remove(robot.root, robot.handle, robot.shadowProxy);
+      this.world.remove(robot.root, robot.published, robot.handle, robot.shadowProxy);
       robot.shadowProxy.geometry.dispose();
       robot.shadowProxy.material.dispose();
       robot.material.dispose();
@@ -79,7 +89,7 @@ export class Robots {
     for (const info of robots) {
       const template = templates.get(info.model);
       const { color, height, girth } = MODELS[info.model] ?? MODELS.rebot_arm;
-      const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.15 });
+      const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide });
       const root = template ? template.clone() : capsuleRobot(material);
       root.traverse((o) => {
         if (o.isMesh) { o.material = material; o.castShadow = false; o.receiveShadow = true; }
@@ -87,6 +97,9 @@ export class Robots {
       // The display shows what the bridge checked, so nothing here clamps a joint.
       for (const name in root.joints) root.joints[name].ignoreLimits = true;
       root.visible = false;
+      const published = template ? capsuleRobot(material) : root;
+      published.visible = false;
+      if (published !== root) this.world.add(published);
       // An unseen cylinder around the robot: what a click or the pointer is tested against.
       const handle = new THREE.Mesh(
         new THREE.CylinderGeometry(girth, girth, height, 12),
@@ -103,7 +116,7 @@ export class Robots {
       shadowProxy.visible = false;
       this.world.add(root, handle, shadowProxy);
       const robot = {
-        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, handle, shadowProxy, material,
+        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material,
         look: "solid", stale: false, heard: false, cell: info.cell,
         // Where it stands now, in the data's frame.
         x: 0, y: 0,
@@ -120,30 +133,32 @@ export class Robots {
       const b = to.truthById.get(robot.id);
       const a = from.truthById.get(robot.id) ?? b;
       robot.heard = b !== undefined;
-      robot.root.visible = robot.heard;
+      robot.root.visible = robot.heard && (robot.capsuleOnly || this.mode !== "capsules");
+      if (!robot.capsuleOnly) robot.published.visible = robot.heard && this.mode === "capsules";
       robot.shadowProxy.visible = robot.heard;
       if (!b) continue;
       robot.x = lerp(a.pose.x, b.pose.x, t);
       robot.y = lerp(a.pose.y, b.pose.y, t);
-      if (robot.capsuleOnly) {
+      if (robot.capsuleOnly || this.mode === "capsules") {
         const current = to.twinsById.get(robot.id)?.capsules ?? [];
         const previous = from.twinsById.get(robot.id)?.capsules ?? [];
-        robot.root.updateCapsules(current.map((c, i) => {
+        robot.published.updateCapsules(current.map((c, i) => {
           const before = previous.length === current.length ? previous[i] : c;
           return { a: c.a.map((v, j) => lerp(before.a[j], v, t)),
             b: c.b.map((v, j) => lerp(before.b[j], v, t)), radius: lerp(before.radius, c.radius, t) };
         }));
-      } else {
-        robot.root.position.set(robot.x, robot.y, b.pose.z);
-        robot.root.rotation.z = lerpAngle(a.pose.yaw, b.pose.yaw, t);
+      }
+      if (!robot.capsuleOnly) {
+        const joints = Object.fromEntries(Object.entries(b.joints).map(([name, value]) =>
+          [name, a.joints[name] === undefined ? value : lerp(a.joints[name], value, t)]));
+        poseRobot(robot.root, { x: robot.x, y: robot.y, z: lerp(a.pose.z, b.pose.z, t),
+          yaw: lerpAngle(a.pose.yaw, b.pose.yaw, t) }, joints);
       }
       robot.handle.position.set(robot.x, robot.y, robot.height / 2);
       robot.shadowProxy.position.copy(robot.handle.position);
-      for (const name of robot.capsuleOnly ? [] : Object.keys(b.joints)) {
-        const before = a.joints[name];
-        robot.root.setJointValue(name, before === undefined ? b.joints[name] : lerp(before, b.joints[name], t));
-      }
       robot.cell = b.cell;
+      if (robot.displayMode !== this.mode) robot.dressed = false;
+      robot.displayMode = this.mode;
       this.dress(robot, robot.look, b.status === "stale");
     }
   }
@@ -176,7 +191,9 @@ export class Robots {
       robot.shadow = shadow;
     }
     // Drawn before the cones, so that a cone blends over the robot inside it.
-    robot.root.traverse((o) => { if (o.isMesh) o.renderOrder = opacity < 1 ? 1 : 0; });
+    for (const root of new Set([robot.root, robot.published])) {
+      root.traverse((o) => { if (o.isMesh) o.renderOrder = opacity < 1 ? 1 : 0; });
+    }
     Object.assign(robot, { look, stale, dressed: true });
   }
 

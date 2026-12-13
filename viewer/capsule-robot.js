@@ -1,4 +1,4 @@
-import * as THREE from './vendor/three/build/three.module.js';
+import * as THREE from 'three';
 
 const axis = new THREE.Vector3(0, 1, 0);
 const sphere = new THREE.SphereGeometry(1, 16, 10);

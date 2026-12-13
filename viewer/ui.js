@@ -29,7 +29,7 @@ export const length = (mm) => {
   return size < 1000 ? `${mm.toFixed(size < 10 ? 1 : 0)} mm` : `${(mm / 1000).toFixed(2)} m`;
 };
 
-// handlers: onSelect(id or null), onDelay(id, ms), onFollow(on), onTwins(on), onReset().
+// handlers: onSelect(id or null), onDelay(id, ms), onFollow(on), onMode(mode), onReset().
 // colorOf(ms) is the CSS colour of a cone that old.
 export function claimWords(claimCheck) {
   return claimCheck === "golf_displacement"
@@ -85,10 +85,15 @@ export function createUi(handlers, colorOf) {
     handlers.onDelay(selected, value);
   });
   el("follow").addEventListener("change", (event) => handlers.onFollow(event.target.checked));
-  el("twins").addEventListener("change", (event) => handlers.onTwins(event.target.checked));
+  el("geometry-mode").addEventListener("change", (event) => handlers.onMode(event.target.value));
   el("reset-view").addEventListener("click", () => handlers.onReset());
   window.addEventListener("keydown", (event) => {
     if (intro.open || event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key.toLowerCase() === "v") {
+      const mode = el("geometry-mode");
+      mode.selectedIndex = (mode.selectedIndex + 1) % mode.options.length;
+      handlers.onMode(mode.value);
+    }
     if (event.key === "Escape" || event.key === "0") handlers.onSelect(null);
     const robot = /^[1-9]$/.test(event.key) && scene.robots[Number(event.key) - 1];
     if (robot) handlers.onSelect(robot.id);

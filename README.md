@@ -123,7 +123,7 @@ table.
 `fore` targets QNX OS 8.0 on x86_64, running in QEMU. See [SETUP.md](SETUP.md) for build and run
 instructions.
 
-Play the demo with Python 3 only:
+Play the demo with Python 3 (capsules work without a WASM build):
 
 ```bash
 scripts/viewer --replay viewer/recordings/demo.jsonl.gz
@@ -131,8 +131,44 @@ scripts/viewer --replay viewer/recordings/demo.jsonl.gz
 
 Open the printed URL. The included demo records five robots on two QNX VMs: 116.75 seconds
 at 20 Hz, in a 4.86 MB gzip file (4,861,786 bytes). It reports zero certificate failures in
-2,598,850 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. Without meshes it
-draws published capsules. No QNX, Rust or bridge is needed.
+2,598,850 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. The page draws published capsules immediately, then loads the pinned robot meshes from upstream.
+No QNX, Rust or bridge is needed. A failed model download keeps its capsules and displays a notice.
+
+The geometry selector (or **V**) switches between meshes, meshes with the claim overlay, and
+capsules. The overlay is on by default: golf's published enclosures and the selected robot's
+neighbour cones show what the claim is checked against. Captions and results still come from the
+recording, not from browser geometry checks.
+
+STLs pass through `golf_js.import_stl` in a worker and golf tessellates each part. Cinema JS draws
+those buffers and owns the camera and renderer. The arm uses its collision STLs; the humanoid
+uses its visual STLs. Display simplification targets 1,500 triangles per file. It never changes
+the bridge's enclosures or claim results. See [viewer measurements](docs/viewer-meshes.md) for
+per-file choices, load timings, software-rendering rates and the placement comparison.
+
+Pages serves no robot model files. Models are fetched from `raw.githubusercontent.com` at exactly
+the revisions in `scripts/fetch-models`. A local viewer tries `models/` first. Offline use needs
+local models; the first-party renderer and generated WASM are served with the page.
+WASM is not committed: the optimized module is 9.70 MB (4.08 MB gzip). Pages builds it from
+DesignOnce revision `9798e36b8a101e2a6dfa9b11adf74aa9f1098850` with cached Cargo inputs.
+For local mesh rendering, first run `scripts/build-viewer-vendor --wasm-only`. Without it,
+playback remains available with capsules and a mesh-unavailable notice. WASM and mesh downloads
+show received bytes while capsules remain visible.
+
+Rebuild the vendored libraries with `scripts/build-viewer-vendor` (Cargo, npm, curl and tar).
+Install Rust 1.99.1 with `wasm32-unknown-unknown` first, or set `FORE_WASM_TOOLCHAIN` to an installed
+compatible toolchain. The script builds under `target/` from the same DesignOnce revision as
+Cargo.toml and installs wasm-bindgen 0.2.129 and checksum-verified Binaryen 129 there.
+It uses size optimization, LTO, one codegen unit, abort panics, stripped names and `wasm-opt -Oz`.
+The worker fetches a deterministic `.wasm.gz` and decompresses it, including on static servers
+without automatic WASM compression. `--wasm-only` needs no npm. Linux x86_64 is the default
+Binaryen download; set `FORE_WASM_OPT` to a compatible optimizer on another platform. It does not modify a DesignOnce checkout.
+For viewer tests, run `npm ci --prefix viewer`, then `npm test --prefix viewer`.
+`node viewer/test/browser/browser.mjs` checks local meshes, controls, captions and failed fetches in Chrome;
+`node viewer/test/browser/benchmark.mjs` measures cold upstream loads in SwiftShader (`--full` disables
+simplification). Both commands run from the repository root with `/opt/google/chrome/chrome` in headless mode.
+They save screenshots to `target/meshes-shots/`; set `FORE_SCREENSHOT_DIR` to override it.
+The browser check requires local models, built WASM and `cargo build --features bridge --bin fore-bridge`.
+The URDF tests require fetched models.
 
 Hosted preview (available once Pages is enabled):
 [Try Fore!](https://thomasmilestgm.github.io/fore/).
@@ -149,9 +185,12 @@ promise on every ground-truth sample and feeds the viewer.
 
 ## Credits
 
-- [`golf`](https://github.com/designonce/DesignOnce) for CAD geometry, clearance and simulation.
-- [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm) for the arm model.
-- [roboto_origin](https://github.com/Roboparty/roboto_origin) for the humanoid model.
+- [`golf`, golf_js and Cinema JS](https://github.com/designonce/DesignOnce) for geometry,
+  simulation and rendering (MIT OR Apache-2.0).
+- [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm) for the arm model ([CERN-OHL-W-2.0](https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE)).
+- [roboto_origin](https://github.com/Roboparty/roboto_origin) for the humanoid model ([CERN-OHL-W-2.0](https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE)).
+
+- [meshoptimizer](https://github.com/zeux/meshoptimizer) for display simplification (MIT).
 
 ## License
 
