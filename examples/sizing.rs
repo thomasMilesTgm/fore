@@ -303,7 +303,7 @@ impl Robot {
             let pose = Pose {
                 x: NEIGHBOUR_DISTANCE_M * angle.cos(),
                 y: NEIGHBOUR_DISTANCE_M * angle.sin(),
-                yaw: angle + PI,
+                yaw: angle - PI,
             };
             let sent_ns = FIXTURE_NOW_NS - NEIGHBOUR_AGE_NS;
             neighbours.ping(other, sent_ns);
