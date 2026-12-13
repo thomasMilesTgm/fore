@@ -24,6 +24,50 @@ the ticker row is `|interval - periods due|`. Message rows are round trips.
 These are single runs in a QEMU guest, not worst-case bounds. A 5 ms query timeout against a
 server stalling 100 ms returned `Err(TimedOut)` after 5.29 ms.
 
+## QNX golf compute sizing (13 December 2026)
+
+Fresh `examples/sizing.rs` run on node1, QNX 8.0.0 x86pc with four CPUs, after fixing the
+neighbour yaw fixture. The eight-neighbour case failed before the fix: `angle + PI` reached
+8.64 rad, beyond the 8 rad input limit (`MAX_ANGLE_RADIANS`) that fore checks before calling golf. The fixture now uses the equivalent `angle - PI`.
+The earlier scheduling and message-passing measurements above are unchanged.
+
+| Robot | Links | Publish mean / p99 µs | Query mean / p99 µs | Mean core share | Robots on 1 / 2 CPUs |
+| --- | --- | --- | --- | --- | --- |
+| reBot arm | 10 | 0.3 / 0.5 | 45.0 / 50.7 | 0.45% | 78 / 168 |
+| Humanoid | 24 | 0.3 / 0.3 | 255.8 / 323.5 | 2.56% | 16 / 30 |
+
+“Links” counts `shape.tree().links().len()` in the sizing example, despite its output label
+“Capsules”. Publish validates and encodes; query computes clearance with golf geometry.
+Publishing runs at 50 Hz and queries at 100 Hz against eight same-model neighbours.
+Neighbour geometry is fixed at 1.5 m, with synthetic age 30 ms plus clock drift allowance.
+Own joints cycle through 64 postures; fixture updates are outside operation timings.
+
+Timings include shape validation, freshness checks, uncontended locks, Arc clones, a reused
+encoding buffer, snapshot clock estimates and clearance. They exclude UDP syscalls, IPC,
+bus decoding, neighbour ingestion, clock exchange traffic, instrumentation and lock contention.
+Mean core share estimates compute cost; it is not a schedulability guarantee.
+
+CPU 0 is reserved from the example's FIFO work. Operation timings use CPU 1, priority 50
+for publish and 40 for query; affinity and both priorities were granted. Arm publishing used
+100,000 samples over 29.4 ms; querying used 8,882 samples over 400.0 ms. Humanoid publishing
+used 100,000 samples over 34.6 ms; querying used 1,564 samples over 400.2 ms.
+
+Fleet trials last 1 s and use CPUs 1 through k, including fixture updates and priority changes.
+All trial affinity and priority requests were granted. Passing requires no missed periods and
+at most 5 ms work in every 10 ms period. The search assumes monotonic capacity and stops within
+5% or one robot; results are noisy. The table reports the passing end of each bracket:
+
+| Robot | Worker CPUs | Passing / failing robots per CPU | Passing total robots |
+| --- | --- | --- | --- |
+| reBot arm | 1 | 78 / 80 | 78 |
+| reBot arm | 2 | 84 / 88 | 168 |
+| Humanoid | 1 | 16 / 17 | 16 |
+| Humanoid | 2 | 15 / 16 | 30 |
+
+The search caps fleets at 256 robots per CPU. Four- and eight-worker trials were not run:
+the guest has only four CPUs, including reserved CPU 0. These are compute-only observations
+in a VM, not deployed fleet capacities or worst-case bounds.
+
 ## Host protocol and controller runs — 12–13 December 2026
 
 ### Compute-only host sizing of the protocol change
