@@ -1,10 +1,11 @@
-// The robots as their real meshes, posed from ground truth.
+// Golf robot assemblies, posed from ground truth, with published capsule fallback.
 
 import * as THREE from "three";
 import { capsuleRobot } from "./capsule-robot.js";
-import { parseRobot, poseRobot } from "./urdf.js";
-import { golfMesh, expectMeshes } from "./golf-mesh.js";
-import { modelSource } from "./model-sources.js";
+import { cinema } from "./runtime.js";
+import { placementTargets, place } from "./assembly-placements.js";
+import { poseInputs, useCapsules } from "./robot-pose.js";
+export { loadModels } from "./robot-model.js";
 
 // Models come from local models/ or their pinned upstream sources. Colours and the rough
 // sizes used for picking and labels are the viewer's own.
@@ -23,65 +24,13 @@ const LOOKS = {
 };
 const STALE_COLOR = 0x6d7772;
 
-export class ModelsMissing extends Error {}
-
-async function loadModel(source) {
-  const { url: urdf, text } = source;
-  return new Promise((resolve, reject) => {
-    const manager = new THREE.LoadingManager();
-    const failed = url => reject(new ModelsMissing(`Mesh unavailable: ${url}`));
-    let robot;
-    // urdf-loader reports a failed fetch and then still finishes loading, with no robot.
-    manager.onLoad = () => (robot ? resolve(robot) : failed());
-    manager.onError = failed;
-    const loadMesh = (url, manager, done) => {
-      manager.itemStart(url);
-      golfMesh(url).then(geometry => done(new THREE.Mesh(geometry)), error => {
-        reject(new ModelsMissing(error.message, { cause: error }));
-        done(null, error); manager.itemError(url);
-      }).finally(() => manager.itemEnd(url));
-    };
-    manager.itemStart(urdf);
-    try { robot = parseRobot(text, urdf, manager, loadMesh); }
-    catch (error) { reject(error); }
-    manager.itemEnd(urdf);
-  });
-}
-
-// Loads the models named, skipping with one warning any the viewer has no meshes for.
-export async function loadModels(names, onReady = () => {}, onFailure = () => {}) {
-  const templates = new Map();
-  const sources = await Promise.allSettled(names.map(name => modelSource(name)));
-  for (const source of sources) {
-    if (source.status !== 'fulfilled') continue;
-    const { text, url } = source.value;
-    const xml = new DOMParser().parseFromString(text, 'text/xml');
-    expectMeshes([...xml.querySelectorAll('visual geometry mesh')]
-      .map(mesh => new URL(mesh.getAttribute('filename'), url).href));
-  }
-  for (const [index, name] of names.entries()) {
-    if (!MODELS[name]) {
-      onFailure(name, new ModelsMissing("Unknown model"));
-      console.warn(`fore viewer: no meshes for model "${name}"; using published capsules`);
-      continue;
-    }
-    try {
-      if (sources[index].status === 'rejected') throw sources[index].reason;
-      const template = await loadModel(sources[index].value);
-      templates.set(name, template);
-      onReady(name, template);
-    }
-    catch (error) { onFailure(name, error); console.warn(`fore viewer: ${name} meshes unavailable; using published capsules`, error); }
-  }
-  return templates;
-}
-
 const lerp = (a, b, t) => a + (b - a) * t;
 // From angle `a` to angle `b` the short way round.
 const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
 export class Robots {
-  constructor(world) {
+  constructor(world, onFailure) {
+    this.onFailure = onFailure;
     this.world = world;
     this.list = [];
     this.byId = new Map();
@@ -90,41 +39,35 @@ export class Robots {
   }
 
   // Replaces every robot with those of a hello: [{ id, name, model, cell }].
-  reset(robots, templates) {
+  reset(robots) {
     for (const robot of this.list) {
       this.world.remove(robot.root, robot.published, robot.handle, robot.shadowProxy);
       robot.shadowProxy.geometry.dispose();
       robot.shadowProxy.material.dispose();
       for (const material of robot.materials) material.dispose();
+      cinema.setDisplayLayer(`robot-${robot.id}`, null);
+      robot.handle.geometry.dispose();
+      robot.handle.material.dispose();
+      robot.poseState?.free();
+      robot.visual?.remove();
+      robot.collision?.remove();
     }
     this.list = [];
     this.byId.clear();
     for (const info of robots) {
-      const template = templates.get(info.model);
       const { color, height, girth } = MODELS[info.model] ?? MODELS.rebot_arm;
       const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide });
-      const root = template ? template.clone() : capsuleRobot(material);
+      const root = capsuleRobot(material);
       const materials = [material];
       root.traverse((o) => {
         if (!o.isMesh) return;
-        if (template) {
-          const source = o.material;
-          const hasMaterial = o.parent?.urdfNode?.querySelector("material");
-          o.material = new THREE.MeshStandardMaterial({ color: hasMaterial ? source.color : color,
-            roughness: 0.48, metalness: 0.18, side: THREE.DoubleSide });
-          o.material.userData.baseColor = o.material.color.getHex();
-          o.material.userData.baseOpacity = source.opacity;
-          materials.push(o.material);
-        } else o.material = material;
-        // Avoid self-shadow acne on thin imported sheets; keep their floor contact shadows.
-        o.castShadow = Boolean(template); o.receiveShadow = false;
+        o.material = material;
+        // Capsules use the cheap shadow proxy below.
+        o.castShadow = false; o.receiveShadow = false;
       });
-      // The display shows what the bridge checked, so nothing here clamps a joint.
-      for (const name in root.joints) root.joints[name].ignoreLimits = true;
       root.visible = false;
-      const published = template ? capsuleRobot(material) : root;
+      const published = root;
       published.visible = false;
-      if (published !== root) this.world.add(published);
       // An unseen cylinder around the robot: what a click or the pointer is tested against.
       const handle = new THREE.Mesh(
         new THREE.CylinderGeometry(girth, girth, height, 12),
@@ -141,7 +84,7 @@ export class Robots {
       shadowProxy.visible = false;
       this.world.add(root, handle, shadowProxy);
       const robot = {
-        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material, materials,
+        capsuleOnly: true, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material, materials,
         look: "solid", stale: false, heard: false, cell: info.cell,
         // Where it stands now, in the data's frame.
         x: 0, y: 0,
@@ -152,16 +95,46 @@ export class Robots {
     this.pickables = this.list.map((robot) => robot.handle);
   }
 
+  async install(name, template) {
+    for (const robot of this.list.filter(robot => robot.model === name && !robot.visual && !robot.installing)) {
+      robot.installing = true;
+      try {
+        const visual = await cinema.load(new File([template.visual], `${robot.name}.golf-transfer`));
+        if (this.byId.get(robot.id) !== robot) { visual.remove(); return; }
+        robot.visual = visual;
+        robot.visual.hidden = true;
+        const collision = await cinema.load(new File([template.collision], `${robot.name}-collision.golf-transfer`));
+        if (this.byId.get(robot.id) !== robot) { collision.remove(); return; }
+        robot.collision = collision;
+        robot.collision.hidden = true;
+        cinema.tree.setModelInfo(robot.visual.name, { label: robot.name });
+        cinema.tree.setModelInfo(robot.collision.name, { label: `${robot.name} collision`, listed: false });
+        robot.visualTargets = placementTargets(robot.visual, template.links);
+        robot.collisionTargets = placementTargets(robot.collision, template.links);
+        robot.links = template.links;
+        robot.joints = template.joints;
+        robot.poseState = template.robot.pose();
+        robot.positions = new Float64Array(template.joints.length);
+        robot.base = new Float64Array(4);
+        robot.placements = robot.poseState.placements();
+        robot.capsuleOnly = false;
+        robot.dressed = false;
+      } catch (error) {
+        if (this.byId.get(robot.id) === robot) useCapsules(robot, error, this.onFailure);
+      } finally { robot.installing = false; }
+    }
+  }
+
   // Poses every robot between two frames' ground truth: `t` is 0 at `from` and 1 at `to`.
   pose(from, to, t) {
     for (const robot of this.list) {
       const b = to.truthById.get(robot.id);
       const a = from.truthById.get(robot.id) ?? b;
+      if (robot.heard !== (b !== undefined)) robot.dressed = false;
       robot.heard = b !== undefined;
-      robot.root.visible = robot.heard && (robot.capsuleOnly || this.mode !== "capsules");
-      if (!robot.capsuleOnly) robot.published.visible = robot.heard && this.mode === "capsules";
+      robot.published.visible = robot.heard && (robot.capsuleOnly || this.mode === "capsules");
       robot.shadowProxy.visible = robot.heard && (robot.capsuleOnly || this.mode === "capsules");
-      if (!b) continue;
+      if (!b) { this.dress(robot, robot.look); continue; }
       robot.x = lerp(a.pose.x, b.pose.x, t);
       robot.y = lerp(a.pose.y, b.pose.y, t);
       if (robot.capsuleOnly || this.mode === "capsules") {
@@ -174,10 +147,32 @@ export class Robots {
         }));
       }
       if (!robot.capsuleOnly) {
-        const joints = Object.fromEntries(Object.entries(b.joints).map(([name, value]) =>
-          [name, a.joints[name] === undefined ? value : lerp(a.joints[name], value, t)]));
-        poseRobot(robot.root, { x: robot.x, y: robot.y, z: lerp(a.pose.z, b.pose.z, t),
-          yaw: lerpAngle(a.pose.yaw, b.pose.yaw, t) }, joints);
+        try {
+          poseInputs(robot.joints, a, b, t, robot.positions, robot.base);
+          const changed = !robot.lastPositions || robot.positions.some((v, i) => v !== robot.lastPositions[i])
+            || robot.base.some((v, i) => v !== robot.lastBase[i]);
+          if (changed) {
+            robot.poseState.update(robot.positions, robot.base);
+            robot.poseState.placements();
+            place(robot.visual, robot.visualTargets, robot.placements);
+            place(robot.collision, robot.collisionTargets, robot.placements);
+            if (!robot.activated) {
+              robot.visual.hidden = false; robot.collision.hidden = false;
+              robot.activated = true;
+            }
+            robot.lastPositions ??= new Float64Array(robot.positions.length);
+            robot.lastBase ??= new Float64Array(4);
+            robot.lastPositions.set(robot.positions); robot.lastBase.set(robot.base);
+          }
+          robot.current = { ...b, pose: { x: robot.x, y: robot.y,
+            z: lerp(a.pose.z, b.pose.z, t), yaw: lerpAngle(a.pose.yaw, b.pose.yaw, t) },
+            joints: Object.fromEntries(Object.entries(b.joints).map(([name, value]) =>
+              [name, lerp(a.joints[name] ?? value, value, t)])) };
+        } catch (error) {
+          useCapsules(robot, error, this.onFailure);
+          robot.published.updateCapsules(to.twinsById.get(robot.id)?.capsules ?? []);
+          robot.published.visible = robot.heard;
+        }
       }
       robot.handle.position.set(robot.x, robot.y, robot.height / 2);
       robot.shadowProxy.position.copy(robot.handle.position);
@@ -193,10 +188,7 @@ export class Robots {
     for (const robot of this.list) {
       const truth = truthById.get(robot.id);
       if (!truth || !robot.heard || robot.capsuleOnly) continue;
-      truthById.set(robot.id, { ...truth,
-        pose: { x: robot.x, y: robot.y, z: robot.root.position.z, yaw: robot.root.rotation.z },
-        joints: Object.fromEntries(Object.keys(truth.joints).map(name => [name, robot.root.joints[name].jointValue[0]])),
-      });
+      if (robot.current) truthById.set(robot.id, robot.current);
     }
     return { ...frame, truthById };
   }
@@ -205,6 +197,18 @@ export class Robots {
   dress(robot, look, stale = robot.stale) {
     if (robot.look === look && robot.stale === stale && robot.dressed) return;
     const { opacity, emissive, shadow } = LOOKS[look];
+    if (robot.visual && robot.collision &&
+        (robot.visibilityMode !== this.mode || robot.visibilityHeard !== robot.heard)) {
+      robot.visual.hidden = !robot.heard || robot.capsuleOnly || !['meshes', 'overlay'].includes(this.mode);
+      robot.collision.hidden = !robot.heard || robot.capsuleOnly || !['collision', 'overlay'].includes(this.mode);
+      robot.visibilityMode = this.mode;
+      robot.visibilityHeard = robot.heard;
+    }
+    if (robot.visual && robot.collision && robot.displayMode !== robot.treeMode) {
+      cinema.tree.setModelInfo(robot.visual.name, { label: robot.name, listed: this.mode !== 'collision' });
+      cinema.tree.setModelInfo(robot.collision.name, { label: robot.name, listed: this.mode === 'collision' });
+      robot.treeMode = this.mode;
+    }
     for (const material of robot.materials) {
       material.color.setHex(stale ? STALE_COLOR : (material.userData.baseColor ?? robot.color));
       material.emissive.setHex(emissive);
@@ -212,6 +216,12 @@ export class Robots {
       material.transparent = material.opacity < 1;
       material.needsUpdate = true;
     }
+    if (robot.visual && robot.collision) cinema.setDisplayLayer(`robot-${robot.id}`, [
+      { target: robot.visual, style: { faceOpacity: opacity, edgeOpacity: 0,
+        ...(stale ? { color: '#6d7772' } : {}) } },
+      { target: robot.collision, style: { faceOpacity: this.mode === 'overlay' ? 0.22 : opacity,
+        edgeOpacity: 0, color: '#6fcf9b' } },
+    ]);
     if (robot.shadow !== shadow) {
       robot.shadowProxy.castShadow = shadow;
       robot.shadow = shadow;
@@ -221,7 +231,7 @@ export class Robots {
       root.traverse((o) => {
         if (!o.isMesh) return;
         o.renderOrder = opacity < 1 ? 1 : 0;
-        o.castShadow = shadow && !robot.capsuleOnly && root === robot.root;
+        o.castShadow = false;
       });
     }
     Object.assign(robot, { look, stale, dressed: true });

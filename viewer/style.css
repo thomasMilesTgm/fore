@@ -197,3 +197,10 @@ tr.fog td { color: var(--muted); }
   #labels div { font-size: 9px; padding: 1px 3px; }
 }
 #view[hidden] { display: none; }
+
+#assembly { position: relative; flex: none; }
+#assembly .golf-assembly-tree { position: relative; inset: auto; width: 100%;
+  max-width: none; max-height: 240px; border-color: var(--line); border-radius: 8px; }
+@media (max-width: 760px) {
+  #assembly { grid-row: 8; }
+}

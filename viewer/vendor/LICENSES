@@ -1,12 +1,8 @@
-three 0.160.0 STL/Collada/TGA loaders: MIT, see three/LICENSE.
-The separate Three.js core and OrbitControls were removed; loaders use Cinema's bundled Three.js.
-urdf-loader 0.12.1: Apache-2.0, see urdf-loader/LICENSE.
-JavaScript files fetched unchanged from https://cdn.jsdelivr.net/npm/ at these pinned versions.
-The urdf-loader npm package omits its licence file; copied from the upstream v0.12.1 tag.
-
-@design-once/cinema-js revision 9798e36b8a101e2a6dfa9b11adf74aa9f1098850: MIT OR Apache-2.0, Admix Pty. Ltd.
-Built from the pinned source with scripts/build-viewer-vendor; see cinema-js/README.md.
-Cinema also bundles Three.js; its notice is cinema-js/LICENSE-three.txt.
-
-Golf JS: same DesignOnce revision, MIT OR Apache-2.0, golf-js/LICENSE-*.
-meshoptimizer 0.25.0: MIT, meshoptimizer/LICENSE.md. Display simplification only.
+Cinema JS and golf_js: MIT OR Apache-2.0, Admix Pty. Ltd.
+Built together by scripts/build-viewer-vendor from FORE_DESIGNONCE_REVISION.
+The build downloads the pinned DesignOnce archive by default.
+See cinema-js/LICENSE-golf-* and golf-js/LICENSE-* for first-party licence texts.
+See NOTICE for upstream attribution and source links, including golf_boolmesh.
+See cinema-js/THIRD_PARTY_LICENSES.txt for dependency notices and licence texts
+covering cinema.js, worker.js and golf_js_bg.wasm, including MPL-2.0 golf_boolmesh.
+Cinema bundles Three.js 0.180.0; see cinema-js/LICENSE-three.txt.
