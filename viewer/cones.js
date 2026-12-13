@@ -114,14 +114,14 @@ export class Capsules {
   }
 
   // Adds the capsule a fraction `t` of the way from `from` to `to`, two capsules of the shape
-  // { a, b, radius }, in `color` at `alpha`.
+  // { a, b, radius }, in `color` at `alpha`. Keep the larger radius throughout.
   add(from, to, t, color, alpha) {
     if (this.count === this.capacity) return;
     this.count++;
     const { a, b, axis, scale, turn, matrix } = this;
     a.fromArray(from.a).lerp(b.fromArray(to.a), t);
     b.fromArray(from.b).lerp(axis.fromArray(to.b), t);
-    const radius = from.radius + (to.radius - from.radius) * t;
+    const radius = Math.max(from.radius, to.radius);
     scale.setScalar(radius);
     this.put(this.balls, matrix.compose(a, this.noTurn, scale), color, alpha);
     axis.copy(b).sub(a);
