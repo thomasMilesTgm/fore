@@ -566,37 +566,41 @@ array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds fr
 Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,
 fading in its last second, or ends when the next starts. Missing sidecars do not stop playback.
 The first-visit guide is dismissible and remembered locally; its button opens it again.
-The viewer starts with solid published capsules in world coordinates. It fetches each URDF and
-its selected STL references from local `models/`, or from the exact upstream revisions in
-`scripts/fetch-models`. Pages excludes all model files. Both robots use their full visual
-meshes: 34 files for the arm and 24 for the humanoid.
+The viewer starts with published capsules in world coordinates. It fetches the URDF and every
+visual and collision mesh from local `models/` or the pinned upstream sources. Pages excludes robot
+assets. The WASM download uses an explicit gzip asset with byte progress and browser decompression.
 
-Pages builds golf_js from the pinned DesignOnce revision; the repository stores no WASM binary.
-The worker downloads its gzip asset, reports received bytes and decompresses it before startup.
-Mesh downloads also report received bytes; published capsules remain visible during conversion.
+`Robot.from_urdf` runs once per model on the main thread. Import is synchronous and briefly blocks
+animation; steady-state pose updates remain synchronous with the frame's interpolated enclosures,
+avoiding a worker round trip or a one-frame mismatch. The returned independent joint order is mapped
+by name, converting revolute radians to degrees and prismatic metres to millimetres. Golf computes
+mimic joints. Base translation is converted to millimetres and base yaw follows the short arc.
+Missing joints, invalid values and golf limit errors retain capsules and show the failure reason.
 
-The worker retains full visual STL resolution. It normalizes ASCII or binary STL, removes
-coincident facets, repairs adjacent winding, and separates residual edge conflicts and disconnected
-shells before golf import. Open components remain sheets; closed components may become solids.
-Golf tessellates every retained surface in millimetres before conversion back to metres. Display
-normals smooth across welded tessellation seams up to a 40-degree crease. URDF material colours,
-mesh scales and visual origins are retained. The worker frees kernel parts after transferring
-their buffers. Identical file URLs share geometry.
-Cinema JS owns the renderer and camera; its pinned Three.js interop holds the articulated hierarchy,
-tessellated buffers, floor and enclosure shaders. A separate Three.js runtime is not served.
+Each instance owns a golf pose plus visual and collision Cinema models, loaded once. Golf exports
+one part per link in the kinematic hierarchy. Cinema exposes its constituent bodies as occurrences
+under the named link group. Setup resolves all of those paths; each receives that link's world
+matrix through `Model.setPlacements`. Reusable packed buffers avoid geometry conversion during
+playback. Unchanged inputs reuse the previous placements. The entire Cinema stage uses Z-up
+millimetres; the floor, capsules and cones use a single metres-to-millimetres interop group.
 
-Recorded joint names map directly to URDF joints in radians/metres, with fixed origins, axes,
-prismatic motion and mimic relationships handled by the URDF loader. The viewer does not clamp
-limits. It interpolates joints and base translation, taking the short arc for base yaw. The
-`viewer_placements` Rust example and Node URDF check compare a frame against golf placements.
-[Viewer measurements](viewer-meshes.md) record the result and per-file performance choices.
+Cinema owns geometry, picking, link outlines, camera and rendering. Its native Assembly panel lives
+beside Fore's robot selector, outside the stage. Collision mode lists the collision models; visual
+modes list the visual models. The 0–9 robot selection shortcuts do not invoke Cinema camera keys.
+On phones the stage and controls occupy separate rows and the assembly tree follows the results.
 
-A model replaces its capsules only after every selected mesh succeeds. Failures retain capsules
-and a model-specific notice. The default claim overlay shows golf's published enclosures and
-neighbour cones; the Geometry selector and V key toggle it, or select capsules alone. These are
-what the claim is checked against. The display meshes never enter the claim checker;
-claim results still come from the recorded bridge checks. Caption, selection, replay and live
-WebSocket paths share the same rendering code.
+The Geometry selector and V key offer Visual, Visual + claim overlay, Collision and Capsules.
+The overlay contains translucent collision geometry, published golf enclosures and neighbour cones,
+labelled “what the claim is checked against”. A failed import, assembly load or pose leaves that
+robot's capsules available in every mode. Display geometry never enters the claim checker.
+Caption, replay and live WebSocket paths share the same rendering code.
+
+The Rust `viewer_placements` example emits full world matrices using the twin's pinned
+`golf_simulation`. The Node comparison uses the shipped web WASM on five recorded frames.
+[Viewer measurements](viewer-meshes.md) gives the result and browser measurements.
+Both vendor packages come from the one DesignOnce revision in `scripts/build-viewer-vendor`.
+The build downloads that revision's archive and writes only under `target/` and generated viewer
+vendor paths. An optional local source checkout at the same revision is copied before building.
 
 ## The claim check
 
