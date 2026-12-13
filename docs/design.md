@@ -568,22 +568,20 @@ fading in its last second, or ends when the next starts. Missing sidecars do not
 The first-visit guide is dismissible and remembered locally; its button opens it again.
 The viewer starts with solid published capsules in world coordinates. It fetches each URDF and
 its selected STL references from local `models/`, or from the exact upstream revisions in
-`scripts/fetch-models`. Pages excludes all model files. The arm's ten collision meshes retain its
-outline with fewer draw calls than its 34 coloured visuals; the humanoid uses 24 visual meshes
-because most collision entries are primitives.
+`scripts/fetch-models`. Pages excludes all model files. Both robots use their full visual
+meshes: 34 files for the arm and 24 for the humanoid.
 
 Pages builds golf_js from the pinned DesignOnce revision; the repository stores no WASM binary.
 The worker downloads its gzip asset, reports received bytes and decompresses it before startup.
 Mesh downloads also report received bytes; published capsules remain visible during conversion.
 
-A dedicated worker simplifies large STLs for display, targeting 1,500 triangles per file. It first
-tries topology-preserving edge collapse at 0.5% relative error, then uses vertex clustering when
-coincident seams prevent reaching the budget. The latter has no certified geometric error bound.
-Conflicting directed edges are split into sheets and disconnected shells imported separately,
-because the upstream visual files do not all form valid golf solids. Every retained triangle passes
-through `golf_js.import_stl`; parts are scaled from source metres to golf millimetres, tessellated,
-and converted back to metres. URDF mesh scales and visual/collision origins apply afterwards.
-The worker frees kernel parts after transferring their buffers. Identical file URLs share geometry.
+The worker retains full visual STL resolution. It normalizes ASCII or binary STL, removes
+coincident facets, repairs adjacent winding, and separates residual edge conflicts and disconnected
+shells before golf import. Open components remain sheets; closed components may become solids.
+Golf tessellates every retained surface in millimetres before conversion back to metres. Display
+normals smooth across welded tessellation seams up to a 40-degree crease. URDF material colours,
+mesh scales and visual origins are retained. The worker frees kernel parts after transferring
+their buffers. Identical file URLs share geometry.
 Cinema JS owns the renderer and camera; its pinned Three.js interop holds the articulated hierarchy,
 tessellated buffers, floor and enclosure shaders. A separate Three.js runtime is not served.
 
@@ -596,7 +594,7 @@ limits. It interpolates joints and base translation, taking the short arc for ba
 A model replaces its capsules only after every selected mesh succeeds. Failures retain capsules
 and a model-specific notice. The default claim overlay shows golf's published enclosures and
 neighbour cones; the Geometry selector and V key toggle it, or select capsules alone. These are
-what the claim is checked against. The simplified display meshes never enter the claim checker;
+what the claim is checked against. The display meshes never enter the claim checker;
 claim results still come from the recorded bridge checks. Caption, selection, replay and live
 WebSocket paths share the same rendering code.
 

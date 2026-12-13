@@ -140,9 +140,10 @@ neighbour cones show what the claim is checked against. Captions and results sti
 recording, not from browser geometry checks.
 
 STLs pass through `golf_js.import_stl` in a worker and golf tessellates each part. Cinema JS draws
-those buffers and owns the camera and renderer. The arm uses its collision STLs; the humanoid
-uses its visual STLs. Display simplification targets 1,500 triangles per file. It never changes
-the bridge's enclosures or claim results. See [viewer measurements](docs/viewer-meshes.md) for
+those buffers and owns the camera and renderer. Both robots use their full visual STLs without
+simplification, with URDF colours and crease-aware smooth normals. Topology cleanup removes
+coincident facets and repairs winding before golf import; it never changes the bridge's
+enclosures or claim results. See [viewer measurements](docs/viewer-meshes.md) for
 per-file choices, load timings, software-rendering rates and the placement comparison.
 
 Pages serves no robot model files. Models are fetched from `raw.githubusercontent.com` at exactly
@@ -152,7 +153,9 @@ WASM is not committed: the optimized module is 9.70 MB (4.08 MB gzip). Pages bui
 DesignOnce revision `9798e36b8a101e2a6dfa9b11adf74aa9f1098850` with cached Cargo inputs.
 For local mesh rendering, first run `scripts/build-viewer-vendor --wasm-only`. Without it,
 playback remains available with capsules and a mesh-unavailable notice. WASM and mesh downloads
-show received bytes while capsules remain visible.
+show received bytes and meshes ready / total while capsules remain visible for each loading model.
+The stage has its own space between the desktop panels. On phones, controls and results follow
+the stage in a scrollable page. Cinema’s unused Assembly panel is deliberately hidden.
 
 Rebuild the vendored libraries with `scripts/build-viewer-vendor` (Cargo, npm, curl and tar).
 Install Rust 1.99.1 with `wasm32-unknown-unknown` first, or set `FORE_WASM_TOOLCHAIN` to an installed
@@ -164,8 +167,8 @@ without automatic WASM compression. `--wasm-only` needs no npm. Linux x86_64 is 
 Binaryen download; set `FORE_WASM_OPT` to a compatible optimizer on another platform. It does not modify a DesignOnce checkout.
 For viewer tests, run `npm ci --prefix viewer`, then `npm test --prefix viewer`.
 `node viewer/test/browser/browser.mjs` checks local meshes, controls, captions and failed fetches in Chrome;
-`node viewer/test/browser/benchmark.mjs` measures cold upstream loads in SwiftShader (`--full` disables
-simplification). Both commands run from the repository root with `/opt/google/chrome/chrome` in headless mode.
+`node viewer/test/browser/benchmark.mjs` measures cold upstream loads in SwiftShader (full visual meshes). Both commands run from the repository root with
+`/opt/google/chrome/chrome` in headless mode.
 They save screenshots to `target/meshes-shots/`; set `FORE_SCREENSHOT_DIR` to override it.
 The browser check requires local models, built WASM and `cargo build --features bridge --bin fore-bridge`.
 The URDF tests require fetched models.
@@ -189,8 +192,6 @@ promise on every ground-truth sample and feeds the viewer.
   simulation and rendering (MIT OR Apache-2.0).
 - [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm) for the arm model ([CERN-OHL-W-2.0](https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE)).
 - [roboto_origin](https://github.com/Roboparty/roboto_origin) for the humanoid model ([CERN-OHL-W-2.0](https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE)).
-
-- [meshoptimizer](https://github.com/zeux/meshoptimizer) for display simplification (MIT).
 
 ## License
 

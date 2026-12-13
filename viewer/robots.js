@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { capsuleRobot } from "./capsule-robot.js";
 import { parseRobot, poseRobot } from "./urdf.js";
-import { golfMesh } from "./golf-mesh.js";
+import { golfMesh, expectMeshes } from "./golf-mesh.js";
 import { modelSource } from "./model-sources.js";
 
 // Models come from local models/ or their pinned upstream sources. Colours and the rough
@@ -25,8 +25,8 @@ const STALE_COLOR = 0x6d7772;
 
 export class ModelsMissing extends Error {}
 
-async function loadModel(name) {
-  const { url: urdf, text } = await modelSource(name);
+async function loadModel(source) {
+  const { url: urdf, text } = source;
   return new Promise((resolve, reject) => {
     const manager = new THREE.LoadingManager();
     const failed = url => reject(new ModelsMissing(`Mesh unavailable: ${url}`));
@@ -42,7 +42,7 @@ async function loadModel(name) {
       }).finally(() => manager.itemEnd(url));
     };
     manager.itemStart(urdf);
-    try { robot = parseRobot(text, urdf, manager, loadMesh, name === "rebot_arm"); }
+    try { robot = parseRobot(text, urdf, manager, loadMesh); }
     catch (error) { reject(error); }
     manager.itemEnd(urdf);
   });
@@ -51,13 +51,26 @@ async function loadModel(name) {
 // Loads the models named, skipping with one warning any the viewer has no meshes for.
 export async function loadModels(names, onReady = () => {}, onFailure = () => {}) {
   const templates = new Map();
-  for (const name of names) {
+  const sources = await Promise.allSettled(names.map(name => modelSource(name)));
+  for (const source of sources) {
+    if (source.status !== 'fulfilled') continue;
+    const { text, url } = source.value;
+    const xml = new DOMParser().parseFromString(text, 'text/xml');
+    expectMeshes([...xml.querySelectorAll('visual geometry mesh')]
+      .map(mesh => new URL(mesh.getAttribute('filename'), url).href));
+  }
+  for (const [index, name] of names.entries()) {
     if (!MODELS[name]) {
       onFailure(name, new ModelsMissing("Unknown model"));
       console.warn(`fore viewer: no meshes for model "${name}"; using published capsules`);
       continue;
     }
-    try { const template = await loadModel(name); templates.set(name, template); onReady(name, template); }
+    try {
+      if (sources[index].status === 'rejected') throw sources[index].reason;
+      const template = await loadModel(sources[index].value);
+      templates.set(name, template);
+      onReady(name, template);
+    }
     catch (error) { onFailure(name, error); console.warn(`fore viewer: ${name} meshes unavailable; using published capsules`, error); }
   }
   return templates;
@@ -82,7 +95,7 @@ export class Robots {
       this.world.remove(robot.root, robot.published, robot.handle, robot.shadowProxy);
       robot.shadowProxy.geometry.dispose();
       robot.shadowProxy.material.dispose();
-      robot.material.dispose();
+      for (const material of robot.materials) material.dispose();
     }
     this.list = [];
     this.byId.clear();
@@ -91,8 +104,20 @@ export class Robots {
       const { color, height, girth } = MODELS[info.model] ?? MODELS.rebot_arm;
       const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide });
       const root = template ? template.clone() : capsuleRobot(material);
+      const materials = [material];
       root.traverse((o) => {
-        if (o.isMesh) { o.material = material; o.castShadow = false; o.receiveShadow = true; }
+        if (!o.isMesh) return;
+        if (template) {
+          const source = o.material;
+          const hasMaterial = o.parent?.urdfNode?.querySelector("material");
+          o.material = new THREE.MeshStandardMaterial({ color: hasMaterial ? source.color : color,
+            roughness: 0.48, metalness: 0.18, side: THREE.DoubleSide });
+          o.material.userData.baseColor = o.material.color.getHex();
+          o.material.userData.baseOpacity = source.opacity;
+          materials.push(o.material);
+        } else o.material = material;
+        // Avoid self-shadow acne on thin imported sheets; keep their floor contact shadows.
+        o.castShadow = Boolean(template); o.receiveShadow = false;
       });
       // The display shows what the bridge checked, so nothing here clamps a joint.
       for (const name in root.joints) root.joints[name].ignoreLimits = true;
@@ -116,7 +141,7 @@ export class Robots {
       shadowProxy.visible = false;
       this.world.add(root, handle, shadowProxy);
       const robot = {
-        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material,
+        capsuleOnly: !template, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material, materials,
         look: "solid", stale: false, heard: false, cell: info.cell,
         // Where it stands now, in the data's frame.
         x: 0, y: 0,
@@ -135,7 +160,7 @@ export class Robots {
       robot.heard = b !== undefined;
       robot.root.visible = robot.heard && (robot.capsuleOnly || this.mode !== "capsules");
       if (!robot.capsuleOnly) robot.published.visible = robot.heard && this.mode === "capsules";
-      robot.shadowProxy.visible = robot.heard;
+      robot.shadowProxy.visible = robot.heard && (robot.capsuleOnly || this.mode === "capsules");
       if (!b) continue;
       robot.x = lerp(a.pose.x, b.pose.x, t);
       robot.y = lerp(a.pose.y, b.pose.y, t);
@@ -180,19 +205,24 @@ export class Robots {
   dress(robot, look, stale = robot.stale) {
     if (robot.look === look && robot.stale === stale && robot.dressed) return;
     const { opacity, emissive, shadow } = LOOKS[look];
-    const material = robot.material;
-    material.color.setHex(stale ? STALE_COLOR : robot.color);
-    material.emissive.setHex(emissive);
-    material.transparent = opacity < 1;
-    material.opacity = opacity;
-    material.needsUpdate = true;
+    for (const material of robot.materials) {
+      material.color.setHex(stale ? STALE_COLOR : (material.userData.baseColor ?? robot.color));
+      material.emissive.setHex(emissive);
+      material.opacity = opacity * (material.userData.baseOpacity ?? 1);
+      material.transparent = material.opacity < 1;
+      material.needsUpdate = true;
+    }
     if (robot.shadow !== shadow) {
       robot.shadowProxy.castShadow = shadow;
       robot.shadow = shadow;
     }
     // Drawn before the cones, so that a cone blends over the robot inside it.
     for (const root of new Set([robot.root, robot.published])) {
-      root.traverse((o) => { if (o.isMesh) o.renderOrder = opacity < 1 ? 1 : 0; });
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.renderOrder = opacity < 1 ? 1 : 0;
+        o.castShadow = shadow && !robot.capsuleOnly && root === robot.root;
+      });
     }
     Object.assign(robot, { look, stale, dressed: true });
   }

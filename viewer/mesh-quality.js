@@ -1,12 +1,4 @@
-// Display-only topology-preserving edge collapse. The bridge's golf enclosures remain untouched.
-import { MeshoptSimplifier } from "./vendor/meshoptimizer/meshopt_simplifier.module.js";
-
-export const DISPLAY_TRIANGLE_BUDGET = 1500;
-const SIMPLIFICATION_RELATIVE_ERROR = 0.005;
-const CLUSTER_INITIAL_DIVISIONS = 64;
-const CLUSTER_COARSENING_RATIO = 0.75;
-
-export async function simplifyStl(bytes, budget = DISPLAY_TRIANGLE_BUDGET) {
+export async function normalizeStl(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const count = bytes.length >= 84 ? view.getUint32(80, true) : 0;
   const binary = 84 + count * 50 === bytes.length;
@@ -19,53 +11,52 @@ export async function simplifyStl(bytes, budget = DISPLAY_TRIANGLE_BUDGET) {
   }
   const sourceTriangles = vertices.length / 3;
 
-  await MeshoptSimplifier.ready;
-  const unique = new Map(), points = [];
-  const indices = new Uint32Array(vertices.map(v => {
-    const key = v.join(',');
-    if (!unique.has(key)) { unique.set(key, points.length / 3); points.push(...v); }
-    return unique.get(key);
-  }));
-  // Stop at 0.5% of each mesh's extent, even if topology prevents reaching the budget.
-  let [reduced, error] = MeshoptSimplifier.simplify(indices, new Float32Array(points), 3,
-    Math.min(sourceTriangles, budget) * 3, SIMPLIFICATION_RELATIVE_ERROR, ['LockBorder']);
-  let method = reduced.length === indices.length ? "full" : "edge collapse";
-  if (reduced.length > budget * 3) {
-    method = "vertex clustering";
-    // Imported visual meshes with coincident seams can prevent edge collapse. Cluster those
-    // vertices, then split non-manifold edges into golf sheets. Never use this for claims.
-    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (const v of vertices) v.forEach((x, k) => {
-      min[k] = Math.min(min[k], x); max[k] = Math.max(max[k], x);
+  // Some exporters write adjacent facets with the same directed edge. Orient each
+  // manifold patch consistently before golf sees it; do not turn open patches into solids.
+  const ids = new Map(), points = [], faces = [], seen = new Set();
+  for (let i = 0; i < vertices.length; i += 3) {
+    const face = vertices.slice(i, i + 3).map(v => {
+      const key = v.join(',');
+      if (!ids.has(key)) { ids.set(key, points.length); points.push(v); }
+      return ids.get(key);
     });
-    const extent = Math.max(...max.map((x, k) => x - min[k]));
-    for (let divisions = CLUSTER_INITIAL_DIVISIONS; ; divisions = Math.max(1, Math.floor(divisions * CLUSTER_COARSENING_RATIO))) {
-      const cells = new Map();
-      const remap = Array.from({ length: points.length / 3 }, (_, i) => {
-        const v = points.slice(i * 3, i * 3 + 3);
-        const key = v.map((x, k) => Math.round((x - min[k]) / extent * divisions)).join(',');
-        if (!cells.has(key)) cells.set(key, i);
-        return cells.get(key);
-      });
-      const faces = [], seen = new Set();
-      for (let i = 0; i < indices.length; i += 3) {
-        const face = Array.from(indices.slice(i, i + 3), v => remap[v]);
-        const key = [...face].sort((a,b) => a-b).join(',');
-        if (new Set(face).size < 3 || seen.has(key)) continue;
-        seen.add(key); faces.push(...face);
-      }
-      reduced = new Uint32Array(faces);
-      if (faces.length <= budget * 3 || divisions === 1) break;
-    }
+    const key = [...face].sort((a, b) => a - b).join(',');
+    if (new Set(face).size < 3 || seen.has(key)) continue;
+    seen.add(key); faces.push(face);
   }
-  const output = new Uint8Array(84 + reduced.length / 3 * 50);
+  const edges = new Map(), neighbors = faces.map(() => []);
+  faces.forEach((face, index) => face.forEach((a, k) => {
+    const b = face[(k + 1) % 3], key = `${Math.min(a,b)},${Math.max(a,b)}`;
+    if (!edges.has(key)) edges.set(key, []);
+    edges.get(key).push({ index, forward: a < b });
+  }));
+  for (const edge of edges.values()) {
+    if (edge.length !== 2) continue;
+    const [a,b] = edge, flip = a.forward === b.forward;
+    neighbors[a.index].push([b.index, flip]); neighbors[b.index].push([a.index, flip]);
+  }
+  const flips = new Map();
+  for (let seed = 0; seed < faces.length; seed++) {
+    if (flips.has(seed)) continue;
+    const queue = [seed]; flips.set(seed, false);
+    for (let i = 0; i < queue.length; i++) {
+      for (const [other, flip] of neighbors[queue[i]]) {
+        if (flips.has(other)) continue;
+        flips.set(other, flips.get(queue[i]) !== flip); queue.push(other);
+      }
+    }
+    // Keep the patch's dominant source orientation.
+    const invert = queue.filter(i => flips.get(i)).length > queue.length / 2;
+    for (const i of queue) if (flips.get(i) !== invert) faces[i].reverse();
+  }
+  const output = new Uint8Array(84 + faces.length * 50);
   const out = new DataView(output.buffer);
-  out.setUint32(80, reduced.length / 3, true);
-  reduced.forEach((index, i) => {
+  out.setUint32(80, faces.length, true);
+  faces.forEach((face, t) => face.forEach((index, corner) => {
     for (let k = 0; k < 3; k++) out.setFloat32(
-      84 + Math.floor(i / 3) * 50 + 12 + (i % 3) * 12 + k * 4, points[index * 3 + k], true);
-  });
-  return { bytes: output, sourceTriangles, error, method };
+      84 + t * 50 + 12 + corner * 12 + k * 4, points[index][k], true);
+  }));
+  return { bytes: output, sourceTriangles, method: "full" };
 }
 
 // Upstream visual STLs contain duplicate directed edges and disjoint inward shells.
