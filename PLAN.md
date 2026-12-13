@@ -142,7 +142,7 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 | Clearance on real arm geometry may be too slow | Measured: golf_simulation's 8-neighbour query is 47 µs (arm) and 263 µs (humanoid) on the host, inside the 20 ms period. |
 | Timing measured in a VM is not a guarantee | Say so in the README and video; show the mechanism and the contrast. |
 | VMs above 4 cores are untested | Benchmark at 2 and 4 in a VM; try a larger VM for 8, otherwise report 8 from the host and label it. |
-| Model licences (arm GPL-3.0, humanoid CERN-OHL-W-2.0) | Fetch meshes by script, never commit or serve them; the viewer fetches them from upstream. |
+| Model licences ([arm](https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE) and [humanoid](https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE) CERN-OHL-W-2.0) | Fetch meshes by script, never commit or serve them; the viewer fetches them from upstream. |
 | Host network setup is lost on reboot | Steps are in `SETUP.md`. |
 
 ## Already proven

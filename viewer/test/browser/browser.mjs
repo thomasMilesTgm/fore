@@ -1,0 +1,215 @@
+// Real-time Chrome regression tests. Requires local models, built WASM, fore-bridge and /opt/google/chrome/chrome.
+// Run from the repository root: node viewer/test/browser/browser.mjs
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+const port = 18551, debug = 18552;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+await mkdir('target', { recursive: true });
+const profile = await mkdtemp(resolve('target/fore-browser-test-'));
+const server = spawn('python3', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', resolve('viewer')],
+  { stdio: 'ignore' });
+const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader', `--remote-debugging-port=${debug}`,
+  `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+let ws, bridge, blockKernel = false;
+try {
+  for (let i = 0; i < 100; i++) {
+    try { await fetch(`http://127.0.0.1:${debug}/json/version`); break; }
+    catch { await sleep(100); }
+  }
+  const tab = await (await fetch(`http://127.0.0.1:${debug}/json/new?about:blank`,
+    { method: 'PUT' })).json();
+  ws = new WebSocket(tab.webSocketDebuggerUrl);
+  await new Promise(r => { ws.onopen = r; });
+  let sequence = 0;
+  const pending = new Map(), errors = [], requests = [];
+  ws.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.id) { pending.get(message.id)?.(message); pending.delete(message.id); }
+    if (message.method === 'Target.attachedToTarget') {
+      const sessionId = message.params.sessionId;
+      void (async () => {
+        await call('Network.enable', {}, sessionId);
+        if (blockKernel) await call('Network.setBlockedURLs', { urls: ['*.wasm.gz'] }, sessionId);
+        await call('Runtime.runIfWaitingForDebugger', {}, sessionId);
+      })();
+    }
+    if (message.method === 'Fetch.requestPaused') {
+      const bytes = Buffer.alloc(134);
+      bytes.writeUInt32LE(1, 80);
+      void call('Fetch.fulfillRequest', { requestId: message.params.requestId,
+        responseCode: 200, body: bytes.toString('base64') });
+    }
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params);
+    if (message.method === 'Network.requestWillBeSent') requests.push(message.params.request.url);
+  };
+  const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const timer = setTimeout(() => reject(Error(`${method} timed out`)), 30000);
+    pending.set(id, message => {
+      clearTimeout(timer);
+      message.error ? reject(message.error) : resolve(message.result);
+    });
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const evaluate = async expression => {
+    const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, replMode: true });
+    if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description);
+    return result.result.value;
+  };
+  await call('Runtime.enable'); await call('Page.enable'); await call('Network.enable');
+  await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  await call('Network.setBlockedURLs', { urls: ['https://*'] });
+  await call('Emulation.setDeviceMetricsOverride',
+    { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await call('Page.addScriptToEvaluateOnNewDocument',
+    { source: "localStorage.setItem('fore-viewer-intro-v1', 'seen')" });
+  await call('Page.navigate', { url: `http://127.0.0.1:${port}/?replay=recordings/demo.jsonl.gz` });
+  const shots = resolve(process.env.FORE_SCREENSHOT_DIR ?? 'target/meshes-shots');
+  await mkdir(shots, { recursive: true });
+  const screenshot = async name => {
+    const result = await call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(`${shots}/${name}.png`, Buffer.from(result.data, 'base64'));
+  };
+  let capsulesBeforeMeshes = false, sawProgress = false;
+  const start = Date.now();
+  while (!(await evaluate('document.documentElement.dataset.meshes === "ready"'))) {
+    sawProgress ||= await evaluate('document.querySelector("#mesh-note").textContent.includes("bytes received")');
+    capsulesBeforeMeshes ||= await evaluate('document.documentElement.dataset.drawn === "true"');
+    assert.ok(Date.now() - start < 120000, 'models finish loading');
+    await sleep(200);
+  }
+  assert.ok(capsulesBeforeMeshes, 'capsules draw before meshes finish');
+  assert.ok(sawProgress, 'download byte counters are visible during loading');
+  await evaluate('window.app = await import("./main.js");undefined');
+  assert.equal(await evaluate('app.stage.cinema.preloadKernel'), false);
+  assert.equal(await evaluate('(await import("./golf-mesh.js")).meshMetrics.meshes.length'), 34, 'golf worker converted each selected STL');
+  assert.equal(await evaluate('app.robots.list.every(r => !r.capsuleOnly)'), true, 'local meshes offline');
+  assert.equal(await evaluate('document.querySelector("#geometry-mode").value'), 'overlay');
+  assert.equal(await evaluate('(await import("./test/capsule-robot.mjs")).testCapsuleRobot()'), 9);
+  const twoFrames = 'await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
+  for (const mode of ['overlay', 'capsules', 'meshes']) {
+    await evaluate(`document.querySelector('#geometry-mode').value='${mode}';
+      document.querySelector('#geometry-mode').dispatchEvent(new Event('change'));${twoFrames}`);
+    assert.equal(await evaluate(`app.robots.list.every(r =>
+      r.root.visible === ${mode !== 'capsules'} && r.published.visible === ${mode === 'capsules'})`), true);
+  }
+  await evaluate('app.stage.renderer.domElement.focus();window.savedCamera=app.stage.cinema.camera.toJSON()');
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1' });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1' });
+  await evaluate(twoFrames);
+  assert.equal(await evaluate('document.querySelector("#view-title").textContent'), "arm-a1's view");
+  assert.deepEqual(await evaluate('app.stage.cinema.camera.toJSON()'), await evaluate('savedCamera'),
+    'robot shortcuts do not also change the Cinema camera');
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', code: 'KeyV' });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'v', code: 'KeyV' });
+  assert.equal(await evaluate('document.querySelector("#geometry-mode").value'), 'overlay');
+  await evaluate(`document.querySelector('#replay-play').click();
+    document.querySelector('#replay-time').value=60;
+    document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+  assert.ok((await evaluate('document.querySelector("#caption").textContent')).includes('Delay'));
+  await evaluate(`document.querySelectorAll('#robot-list button')[5].click();
+    document.querySelector('#follow').checked=true;
+    document.querySelector('#follow').dispatchEvent(new Event('change'));${twoFrames}`);
+  assert.notDeepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'),
+    await evaluate('savedCamera.target'), 'follow moves the Cinema camera');
+  await evaluate(`document.querySelector('#follow').checked=false;
+    document.querySelector('#follow').dispatchEvent(new Event('change'));
+    document.querySelector('#reset-view').click();${twoFrames}`);
+  assert.deepEqual(await evaluate('app.stage.cinema.camera.target.toArray()'), [0, 0.45, 0.1]);
+  await evaluate(`window.pickPoint = new (await import('./runtime.js')).THREE.Vector3(1.7, 0.35, 0)
+    .project(app.stage.camera).toArray();undefined`);
+  const point = await evaluate('pickPoint');
+  const click = { x: (point[0] + 1) * 800, y: (1 - point[1]) * 500, button: 'left' };
+  await call('Input.dispatchMouseEvent', { ...click, type: 'mousePressed', buttons: 1, clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { ...click, type: 'mouseReleased', buttons: 0, clickCount: 1 });
+  assert.equal(await evaluate('document.querySelector("#view-title").textContent'), "arm-b2's view");
+  await screenshot('selected-overlay');
+  const beforeOrbit = await evaluate('app.stage.cinema.camera.toJSON()');
+  await call('Input.dispatchMouseEvent',
+    { type: 'mousePressed', x: 800, y: 740, button: 'left', buttons: 1 });
+  await call('Input.dispatchMouseEvent',
+    { type: 'mouseMoved', x: 860, y: 760, button: 'left', buttons: 1 });
+  await call('Input.dispatchMouseEvent',
+    { type: 'mouseReleased', x: 860, y: 760, button: 'left', buttons: 0 });
+  await evaluate(twoFrames);
+  assert.notDeepEqual(await evaluate('app.stage.cinema.camera.toJSON()'), beforeOrbit, 'Cinema orbit');
+  // One degenerate STL must reject the whole arm model and retain its capsules.
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*rebot_arm*base_link.STL' }] });
+  const emptyOrigin = await evaluate('performance.timeOrigin');
+  await call('Page.reload', { ignoreCache: true });
+  const emptyStart = Date.now();
+  while (!await evaluate(`performance.timeOrigin !== ${emptyOrigin} && document.documentElement.dataset.meshes === "ready"`)) {
+    assert.ok(Date.now() - emptyStart < 120000, 'empty STL fallback finishes');
+    await sleep(100);
+  }
+  await evaluate('window.app=await import("./main.js");undefined');
+  await evaluate(twoFrames);
+  assert.deepEqual(await evaluate('app.robots.list.map(r => r.capsuleOnly)'),
+    [true, true, true, true, false]);
+  assert.equal(await evaluate('app.robots.list.filter(r => r.capsuleOnly).every(r => r.root.visible)'), true);
+  assert.equal(await evaluate('document.querySelector("#mesh-note").textContent'),
+    'rebot_arm: base_link.STL: Empty STL conversion · using published capsules');
+  await screenshot('empty-stl-capsules');
+  await call('Fetch.disable');
+  // Force both URDF sources to fail: the rendered fallback must still work in every mode.
+  await call('Network.setBlockedURLs', { urls: ['https://*', '*models/*'] });
+  await call('Page.reload', { ignoreCache: true });
+  await sleep(1000);
+  const fallbackStart = Date.now();
+  while (!(await evaluate('document.documentElement.dataset.meshes === "ready"'))) {
+    assert.ok(Date.now() - fallbackStart < 120000, 'fallback finishes');
+    await sleep(200);
+  }
+  await evaluate('window.app=await import("./main.js");undefined');
+  for (const mode of ['meshes', 'overlay', 'capsules']) {
+    await evaluate(`document.querySelector('#geometry-mode').value='${mode}';
+      document.querySelector('#geometry-mode').dispatchEvent(new Event('change'));${twoFrames}`);
+    assert.equal(await evaluate('app.robots.list.every(r => r.capsuleOnly && r.root.visible)'), true);
+  }
+  await screenshot('fetch-failed-capsules');
+  assert.equal(await evaluate('document.querySelector("#mesh-note").hidden'), false);
+  assert.deepEqual(errors, []);
+  // A missing generated kernel must leave a working capsule view too.
+  blockKernel = true;
+  const previousOrigin = await evaluate('performance.timeOrigin');
+  await call('Network.setBlockedURLs', { urls: ['https://*'] });
+  await call('Page.reload', { ignoreCache: true });
+  const kernelFailureStart = Date.now();
+  while (!await evaluate(`performance.timeOrigin !== ${previousOrigin} && document.documentElement.dataset.meshes === "ready"`)) {
+    assert.ok(Date.now() - kernelFailureStart < 120000, 'kernel failure finishes');
+    await sleep(100);
+  }
+  await evaluate('window.app=await import("./main.js");undefined');
+  assert.equal(await evaluate('app.robots.list.every(r => r.capsuleOnly)'), true);
+  assert.equal(await evaluate('document.querySelector("#mesh-note").hidden'), false);
+  assert.match(await evaluate('document.querySelector("#mesh-note").textContent'),
+    /rebot_arm: .*WASM unavailable: Download 127\.0\.0\.1:18551/);
+  assert.deepEqual(errors, []);
+  blockKernel = false;
+  bridge = spawn(resolve('target/debug/fore-bridge'), ['--simulate', '--port', '18553'],
+    { stdio: 'ignore' });
+  await call('Network.setBlockedURLs', { urls: ['https://*'] });
+  await call('Page.navigate', { url: `http://127.0.0.1:${port}/?ws=ws://127.0.0.1:18553&select=1` });
+  const liveStart = Date.now();
+  while (!await evaluate('document.documentElement.dataset.state === "live" && document.documentElement.dataset.meshes === "ready"')) {
+    assert.ok(Date.now() - liveStart < 120000, 'live bridge finishes loading');
+    await sleep(100);
+  }
+  await evaluate('window.app=await import("./main.js");undefined');
+  assert.equal(await evaluate('app.robots.list.every(r=>!r.capsuleOnly)'), true, 'live local meshes');
+  assert.equal(await evaluate('document.querySelector("#delay").disabled'), false, 'live delay control');
+  await screenshot('live-local-models');
+  assert.deepEqual(errors, []);
+  console.log('browser: replay, 9 capsule assertions, controls, captions, empty STL, mesh/kernel fallback and live local meshes passed');
+} finally {
+  ws?.close();
+  for (const process of [chrome, server, bridge].filter(Boolean)) {
+    process.kill('SIGTERM');
+    await new Promise(r => process.exitCode === null && process.signalCode === null ? process.once('exit', r) : r());
+  }
+  await rm(profile, { recursive: true, force: true });
+}

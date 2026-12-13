@@ -4,7 +4,8 @@
 //   ws=ws://host:port   the bridge's WebSocket (default: port 8124 on the page's host)
 //   select=arm-a1       start in that robot's view, by name or id
 //   delay=120           set the selected robot's injected delay, in milliseconds, on connecting
-//   twins, follow       start with "Published capsules" or "Follow selected" on
+//   geometry=meshes|overlay|capsules  how to draw robots (twins aliases overlay)
+//   follow              start with "Follow selected" on
 //   cam=x,y,z,tx,ty,tz  camera position and target, in three.js coordinates (Y up)
 //
 // For scripts that drive the page: <html data-state> is loading, connecting, waiting, live,
@@ -14,6 +15,7 @@ import * as THREE from "three";
 import { Capsules, Fog, TWIN_COLOR, ageColor } from "./cones.js";
 import { playRecording } from "./replay.js";
 import { connect } from "./connection.js";
+import { meshMetrics, downloadProgress } from "./golf-mesh.js";
 import { Robots, loadModels } from "./robots.js";
 import { createStage } from "./scene.js";
 import { Labels, createUi } from "./ui.js";
@@ -38,19 +40,19 @@ const url = params.get("ws") ?? `ws://${location.hostname || "localhost"}:${DEFA
 
 const scratchColor = new THREE.Color();
 const ui = createUi(
-  { onSelect: select, onDelay: sendDelay, onFollow: (on) => { following = on; }, onTwins: (on) => { showTwins = on; }, onReset: () => stage.resetView() },
+  { onSelect: select, onDelay: sendDelay, onFollow: (on) => { following = on; }, onMode: (mode) => { robots.mode = mode; }, onReset: () => stage.resetView() },
   (ms) => `#${ageColor(ms, scratchColor).getHexString()}`,
 );
 
 let stage;
 try {
-  stage = createStage(document.getElementById("scene"));
+  stage = createStage();
 } catch (error) {
   ui.setLink("failed", "No 3D");
   ui.setNotice({ title: "This browser could not start WebGL", lines: [String(error.message ?? error), "The viewer needs WebGL 2. Try a current Chrome, Firefox or Safari with hardware acceleration on."] });
   throw error;
 }
-if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) stage.controls.enableDamping = false;
+if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) stage.cinema.motionSmoothing = "none";
 if (params.has("cam")) {
   const c = params.get("cam").split(",").map(Number);
   if (c.length === 6 && c.every(Number.isFinite)) stage.resetView({ position: c.slice(0, 3), target: c.slice(3) });
@@ -72,10 +74,11 @@ let framesSeen = 0;
 let selected = null;
 let everClosed = false;
 let following = params.has("follow");
-let showTwins = params.has("twins");
+const geometryMode = params.get("geometry") ?? "overlay";
+robots.mode = ["meshes", "overlay", "capsules"].includes(geometryMode) ? geometryMode : "meshes";
 let delayPending = params.has("delay") ? Number(params.get("delay")) : null;
 document.getElementById("follow").checked = following;
-document.getElementById("twins").checked = showTwins;
+document.getElementById("geometry-mode").value = robots.mode;
 
 let recorded = false;
 let replayAlpha = 0;
@@ -183,15 +186,38 @@ if (replayUrl) {
 // Loads the meshes a scene needs and builds its robots. Only the models can fail here.
 async function build(scene) {
   // Published capsules can be drawn while the optional meshes are still loading.
+  delete root.dataset.meshes;
   robots.reset(scene.robots, templates);
   built = true;
   ui.setNotice({ title: "Loading the robot models…" });
   const missing = Object.keys(scene.models ?? {}).filter((name) => !templates.has(name));
-  for (const [name, template] of await loadModels(missing)) templates.set(name, template);
+  const note = document.getElementById("mesh-note");
+  note.hidden = false;
+  note.textContent = "Loading robot meshes · published capsules remain visible";
+  const showProgress = () => {
+    note.textContent = `Loading · WASM ${downloadProgress.wasm.toLocaleString()} bytes received`
+      + ` · meshes ${downloadProgress.meshes.toLocaleString()} bytes received`
+      + ' · preparing models; published capsules remain visible';
+  };
+  window.addEventListener('mesh-progress', showProgress);
+  showProgress();
+  const failures = new Map();
+  await loadModels(missing, (name, template) => {
+    templates.set(name, template);
+    if (scene !== hello || replayFailed) return;
+    robots.reset(scene.robots, templates);
+    requestAnimationFrame(() => { meshMetrics.firstVisibleMs ??= performance.now(); });
+  }, (name, error) => failures.set(name, error.message));
+  window.removeEventListener('mesh-progress', showProgress);
   if (scene !== hello || replayFailed) return;
   robots.reset(scene.robots, templates);
-  document.getElementById("mesh-note").hidden = !robots.list.some(r => r.capsuleOnly);
+  const unavailable = [...new Set(robots.list.filter(r => r.capsuleOnly).map(r => r.model))];
+  note.hidden = unavailable.length === 0;
+  note.textContent = unavailable.map(name =>
+    `${name}: ${failures.get(name) ?? 'Meshes unavailable'} · using published capsules`).join('; ');
+  requestAnimationFrame(() => { meshMetrics.allReadyMs = performance.now(); });
   built = true;
+  root.dataset.meshes = "ready";
   ui.setNotice(null);
 }
 
@@ -266,20 +292,20 @@ function draw(now, dt) {
     litCells.clear();
     for (const robot of robots.list) {
       if (!robot.heard) continue;
+      const twin = robots.mode === "overlay" && !robot.capsuleOnly && to.twinsById.get(robot.id);
+      if (twin) drawCapsules(twin, from.twinsById.get(robot.id), t, TWIN_COLOR, TWIN_ALPHA);
       if (selected === null || robot.id === selected) {
         robots.dress(robot, selected === null ? "solid" : "self");
         if (robot.id === selected) {
           for (const cell of to.truthById.get(robot.id)?.members ?? []) litCells.add(cell);
           stage.mark(robot.x, robot.y);
         }
-        const twin = showTwins && to.twinsById.get(robot.id);
-        if (twin) drawCapsules(twin, from.twinsById.get(robot.id), t, TWIN_COLOR, TWIN_ALPHA);
         continue;
       }
       const held = view?.byId.get(robot.id);
       if (held?.bounded && held.capsules.length > 0) {
         robots.dress(robot, "ghost");
-        drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
+        if (robots.mode !== "meshes") drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
       } else {
         robots.dress(robot, "faint");
         fog.add(robot.x, robot.y, robot.height);
@@ -302,12 +328,11 @@ function draw(now, dt) {
   }
   capsules.end();
   fog.end();
-  stage.controls.update();
-  stage.renderer.render(stage.scene, stage.camera);
+  stage.cinema.redraw();
 }
 
 // Clicking a robot selects it.
-const canvas = stage.renderer.domElement;
+const canvas = document.getElementById("scene");
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let pressedAt = null;
@@ -316,19 +341,19 @@ function robotUnder(event) {
   raycaster.setFromCamera(pointer, stage.camera);
   return robots.pick(raycaster);
 }
-canvas.addEventListener("pointerdown", (event) => { pressedAt = [event.clientX, event.clientY]; });
+canvas.addEventListener("pointerdown", (event) => { pressedAt = [event.clientX, event.clientY]; }, true);
 canvas.addEventListener("pointerup", (event) => {
   if (!pressedAt || Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > CLICK_SLOP) return;
   const id = robotUnder(event);
   if (id !== null) select(id);
-});
+}, true);
 canvas.addEventListener("pointermove", (event) => {
   if (event.buttons === 0) canvas.classList.toggle("pick", robotUnder(event) !== null);
 });
 
 let last = performance.now();
 let failed = false;
-stage.renderer.setAnimationLoop(() => {
+function animate() {
   const now = performance.now();
   try {
     draw(now, (now - last) / 1000);
@@ -342,4 +367,9 @@ stage.renderer.setAnimationLoop(() => {
     failed = true;
   }
   last = now;
-});
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// Browser integration tests inspect the renderer and robot state through module exports.
+export { stage, robots };

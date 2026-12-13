@@ -143,6 +143,7 @@ tr.fog td { color: var(--muted); }
   text-shadow: 0 2px 6px var(--floor); }
 #intro { color: var(--ink); background: #121915; border: 1px solid var(--line);
   border-radius: 10px; padding: 24px; width: min(520px, calc(100% - 32px)); }
+#intro a { color: var(--accent); }
 #intro::backdrop { background: rgba(0, 0, 0, 0.35); }
 #intro h2 { font: 600 1.4rem var(--display); color: var(--ink); text-transform: none;
   letter-spacing: 0; }

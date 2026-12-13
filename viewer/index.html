@@ -9,7 +9,7 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "./vendor/three/build/three.module.js",
+    "three": "./three.js",
     "three/examples/jsm/": "./vendor/three/examples/jsm/",
     "urdf-loader": "./vendor/urdf-loader/src/URDFLoader.js"
   }
@@ -30,7 +30,7 @@
 </script>
 </head>
 <body>
-<canvas id="scene" role="img" aria-label="3D view of the robots, their cells and the cones their neighbors hold for them"></canvas>
+<div id="scene" role="img" aria-label="3D view of the robots, their cells and the cones their neighbors hold for them"></div>
 <div id="labels" aria-hidden="true"></div>
 <p id="caption"></p>
 <dialog id="intro" aria-labelledby="intro-title">
@@ -38,7 +38,18 @@
   <ul>
     <li>Every robot owns its own twin and shares with neighbours. No central coordinator.</li>
     <li>Select a robot to see its view: older news makes wider cones; unheard robots are fog.</li>
-    <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the failure count, delay and the humanoid’s hand-over between cells.</li>
+    <li><span id="intro-check">The bridge checks the claim as ground truth arrives.</span> Watch the violation count, delay and the humanoid’s hand-over between cells.</li>
+  </ul>
+  <h3>Credits</h3>
+  <p><a href="https://github.com/thomasMilesTgm/DesignOnce/tree/9798e36b8a101e2a6dfa9b11adf74aa9f1098850">Cinema JS + golf_js</a>
+    by Admix · <a href="vendor/cinema-js/LICENSE-golf-MIT.txt">MIT</a> or
+    <a href="vendor/cinema-js/LICENSE-golf-APACHE.txt">Apache-2.0</a>.</p>
+  <p>Robot models are fetched from their projects and keep their own licences:</p>
+  <ul>
+    <li><a href="https://github.com/Seeed-Projects/reBot-DevArm">reBot-DevArm</a> ·
+      <a href="https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE">CERN-OHL-W-2.0</a></li>
+    <li><a href="https://github.com/Roboparty/roboto_origin">roboto_origin</a> ·
+      <a href="https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE">CERN-OHL-W-2.0</a></li>
   </ul>
   <form method="dialog"><button id="intro-dismiss" autofocus>Explore the twins</button></form>
 </dialog>
@@ -47,7 +58,7 @@
   <header class="panel" id="title">
     <h1>Fore!</h1>
     <p>Every robot owns its twin. No central coordinator.</p>
-    <p id="mesh-note" class="hint" hidden>Meshes unavailable · showing published capsules.</p>
+    <p id="mesh-note" role="status" class="hint" hidden>Meshes unavailable · showing published capsules.</p>
     <p id="link"><span class="dot" id="link-dot"></span><span id="link-text">Loading</span></p>
   </header>
 
@@ -85,7 +96,7 @@
       <div><dt title="A cone starts robot-sized; a small margin is expected.">Smallest cap margin</dt><dd class="num" id="margin">–</dd></div>
       <div><dt title="A held state was not heard by the bridge, or truth predates it. Unbounded beliefs are not tested.">Not checkable</dt><dd class="num" id="unchecked">–</dd></div>
     </dl>
-    <p class="hint" id="claim-note">Failed link displacement certificates do not prove geometry escaped. Only states appearing in a view are checked; states held between views can be missed.</p>
+    <p class="hint" id="claim-note">Link checks outside the robot-clock cap cone, not incidents. Only states appearing in a view are checked; states held between views can be missed.</p>
     <p class="hint">Cap check · clock bounds: <span id="cap-bounds">–</span></p>
     <p class="hint">Belief check · 2 ms transit assumption: <span id="belief">–</span></p>
     </details>
@@ -125,7 +136,12 @@
   <button type="button" id="reset-view">Reset view</button>
   <button type="button" id="show-intro">What am I looking at?</button>
   <label><input type="checkbox" id="follow"> Follow selected</label>
-  <label><input type="checkbox" id="twins"> Published capsules</label>
+  <label>Geometry <select id="geometry-mode" aria-keyshortcuts="v">
+    <option value="meshes">Meshes</option>
+    <option value="overlay">Meshes + claim overlay</option>
+    <option value="capsules">Capsules only</option>
+  </select> <kbd>V</kbd></label>
+  <span title="The overlay shows what the claim is checked against">Enclosures + cones</span>
   <span class="num" id="stats"></span>
 </div>
 

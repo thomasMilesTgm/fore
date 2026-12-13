@@ -1,1 +1,11 @@
-{"private":true,"type":"module"}
+{
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "linkedom": "0.18.12",
+    "three": "0.180.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.mjs"
+  }
+}
