@@ -36,7 +36,7 @@ cargo qnx-x86          # alias for: cargo build --target x86_64-pc-qnx
 Output goes to `target/x86_64-pc-qnx/`. Add `--release` for optimized, stripped binaries.
 `cargo qnx-arm` builds for `aarch64-unknown-qnx` in the same way.
 
-The tests run on the host: `cargo test`.
+The tests run on the host and need the robot models: run `scripts/fetch-models`, then `cargo test`.
 
 ## 3. Set up the VM network (once per host boot)
 
@@ -92,8 +92,9 @@ done
 
 scripts/vm ip node1             # its address
 scripts/vm ssh node1 uname -a
-scripts/vm stop node1
 ```
+
+Leave both nodes running for the next steps. `scripts/vm stop <node>` shuts one down when you are finished.
 
 The first `create` also makes `vms/id_ed25519`, the key used to log in to the nodes. A node's
 console is written to `vms/<node>/output/qemu.out`. If `start` or `wait` fails, check that the
@@ -224,5 +225,5 @@ not a reconstructed ground-truth mesh. Cones, fog and recorded claim counts rema
 The Pages workflow deploys `viewer/`, including `vendor/` and `recordings/`, excluding the models
 symlink. Once Pages is enabled, a push to main publishes it. Hosted pages default to
 `recordings/demo.jsonl.gz`; local pages default to the bridge. Asset paths work under `/fore/`.
-An explicit `?replay=recordings/other.jsonl.gz` selects another recording. Hosted model fetching
-uses one switch, `HOSTED_MESHES` in `viewer/robots.js`, off by default. No upstream URL is configured.
+An explicit `?replay=recordings/other.jsonl.gz` selects another recording. Model files are never served by Pages: the viewer tries `models/` first, then fetches them from the
+upstream repositories at the commits pinned in `viewer/model-sources.js`.

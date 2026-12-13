@@ -1,210 +1,150 @@
 # Fore! /fɔː/
 
-> _a warning shout used by players to alert others who may be in the path of an errant golf ball_
->
-> > Or in this case, a system allowing robots to use a
-> > [`golf`](https://github.com/designonce/DesignOnce) digital twin that other robots can be alerted
-> > to (get it?).
+`fore` is a distributed digital twin for robots on QNX 8.0. Each robot owns its twin and
+shares it with nearby robots, without a central coordinator.
 
-`fore` is a distributed digital twin for networked robots, with no central coordinator. Every robot
-owns its own twin and shares it with whoever is nearby.
+The claim: **a robot is always inside the space its neighbors think it could be in**, under
+stated geometry, speed and clock assumptions. The demo checks sampled poses; it is not a safety
+certification or a proof of continuous containment.
 
-It makes one promise: **a robot is always inside the space its neighbors think it could be in.**
+**[Open the live viewer](https://thomasmilestgm.github.io/fore/)** — it replays a recorded QNX run.
+Select a robot to see its neighbors' possible positions. During the injected receive delay,
+older information grows larger cones and the controller slows or holds position.
 
-<!-- TODO: demo clip and video link -->
+[![Arm-a1’s view at 35 seconds, with green neighbor cones and robot meshes](docs/images/viewer-neighbours.png)](https://thomasmilestgm.github.io/fore/)
 
-## The problem
-
-Robots sharing a space usually rely on one central system that knows where everything is. That
-system is a bottleneck and a single point of failure, and it gets harder to keep up with every robot
-you add.
-
-`fore` gets rid of it. Robots tell each other directly, and only the robots that need to know.
+Viewer capture at 35 s, before the injected delay, with arm-a1 selected and Visual + claim
+overlay. Green cones surround its neighbors. Robot models and renderer are credited below;
+this is a rendered still, not redistributed mesh data.
 
 ## How it works
 
-Each robot knows three things about itself:
+A robot publishes joint positions, base pose and a model hash. Its neighbors reconstruct the
+geometry with `golf_simulation` and grow it by each link's speed bound times the age of the sample.
+A late publication makes the cone larger, never younger. Multicast subscriptions follow spatial
+cells, so robots exchange states where their reach overlaps.
 
-- where it is, as well as its sensors allow,
-- where it _plans to be_ a moment from now,
-- where it _could be_ a moment from now: everywhere it can physically reach in that time.
+| Piece | Job |
+| --- | --- |
+| `fore-robot` | Simulated robot and controller; sends joints and asks whether its plan is clear. |
+| `fored` | QNX twin daemon; publishes states, tracks neighbors and answers clearance queries. |
+| `fore-bridge` | Host observer; checks sampled ground truth and records frames for the viewer. |
+| `viewer/` | Shows meshes, held states, cones and recorded check results. |
 
-Robots query the network for a region of physical space, typically the space right around
-themselves. From each robot's perspective this looks like a "fog of war" view of the whole network:
-other robots appear from the fog whenever they are, or could be, inside that region.
+The bridge is demo instrumentation, not a coordinator. Robots do not depend on it.
+Unknown models, unbounded ages or a missing query reply make the controller hold position.
+[Design and assumptions](docs/design.md) · [Wire protocol](docs/wire.md)
 
-How sharp is that view?
+## QNX mechanisms
 
-- A robot's twin of itself is as accurate as its sensors.
-- Its twin of a neighbor is only as fresh as the last update it received. Call that age `dt`.
-- So a neighbor is never a single pose. It is a cone of everywhere that neighbor could have reached
-  in `dt`.
+QNX controls when the twin samples, publishes and answers its controller. Bounded sample age is
+what turns a speed bound into a useful spatial bound. Network delay still enlarges the cone.
 
-Wired robots in a manufacturing cell have a tiny `dt` and a tight cone. A humanoid walking through
-on wireless has a bigger `dt` and a bigger cone. The view gets less precise, but it is never wrong.
+| Mechanism | Use in fore | Source: file and function/type |
+| --- | --- | --- |
+| Monotonic timer pulses, absolute deadlines | Wake periodic work; count missed periods from elapsed time and drain queued pulses. | [src/rt/qnx.rs](src/rt/qnx.rs): `Timer::start`, `Timer::wait`, `Timer::receive_tick` |
+| `SCHED_FIFO` priorities | Keep publishing above background work; the query server inherits the caller's priority. | [src/rt.rs](src/rt.rs): `set_fifo_priority`, `Priority`; [src/bin/fored.rs](src/bin/fored.rs): `publish`, `serve` |
+| `ThreadCtl(_NTO_TCTL_RUNMASK)` | Pin the publishing thread to its assigned core. | [src/rt/qnx.rs](src/rt/qnx.rs): `pin_to_cpu` |
+| Private pulse channel and side connection | Deliver timer events without using a file-descriptor connection id. | [src/rt/qnx.rs](src/rt/qnx.rs): `Channel::create`, `Connection::attach` |
+| `name_attach` / `name_open`, `MsgSend` / `MsgReceive` / `MsgReply` | Find the local twin by name and serve synchronous clearance requests with priority inheritance. | [src/local/qnx.rs](src/local/qnx.rs): `Server::bind`, `Client::connect`, both `exchange` methods |
+| `TimerTimeout` on send and reply | Release a controller whose twin does not answer; retries retain the original deadline. | [src/local/qnx.rs](src/local/qnx.rs): `Client::exchange` |
+| Explicit channel without `_NTO_CHF_UNBLOCK` | Let the kernel enforce the timeout without waiting for the server's permission. | [src/local/qnx.rs](src/local/qnx.rs): `Server::bind` |
+| Disconnect pulses | Detach server-side connections when clients close or die. | [src/local/qnx.rs](src/local/qnx.rs): `heed` |
+| Multicast UDP and loopback sockets | Share cell states, join relevant groups and receive the local joint bus. Portable sockets, also run on QNX. | [src/net.rs](src/net.rs): `listener`, `sender`, `loopback_listener`, `send_multicast_by` |
+| SDP kernel ABI declarations | Supply missing timer/name-service calls and QNX's receive-id width and timer layout. | [src/qnx_sys.rs](src/qnx_sys.rs): `MsgReceive`, `MsgReply`, `Rcvid`, `Itimerspec` |
 
-This is also why it scales: a robot only talks to robots whose cones could reach the space it cares
-about. The cost depends on how crowded its neighborhood is, not on the size of the fleet.
+Fore relies on QNX's default nominal **1 ms clock tick** and accepts whole-millisecond periods;
+it does not change `ClockPeriod`. See [clock configuration](docs/design.md#publishing-on-qnx).
 
-Robots publish joint positions, base pose and a SHA-256 model id in wire version 2. Every daemon
-loads both demo models and reconstructs neighbour bounds once on receipt. The hash covers the exact
-URDF bytes, every referenced mesh, geometry tables, speed caps and the golf_simulation revision;
-an unknown id is counted as `unknown_model` and the
-controller holds position until a known model and usable clock bound arrive. Version 1 is refused.
-Arm states are 140 bytes (formerly 428), humanoid states
-260 bytes (formerly 996), including the FORE header and the controller's plan fields. Views
-reference held states by robot and sequence. The bridge still sends capsules to the browser, so
-viewer frames keep the capsule arrays. The included recording uses golf displacement checks.
-`golf_simulation` does the robot geometry, clearance and claim check. The bridge compares
-golf’s certified per-link displacement with each link’s speed bound times age. This certifies
-sampled poses under the model, speed and clock assumptions; it does not check continuous motion.
-A “certificate failed” result does not prove geometry escaped: the displacement bound may be
-conservative. Legacy recordings retain their capsule-check wording and original results.
-[The protocol](docs/design.md#model-identity-and-receiver-requirements)
-specifies the hash and required receiver models.
+## Measured results
 
-## Why QNX
+All figures below are observations, not worst-case bounds. Methods and conditions are in
+[measurements](docs/measurements.md).
 
-The promise is only as good as its timing.
+| Evidence | Result |
+| --- | --- |
+| [Hosted recording](docs/measurements.md#hosted-golf-demo-recording-13-december-2026): five robots, two QNX VMs, 116.75 s | 2,598,978 link claim checks; zero certificate failures, 2,323 cap-uncertain checks and 24 unchecked samples. |
+| [Scheduling under load](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026): 1 kHz loop, priority 50 | Mean absolute interval error 4.9 µs, p99 15.6 µs; at the load's priority, mean 6,614.9 µs. |
+| [Native messages and timeout](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026) | Priority-40 client served at 40; mean round trip 4.1 µs. A 5 ms timeout returned after 5.29 ms against a stalled server. |
 
-- QNX bounds the robot's side: when it samples, plans and publishes.
-- The network bounds the link.
-- `fore` turns those two bounds into the size of the cone.
+**QNX golf compute sizing, 13 December 2026**, on node1 (four-core QNX 8.0 VM):
+publish at 50 Hz and query at 100 Hz against eight same-model neighbors.
 
-Ages are counted from the moment a robot sampled its joints, so a late publish never makes a cone
-too small. It makes it bigger, and robots stop more often than they need to. A real-time OS keeps
-publishing on time, so the cones stay tight enough to be useful.
+| Robot | Links | Publish mean / p99 µs | Query mean / p99 µs | Mean core share | Robots on 1 / 2 CPUs |
+| --- | --- | --- | --- | --- | --- |
+| reBot arm | 10 | 0.3 / 0.5 | 45.0 / 50.7 | 0.45% | 78 / 168 |
+| Humanoid | 24 | 0.3 / 0.3 | 255.8 / 323.5 | 2.56% | 16 / 30 |
 
-What `fore` uses QNX for:
+Fleet figures are bracketed trial results with no missed periods and at most 50% of each
+10 ms period spent in work. They exclude networking, IPC and concurrent ingestion;
+mean core share is not a schedulability guarantee.
+[Method, samples and capacity brackets](docs/measurements.md#qnx-golf-compute-sizing-13-december-2026).
 
-- **Timer pulses at a fixed priority.** Each robot's twin publishes every 20 ms from a thread at
-  `SCHED_FIFO` priority 50, kept on one CPU and woken by a timer pulse. A late wake-up is
-  counted against the timer's deadlines, not hidden. [`src/rt/qnx.rs`](src/rt/qnx.rs)
-- **Native message passing.** The robot's controller asks its twin "is my planned motion clear?"
-  with `MsgSend` on a named channel. The twin answers at the controller's priority, inherited
-  through the message. A twin that does not answer within 5 ms releases the controller, and the
-  robot holds position.
-  [`src/local/qnx.rs`](src/local/qnx.rs)
-- **Kernel declarations Rust's `libc` lacks or gets wrong for QNX 8.0**, written from the SDP
-  headers, each with the header it comes from. [`src/qnx_sys.rs`](src/qnx_sys.rs)
+## Build, run and replay
 
-Which thread does what, and at what priority, is in [`src/bin/fored.rs`](src/bin/fored.rs).
+Use an x86_64 Linux host, **QNX SDP 8.0**, QEMU and Rust **nightly** with `rust-src`.
+The QNX target is **`x86_64-pc-qnx`**, linked by SDP's `qcc`.
+[rust-toolchain.toml](rust-toolchain.toml) selects nightly;
+[.cargo/config.toml](.cargo/config.toml) enables `-Zbuild-std` for `std` and `panic_abort`.
 
-## Adopting it
+After loading your SDP environment and creating the two nodes as described in [SETUP.md](SETUP.md):
 
-A robot vendor does not have to port their control stack to QNX. There are three ways in:
+```bash
+cargo qnx-x86 --release
+scripts/fetch-models
+scripts/demo push
+scripts/demo start five
+scripts/viewer
+# When finished:
+scripts/demo stop
+```
 
-- **Companion computer.** A small QNX box in the cabinet, listening to the joint states the main
-  controller already produces. Where the robot is, plus its speed limits, is enough to work out
-  where it could be, so this works with an unmodified robot.
-- **Spare cores.** If the robot already runs QNX, `fore` runs on a few cores set aside for it.
-- **Same chip.** The QNX Hypervisor keeps the existing Linux stack as a guest, with `fore` running
-  natively beside it.
+For live viewing, `scripts/viewer` fetches models and builds the host bridge with
+`cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
+a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.
 
-Adoption can also be staged: observe only, then wire in a slow-down or stop signal, then share plans
-for tighter cones.
-
-Earlier compute-only sizing with version 1 capsule publishing, measured on a QNX VM (4 cores,
-real-time priorities granted).
-Each robot publishes at 50 Hz and asks for clearance at 100 Hz against 8 neighbors, and a core
-counts as full at half load:
-
-| Robot | Capsules | Publish | Clearance query | Robots per core |
-| --- | --- | --- | --- | --- |
-| reBot arm | 10 | 1.4 µs | 30 µs | about 144 |
-| Humanoid | 24 | 2.6 µs | 175 µs | about 28 |
-
-That is compute only: network and message-passing time are not in it. The query dominates, and it
-grows with the number of neighbors, not the size of the fleet. `examples/sizing.rs` produces this
-table.
-
-## Try it
-
-New to QNX? Start with [Rust on QNX 8.0 in QEMU](docs/tutorial/part-1-rust-on-qnx.md).
-The codelab covers Rust, VM networking, timer pulses and native message passing.
-
-`fore` targets QNX OS 8.0 on x86_64, running in QEMU. See [SETUP.md](SETUP.md) for build and run
-instructions.
-
-Play the demo with Python 3 (capsules work without a WASM build):
+Replay locally with Python 3, without QNX or a Rust build:
 
 ```bash
 scripts/viewer --replay viewer/recordings/demo.jsonl.gz
 ```
 
-Open the printed URL. The included demo records five robots on two QNX VMs: 116.75 seconds
-at 20 Hz, in a 5.56 MB gzip file (5,560,331 bytes). It reports zero certificate failures in
-2,598,978 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. The page draws published capsules immediately, then loads the pinned robot meshes from upstream.
-No QNX, Rust or bridge is needed. A failed model download keeps its capsules and displays a notice.
+Open the printed URL. Replay has pause, seek and speed controls. Choose **Visual + claim overlay**
+to see collision geometry, published enclosures and the selected robot's neighbor cones.
+The browser displays recorded results; it does not run the claim checker. Models load from pinned
+upstream sources, with capsules as the fallback. A fresh checkout has no generated WASM, so it
+shows capsules only: run [`scripts/build-viewer-vendor`](scripts/build-viewer-vendor) first (Rust
+1.99.1 with `wasm32-unknown-unknown`) to see the robot assemblies and collision overlay locally, or
+use the [hosted viewer](https://thomasmilestgm.github.io/fore/). See [viewer details](docs/viewer-meshes.md).
 
-The geometry selector (or **V**) offers Visual, Visual + claim overlay, Collision and Capsules.
-The default overlay shows translucent collision geometry, golf's published enclosures and the
-selected robot's neighbour cones: **what the claim is checked against**. Captions and results
-come from the recording. The browser does not check the claim.
-
-`golf_js.Robot.from_urdf` imports both visual and collision meshes once per model on the main
-thread. Each robot instance loads its Cinema assemblies once. Golf computes independent and mimic
-joint motion; the viewer maps frame joint names and converts radians/metres to degrees/millimetres.
-Cinema's `setPlacements` moves every body occurrence belonging to each link. Its native Assembly
-panel shows robots and nested links; selecting a row highlights the geometry. Fore's 0–9 robot
-shortcuts still work. Published capsules remain visible while loading or after any model/pose
-failure, with the reason shown.
-
-Pages serves no robot assets. Models come from `raw.githubusercontent.com` at the exact revisions
-in `scripts/fetch-models`; a local viewer tries `models/` first. Both geometry layers are loaded,
-including every referenced mesh. See [viewer measurements](docs/viewer-meshes.md) for bytes,
-software-rendering performance and the Rust placement comparison.
-
-Build both first-party libraries with `scripts/build-viewer-vendor`. Install Rust 1.99.1 with
-`wasm32-unknown-unknown`, or set `FORE_WASM_TOOLCHAIN`. The single revision variable is
-`FORE_DESIGNONCE_REVISION` in that script; it names a commit on the `golf-sim-robots` branch of
-[thomasMilesTgm/DesignOnce](https://github.com/thomasMilesTgm/DesignOnce). The script downloads that
-revision's archive and builds under `target/`. To build from a local jj checkout at the same
-revision instead, set `FORE_DESIGNONCE_SOURCE` to its path; the script checks the revision and
-copies the sources before building, so the checkout is never modified.
-
-WASM is generated, not committed. The build uses size optimization and preserves the required
-`wasm-opt --strip-target-features` step before wasm-bindgen. The viewer downloads explicit gzip
-WASM and decompresses it, so compressed delivery works on a plain static server. `--wasm-only`
-rebuilds only that package and requires no npm.
-
-Run `npm ci --prefix viewer --cache target/npm-cache`, then `npm test --prefix viewer`.
-`node viewer/test/browser/browser.mjs` checks assemblies, controls, replay, fallback and the live
-bridge. It needs fetched models, built vendor assets and
-`cargo build --features bridge --bin fore-bridge`.
-`node viewer/test/browser/benchmark.mjs` measures cold upstream loads and captures screenshots;
-`FORE_SCREENSHOT_DIR` selects their directory. Both use `/opt/google/chrome/chrome` with
-SwiftShader software rendering. The placement comparison is:
-
-```sh
-cargo build --features bridge --example viewer_placements
-node viewer/test/browser/placements.mjs
-```
-
-Hosted preview (available once Pages is enabled):
-[Try Fore!](https://thomasmilestgm.github.io/fore/).
+Tutorial: [Part 1: Rust on QNX 8.0 in QEMU](docs/tutorial/part-1-rust-on-qnx.md).
+See [SETUP.md](SETUP.md) to run the network and viewer.
 
 ## What's real and what isn't
 
-- The robots are simulated, and the QNX nodes are QEMU VMs, not hardware.
-- Timing measured inside a VM shows the mechanism working. Hard numbers need real hardware.
-- The humanoid's walking is kinematic playback, not a balance controller.
+- QNX runs the daemons and controllers in QEMU VMs. The robots are simulated; humanoid walking
+  is kinematic playback, not a balance controller.
+- VM timing demonstrates the mechanisms, not a hardware timing guarantee.
+- Checks cover sampled poses of held states visible to the bridge, not all states or motion
+  between samples. Passes depend on model geometry, enforced speed caps and clock bounds.
+- A failed displacement certificate can reflect a conservative bound; it does not alone prove
+  that geometry escaped. The separate belief check also assumes bounded transit differences.
+- The viewer's rounded, capped display geometry is not a containment certificate.
+  See [the claim check](docs/design.md#the-claim-check).
 
-**Status: work in progress.** Five robots run on two QNX VMs: two cells of two arms, and a humanoid
-that walks between them and hands over from one cell to the other. A bridge on the host checks the
-promise on every ground-truth sample and feeds the viewer.
+## Credits and licences
 
-## Credits
+- [DesignOnce](https://github.com/designonce/DesignOnce): `golf`, `golf_simulation`, `golf_js`
+  and Cinema JS, **MIT OR Apache-2.0**. Fore uses the
+  [`golf-sim-robots` fork branch](https://github.com/thomasMilesTgm/DesignOnce/tree/golf-sim-robots),
+  pinned in [Cargo.toml](Cargo.toml) and [the viewer build script](scripts/build-viewer-vendor).
+- [Three.js](https://threejs.org/), **MIT**; [included licence](viewer/vendor/cinema-js/LICENSE-three.txt).
+- [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm/tree/afdbca95a088a2510375db7808abb2e0a36ac44b),
+  DM arm, commit `afdbca95a088a2510375db7808abb2e0a36ac44b`,
+  [CERN-OHL-W-2.0](https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE).
+- [roboto_origin](https://github.com/Roboparty/roboto_origin/tree/d94afba45ef029c5f77a268751ee638cc64c84d0),
+  commit `d94afba45ef029c5f77a268751ee638cc64c84d0`,
+  [CERN-OHL-W-2.0](https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE).
 
-- [`golf`, golf_js and Cinema JS](https://github.com/designonce/DesignOnce) for geometry,
-  simulation and rendering (MIT OR Apache-2.0).
-- [reBot-DevArm](https://github.com/Seeed-Projects/reBot-DevArm) for the arm model ([CERN-OHL-W-2.0](https://github.com/Seeed-Projects/reBot-DevArm/blob/afdbca95a088a2510375db7808abb2e0a36ac44b/LICENSE)).
-- [roboto_origin](https://github.com/Roboparty/roboto_origin) for the humanoid model ([CERN-OHL-W-2.0](https://github.com/Roboparty/roboto_origin/blob/d94afba45ef029c5f77a268751ee638cc64c84d0/modules/rpo_description/LICENSE)).
-
-## License
-
-`fore` is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option.
-
-The robot models are not part of this repository and keep their own licenses: see the projects
-linked above.
+Robot models are fetched, never committed; they retain their upstream licences.
+Fore is licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
