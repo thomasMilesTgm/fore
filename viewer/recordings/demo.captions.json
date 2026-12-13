@@ -4,15 +4,15 @@
     "text": "Five robots in a recorded QNX run. Each owns its twin; no central coordinator."
   },
   {
-    "t": 13.25,
+    "t": 3,
     "text": "Hand-over: the humanoid joins cell B while still sharing with cell A."
   },
   {
-    "t": 16.95,
+    "t": 6.65,
     "text": "The humanoid crosses into B; both cells already hear it."
   },
   {
-    "t": 21.15,
+    "t": 10.9,
     "text": "Hand-over complete: the humanoid leaves A and keeps publishing in B."
   },
   {
@@ -24,11 +24,11 @@
     "text": "arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow."
   },
   {
-    "t": 52.75,
+    "t": 55.6,
     "text": "Delay is still on: arm-a1 holds older states as the humanoid joins both cells."
   },
   {
-    "t": 73.8,
+    "t": 63.5,
     "text": "The humanoid leaves A again. Its hand-over continues while delay is injected."
   },
   {
@@ -36,11 +36,11 @@
     "text": "Delay removed: arm-a1’s cones shrink as fresh states arrive."
   },
   {
-    "t": 95.9,
-    "text": "Back in cell B, with both cells listening through the hand-over."
+    "t": 98.8,
+    "text": "The humanoid crosses back into A; both cells already hear it."
   },
   {
     "t": 113.25,
-    "text": "Zero certificate failures in 2,598,850 claim checks in this recording."
+    "text": "Zero certificate failures in 2,598,978 claim checks in this recording."
   }
 ]

@@ -226,25 +226,29 @@ checks, including margin formatting, claim wording and the historical recording'
 The committed `viewer/recordings/demo.jsonl.gz` records five robots on two QNX nodes with
 `golf_simulation` geometry. Its hello identifies `golf_displacement` claim checks. There are
 2,336 frames at 20 Hz, spanning 116.75 seconds, plus one hello line: 2,337 lines total.
-The gzip file is 4,861,786 bytes (4.86 MB), decoding to 56,512,994 bytes.
+The gzip file is 5,560,331 bytes (5.56 MB), decoding to 58,258,256 bytes.
 
 The frames first show 120 ms of injected receive delay at arm-a1 (robot 1) at 41.75 seconds,
 and zero injected delay again at 84.30 seconds. Caption times follow the recorded humanoid
 membership and cell transitions, including hand-overs while delay is on.
+Neighbour cones use interval envelope ages. On the committed recording, arm-a1's largest cone
+radius for arm-a2 has a mean absolute frame change of 0.14 mm over 10–40 s (600 changes), and
+0.17 mm over 45–80 s with delay on (700 changes). Both windows include their endpoints. The
+previous recording alternated between ages and its radius jumped by up to 38 mm at 10 Hz.
 
 | Final counter | Result |
 | --- | --- |
-| Claim checks | 2,598,850 |
-| Cap passed | 2,597,902 |
+| Claim checks | 2,598,978 |
+| Cap passed | 2,596,655 |
 | Certificate failures | 0 |
-| Unchecked | 18 |
-| Cap uncertain | 948 |
-| Belief passed | 2,596,610 |
+| Unchecked | 24 |
+| Cap uncertain | 2,323 |
+| Belief passed | 2,595,211 |
 | Belief violations | 0 |
-| Belief uncertain | 1,664 |
-| Worst cap margin | 0.00012634111207354692 mm |
+| Belief uncertain | 3,191 |
+| Worst cap margin | 0.00012545396423047084 mm |
 | Invalid or dropped inputs | 0 |
 
 These are the recording's sampled checks under the geometry, speed and clock assumptions,
 not a continuous-motion proof. The closing caption states zero certificate failures in
-2,598,850 claim checks. Earlier measurements above describe separate runs.
+2,598,978 claim checks. Earlier measurements above describe separate runs.
