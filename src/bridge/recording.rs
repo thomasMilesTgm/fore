@@ -75,6 +75,10 @@ impl<W: Write> Recorder<W> {
         })
     }
 
+    pub fn due(&self, now_ns: u64) -> bool {
+        now_ns >= self.next_ns
+    }
+
     pub fn frame(&mut self, now_ns: u64, frame: &str) -> Result<bool, RecordingError> {
         if now_ns < self.next_ns {
             return Ok(false);
@@ -349,7 +353,10 @@ fn valid(value: &Value, kind: &str) -> bool {
                             .is_some_and(|name| value["models"].get(name).is_some())
                     })
             }
-            "neighbor" => value["bounded"] != true || valid(&value["age_ms"], "positive"),
+            "neighbor" => {
+                let age = value.get("envelope_age_ms").unwrap_or(&value["age_ms"]);
+                valid(age, "nullable") && (value["bounded"] != true || valid(age, "positive"))
+            }
             _ => true,
         }
 }

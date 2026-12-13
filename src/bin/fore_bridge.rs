@@ -246,7 +246,7 @@ fn run() -> anyhow::Result<()> {
 
     let start_ns = now_ns();
     let clock = || now_ns() - start_ns;
-    let mut world = World::new(scene, 0);
+    let mut world = World::new(scene, 0, options.record.is_some());
     let hello = serde_json::to_string(&world.hello(options.simulate, options.fault))
         .context("could not write the hello message")?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
@@ -284,8 +284,13 @@ fn run() -> anyhow::Result<()> {
             } else {
                 value.to_string()
             };
-            if let Some(recorder) = &mut recorder {
-                recorder.frame(now, &text)?;
+            if let Some(recorder) = &mut recorder
+                && recorder.due(now)
+            {
+                let mut recorded = frame.clone();
+                world.recording_envelope(now, &mut recorded);
+                let value = serde_json::to_value(recorded)?;
+                recorder.frame(now, &fore::bridge::recording::rounded(value).to_string())?;
             }
             let viewers = server.broadcast(text);
             // On the period's own beat, so that frames do not drift against what they show.

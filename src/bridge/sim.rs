@@ -760,11 +760,96 @@ mod tests {
     }
 
     fn run(mut simulation: Simulation, until_ns: u64) -> crate::bridge::frame::Frame {
-        let mut world = World::new(two_spinners(), 0);
+        let mut world = World::new(two_spinners(), 0, false);
         simulation
             .advance(until_ns, |event, at_ns| world.apply(event, at_ns))
             .expect("the swing stays within the spinner's limits");
         world.frame(until_ns)
+    }
+
+    #[test]
+    fn five_slow_robots_record_at_20_hz_without_alternating_radii() {
+        use crate::bridge::recording::Recorder;
+        use crate::bridge::recording::Recording;
+        use crate::bridge::recording::rounded;
+        const FRAME_NS: u64 = 50_000_000;
+        // Display stability budget: five millimetres between 50 ms frames on wired links.
+        const RADIUS_CHANGE_M: f64 = 0.005;
+        let mut scene = two_spinners();
+        scene.robots = (1..=5)
+            .map(|id| {
+                let mut robot = scene.robots[0].clone();
+                robot.id = id;
+                robot.name = format!("spinner-{id}");
+                robot
+            })
+            .collect();
+        let scripts = (1..=5)
+            .map(|id| (id, swing(0., f64::from(id), 0.01)))
+            .collect();
+        let mut simulation =
+            Simulation::new(scene.clone(), scripts, 1).expect("five slow spinners share the cell");
+        let mut world = World::new(scene, 0, true);
+        let hello = serde_json::to_string(&world.hello(true, None)).expect("serialize hello");
+        let mut recorder = Recorder::new(Vec::new(), &hello, 20).expect("20 Hz recorder");
+        for tick in 0..=200 {
+            let now = tick * FRAME_NS + 5_000_000;
+            simulation
+                .advance(now, |event, at| world.apply(event, at))
+                .expect("valid motion");
+            let mut frame = world.frame(now);
+            world.recording_envelope(now, &mut frame);
+            let frame = serde_json::to_value(frame).expect("serialize frame");
+            recorder
+                .frame(now, &rounded(frame).to_string())
+                .expect("record frame");
+        }
+        let bytes = recorder.finish().expect("finish gzip");
+        let recording = Recording::read(bytes.as_slice()).expect("read new recording");
+        assert_eq!(recording.frames.len(), 201);
+        let frames = recording
+            .frames
+            .iter()
+            .map(|(_, text)| {
+                serde_json::from_str::<serde_json::Value>(text).expect("recorded JSON")
+            })
+            .collect::<Vec<_>>();
+        let mut compared = 0;
+        for pair in frames[20..].windows(2) {
+            for view in pair[0]["views"].as_array().expect("views") {
+                let next = pair[1]["views"]
+                    .as_array()
+                    .expect("views")
+                    .iter()
+                    .find(|next| next["viewer"] == view["viewer"])
+                    .expect("same viewer");
+                for neighbor in view["neighbors"].as_array().expect("neighbors") {
+                    let next = next["neighbors"]
+                        .as_array()
+                        .expect("neighbors")
+                        .iter()
+                        .find(|next| next["id"] == neighbor["id"])
+                        .expect("same neighbor");
+                    for (a, b) in neighbor["capsules"]
+                        .as_array()
+                        .expect("capsules")
+                        .iter()
+                        .zip(next["capsules"].as_array().expect("capsules"))
+                    {
+                        let change = (a["radius"].as_f64().expect("radius")
+                            - b["radius"].as_f64().expect("radius"))
+                        .abs();
+                        assert!(
+                            change <= RADIUS_CHANGE_M,
+                            "radius change {change} at {}",
+                            pair[1]["t"]
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 7200);
     }
 
     #[test]
@@ -852,7 +937,7 @@ mod tests {
             include_str!("../cells/humanoid.urdf"),
         )
         .expect("demo geometry matches");
-        let mut world = World::new(scene.clone(), 0);
+        let mut world = World::new(scene.clone(), 0, false);
         let mut simulation = Simulation::demo(scene, 1, None).expect("demo scripts match");
         let mut leaves = [0; 2];
         simulation
@@ -1023,7 +1108,7 @@ mod tests {
         )
         .expect("the models match their size tables");
         let run = |fault| {
-            let mut world = World::new(scene.clone(), 0);
+            let mut world = World::new(scene.clone(), 0, false);
             Simulation::demo(scene.clone(), 1, fault)
                 .expect("the demo's motion names joints the models have")
                 .advance(120 * SECOND, |event, at_ns| world.apply(event, at_ns))
