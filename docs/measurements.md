@@ -285,34 +285,57 @@ Formatting and both Clippy modes pass without warnings. Default tests pass 171 w
 bridge tests pass 225 with two ignored. The separate allocation test passes. Node passes six
 checks, including margin formatting, claim wording and the historical recording's captions.
 
-## Hosted golf demo recording (13 December 2026)
+## Hosted figure-eight recording (14 December 2026)
 
-The committed `viewer/recordings/demo.jsonl.gz` records five robots on two QNX nodes with
-`golf_simulation` geometry. Its hello identifies `golf_displacement` claim checks. There are
-2,336 frames at 20 Hz, spanning 116.75 seconds, plus one hello line: 2,337 lines total.
-The gzip file is 5,560,331 bytes (5.56 MB), decoding to 58,258,256 bytes.
+The committed `viewer/recordings/demo.jsonl.gz` records the five-robot figure-eight layout on two
+QNX nodes with `golf_simulation` geometry and `golf_displacement` claim checks. There are 3,109
+frames at 20 Hz, spanning 155.4 seconds, plus one hello line: 3,110 lines. The gzip file is
+5,404,297 bytes (5.40 MB), decoding to 63,897,977 bytes. The host ran no other builds while it
+recorded. Every daemon and controller reported 0 missed periods afterwards.
 
-The frames first show 120 ms of injected receive delay at arm-a1 (robot 1) at 41.75 seconds,
-and zero injected delay again at 84.30 seconds. Caption times follow the recorded humanoid
-membership and cell transitions, including hand-overs while delay is on.
-Neighbour cones use interval envelope ages. On the committed recording, arm-a1's largest cone
-radius for arm-a2 has a mean absolute frame change of 0.14 mm over 10–40 s (600 changes), and
-0.17 mm over 45–80 s with delay on (700 changes). Both windows include their endpoints. The
-previous recording alternated between ages and its radius jumped by up to 38 mm at 10 Hz.
+Arm-a1 (robot 1) holds incoming states for 120 ms from 39.45 to 72.95 seconds, while the humanoid
+walks cell B's lobe. Times below are seconds from the first frame. An arm counts as tucking once
+its base joint leaves the work cycle's 0 rad by more than 0.3 rad. The humanoid counts as stopped
+while its recorded pose repeats exactly.
+
+| Pass | Humanoid | Arms | Humanoid through the gap |
+| --- | --- | --- | --- |
+| Cell A, lap 1 | stopped 19.30–21.55 (2.25 s) | tuck from 21.80 and 22.00 | 22.70 |
+| Cell B, lap 1 | never slowed | tuck from 48.00 and 48.10 | 51.95 |
+| Cell A, lap 2 | stopped 85.65–87.10, 87.25–87.65 and 87.80–87.90 | tuck from 87.70 and 87.90 | 88.75 |
+| Cell B, lap 2 | never slowed | tuck from 114.10 and 114.10 | 118.00 |
+| Cell A, lap 3 | stopped 151.40–153.65 | tuck from 153.75 and 154.00 | 154.90 |
+
+Each arm's membership stayed its home cell throughout; the humanoid joined both cells once and
+never left either (0 LEAVE messages).
 
 | Final counter | Result |
 | --- | --- |
-| Claim checks | 2,598,978 |
-| Cap passed | 2,596,655 |
+| Claim checks | 2,695,886 |
+| Cap passed | 2,687,600 |
 | Certificate failures | 0 |
-| Unchecked | 24 |
-| Cap uncertain | 2,323 |
-| Belief passed | 2,595,211 |
+| Unchecked | 0 |
+| Cap uncertain | 8,286 |
+| Belief passed | 2,687,408 |
 | Belief violations | 0 |
-| Belief uncertain | 3,191 |
-| Worst cap margin | 0.00012545396423047084 mm |
+| Belief uncertain | 8,478 |
+| Worst cap margin | 0.00012620963554199616 mm |
 | Invalid or dropped inputs | 0 |
 
 These are the recording's sampled checks under the geometry, speed and clock assumptions,
 not a continuous-motion proof. The closing caption states zero certificate failures in
-2,598,978 claim checks. Earlier measurements above describe separate runs.
+2,695,886 claim checks.
+
+An earlier take put the same 120 ms delay on arm-a1 while the humanoid waited at cell A. Arm-a1's
+cone for the humanoid then grew by about 1.2 m (the humanoid's speed bound times the extra age),
+so arm-a1's planned tuck had no clearance and it held; the humanoid kept waiting for the arms.
+It stood for 19.4 s, until the delay was removed, with 0 certificate and 0 belief failures. That
+is the conservative behaviour the rules ask for, but it is why the hosted take injects delay while
+the humanoid is elsewhere. A loaded-host trial earlier the same morning, with a build running,
+had 2 belief failures in about 2.9 million checks; its cap checks had none.
+
+## Hosted golf demo recording (13 December 2026)
+
+The previous committed recording, of the straight-line walk: 116.75 seconds, 2,598,978 claim
+checks, 0 certificate failures, 0 belief violations, 2,323 cap-uncertain checks and 24
+unchecked samples. Earlier measurements above describe separate runs.

@@ -704,9 +704,9 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
 limit decoded files to 256 MiB. The committed demo should stay below about 6 MB gzip.
-The committed demo has 20 ms daemon views and 2,336 recording frames at 20 Hz, spanning
-116.75 seconds. Its gzip file is 5,560,331 bytes (5.56 MB); decoded, it is 58,258,256 bytes
-and 2,337 lines including the hello.
+The committed demo has 20 ms daemon views and 3,109 recording frames at 20 Hz, spanning
+155.4 seconds. Its gzip file is 5,404,297 bytes (5.40 MB); decoded, it is 63,897,977 bytes
+and 3,110 lines including the hello.
 An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
 array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
 Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,
