@@ -334,6 +334,10 @@ The bridge sends `RobotState::enclosures()`: the world-space capsules used by go
 It keeps the existing `a`, `b`, `radius`, `speed` JSON shape in metres. Enclosures are in golf
 link order, omitting links without geometry. The array is a drawing, not a link-index lookup.
 A held state's cones use the same per-link speeds and upward-rounded growth as fored.
+Display envelopes select the held cones at the largest sampled age during each frame interval.
+They extrapolate each outgoing view to its replacement time and sample the current view at the
+interval end, with drift allowance. Views arrive every 20 ms; this is not a continuous maximum.
+Neither display envelopes nor recording cadence enter the claim checks.
 The viewer caps displayed radii at 4 m; that display cap never enters a claim or clearance check.
 
 The claim assumes the controller respects its speed caps, joints stay within their URDF limits,
@@ -484,8 +488,8 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
   ],
   "views": [
     { "viewer": 1, "neighbors": [
-      { "id": 2, "seq": 417, "bounded": true, "age_ms": 3.1, "delay_ms": 0.4, "injected_ms": 0,
-        "gap_mm": 212.5,
+      { "id": 2, "seq": 417, "bounded": true, "age_ms": 3.1, "envelope_age_ms": 22.0, "envelope_seq": 416,
+        "delay_ms": 0.4, "injected_ms": 0, "gap_mm": 212.5,
         "capsules": [ { "a": [0, 0, 0], "b": [0, 0, 0.14], "radius": 0.08 } ] } ] }
   ],
   "metrics": { "checked": 18230, "violations": 0, "unchecked": 0,
@@ -508,14 +512,26 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
   plus elapsed bridge time since that view arrived, with 200 ppm drift allowance. It does not
   add view network transit or browser rendering time. At 50 Hz the normal wait for a newer view
   is up to about 20 ms, plus scheduling and network variation. Daemon and simulated views are
-  produced every 20 ms. WebSocket frames remain 20 Hz. `capsules`
-  are those of the held state (`seq`) as the bridge heard them, grown to that age, with no
-  radius above 4 m; empty where the bridge never heard that state. `bounded` is false and
-  `age_ms` null where the robot has no bound on the age or the age exceeds 10 s. `delay_ms` is null
-  before the first
-  ping. `gap_mm` is golf's lower separation bound between the viewer's latest state and that cone,
-  nonpositive when separation cannot be certified, null where unknown. A neighbor a robot has not heard is absent:
-  it is in the fog.
+  produced every 20 ms. WebSocket frames remain 20 Hz.
+  `age_ms` is the instantaneous age; `seq` identifies the currently held state.
+  `envelope_seq` identifies the held state at the peak, whose geometry supplies `capsules`.
+  `envelope_age_ms` is the largest age over the frame interval. The bridge includes the outgoing
+  view immediately before replacement and the current view at the interval end, with drift.
+  Live intervals start at the previous broadcast; recording intervals start at the previous
+  retained frame, independently of live broadcasts. The first interval starts at bridge startup.
+  `capsules` are the held state's cones grown to the interval's largest age, at the held pose
+  associated with that peak. Equal peaks select the latest held pose. These are the largest
+  cones the twin held, not a swept volume of every pose during the interval.
+  Radii remain capped at 4 m for display; these capped pictures are not containment certificates.
+  Empty capsules mean the current state or the state at the peak is unavailable.
+  `bounded` is false and `envelope_age_ms` null if any interval age is unbounded or exceeds 10 s.
+  `age_ms` is null only if the instantaneous age is unbounded or exceeds 10 s.
+  Neighbours absent from the latest view are omitted; views expire after 1 s.
+  Cone colours and peak-labelled panel ages use the envelope. Legacy frames lacking
+  `envelope_age_ms` use `age_ms`, labelled instantaneous.
+  `delay_ms` is null before the first ping. `gap_mm` remains the instantaneous golf lower
+  separation bound between the viewer's latest state and its currently held neighbour cone,
+  nonpositive when separation cannot be certified, null where unknown.
 - `metrics`: `checked` counts cap link checks; `violations` counts failed mesh containment
   displacement certificates. There is no centre-line counter in new frames. `unchecked` counts
   missing held states or truth predating them. `worst_margin_mm` is the smallest moving-link
@@ -533,8 +549,9 @@ with `{ "error": "…" }`.
 
 ## Recording and replay
 
-`--record FILE` writes gzip JSON lines: the WebSocket hello, then retained WebSocket frames.
-There is no separate recording schema. New hellos include
+`--record FILE` writes gzip JSON lines: the WebSocket hello, then frames with envelopes covering
+each recording interval.
+Live and recorded frames share one schema. New hellos include
 `claim_check: "golf_displacement"`, including `viewer/recordings/demo.jsonl.gz`. Its absence
 identifies legacy capsule checks. Both readers retain support for the shared legacy test fixture
 and ignore the historical `centre_line_violations` counter. Playback preserves the recorded
@@ -557,9 +574,9 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
-limit decoded files to 256 MiB. The committed demo should stay below about 5 MB gzip.
+limit decoded files to 256 MiB. The committed demo should stay below about 6 MB gzip.
 The committed demo has 20 ms daemon views and 2,336 recording frames at 20 Hz, spanning
-116.75 seconds. Its gzip file is 4,861,786 bytes (4.86 MB); decoded, it is 56,512,994 bytes
+116.75 seconds. Its gzip file is 5,560,331 bytes (5.56 MB); decoded, it is 58,258,256 bytes
 and 2,337 lines including the hello.
 An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
 array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
@@ -638,7 +655,7 @@ the neighbor's claim.
 
 For each link, the belief check multiplies its model speed by 2 ms. A margin less than
 minus that distance is a belief violation. A margin at least that distance is a conditional
-pass. Everything between is uncertain, including a link slightly inside the displayed cone.
+pass. Everything between is uncertain, including a link slightly inside the instantaneous held cone.
 This symmetric band prevents extra truth transit from turning a near-edge result into a
 pass. Outside the transit assumption either classification can be wrong. Belief failures
 can also come from broken caps or geometry; only with those assumptions established do they

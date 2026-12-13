@@ -53,11 +53,15 @@ const cell = v => object(v) &&
 const model = v => object(v) &&
   strings(v.joints) &&
   strings(v.links);
+export const coneAge = held => Object.hasOwn(held, "envelope_age_ms")
+  ? held.envelope_age_ms : held.age_ms;
+
 const neighbor = v => object(v) &&
   uint(v.id) &&
   uint(v.seq) &&
   bool(v.bounded) &&
   nullable(v.age_ms) &&
+  (v.envelope_age_ms === undefined || nullable(v.envelope_age_ms)) &&
   nullable(v.delay_ms) &&
   positive(v.injected_ms) &&
   nullable(v.gap_mm) &&
@@ -114,7 +118,7 @@ const hello = v => object(v) &&
   rate(v.rate_hz) &&
   positive(v.max_delay_ms);
 export const wellFormed = v => frame(v) && v.views.every(view =>
-  view.neighbors.every(n => !n.bounded || positive(n.age_ms)));
+  view.neighbors.every(n => !n.bounded || positive(coneAge(n))));
 export const validHello = v => hello(v) &&
   v.robots.every(r => Object.hasOwn(v.models, r.model)) &&
   new Set(v.robots.map(r => r.id)).size === v.robots.length;

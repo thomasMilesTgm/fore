@@ -21,21 +21,21 @@ function transitionTime(read, value, occurrence) {
 }
 // The prose is bound to an event and its occurrence, not a guessed timestamp.
 const events = [
-  [1, members, [0, 1], 2, 'Hand-over: the humanoid joins cell B while still sharing with cell A.'],
+  [1, members, [0, 1], 1, 'Hand-over: the humanoid joins cell B while still sharing with cell A.'],
   [2, cell, 1, 1, 'The humanoid crosses into B; both cells already hear it.'],
   [3, members, [1], 1, 'Hand-over complete: the humanoid leaves A and keeps publishing in B.'],
   [5, delay, 120, 1, 'arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow.'],
   [6, members, [0, 1], 5, 'Delay is still on: arm-a1 holds older states as the humanoid joins both cells.'],
   [7, members, [1], 3, 'The humanoid leaves A again. Its hand-over continues while delay is injected.'],
   [8, delay, 0, 1, 'Delay removed: arm-a1’s cones shrink as fresh states arrive.'],
-  [9, cell, 1, 4, 'Back in cell B, with both cells listening through the hand-over.'],
+  [9, cell, 0, 4, 'The humanoid crosses back into A; both cells already hear it.'],
 ];
 assert.equal(captions.length, 11, 'review new captions against the recording');
 assert.equal(hello.robots.length, 5);
 assert.equal(hello.simulated, false);
 assert.equal(hello.claim_check, 'golf_displacement');
 const final = frames.at(-1).metrics;
-assert.equal(final.checked, 2598850);
+assert.equal(final.checked, 2598978);
 assert.equal(final.belief_violations, 0);
 assert.equal(captions[10].text,
   `Zero certificate failures in ${final.checked.toLocaleString('en-US')} claim checks in this recording.`);

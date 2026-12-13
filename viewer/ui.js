@@ -1,3 +1,5 @@
+import { coneAge } from "./connection.js";
+
 // The panels around the scene: whose view, the claim, the selected robot's neighbors, notices.
 //
 // Text is written only when it changes, and nothing that changes many times a second is
@@ -125,14 +127,17 @@ export function createUi(handlers, colorOf) {
       const [age, ping, injected, gap, state] = cells;
       const known = held !== undefined && held.bounded && held.capsules.length > 0;
       write(row, known ? "" : "fog", "className");
-      write(age, known ? held.age_ms.toFixed(0) : "–");
+      write(age, held && Object.hasOwn(held, "envelope_age_ms")
+        ? "Peak age over the frame interval" : "Instantaneous age at the recorded sample", "title");
+      const ageKind = held && Object.hasOwn(held, "envelope_age_ms") ? "peak" : "instant";
+      write(age, known ? `${coneAge(held).toFixed(0)} ${ageKind}` : "–");
       write(ping, held?.delay_ms != null ? held.delay_ms.toFixed(1) : "–");
       write(injected, held ? held.injected_ms.toFixed(0) : "–");
       const overlap = known && held.gap_mm !== null && held.gap_mm < 0;
       write(gap, known && held.gap_mm !== null ? length(held.gap_mm) : "–");
       write(gap, overlap ? "gap warn" : "gap", "className");
-      write(gap, overlap ? "This neighbor's cone reaches this robot" : "", "title");
-      const word = held?.bounded && !known ? "state missing" : !known ? "fog" : held.age_ms >= STALE_MS ? "stale" : "fresh";
+      write(gap, overlap ? "This neighbor's instantaneous cone reaches this robot" : "", "title");
+      const word = held?.bounded && !known ? "state missing" : !known ? "fog" : coneAge(held) >= STALE_MS ? "stale" : "fresh";
       // Missing views indicate an observation gap, not a departure.
       if (view) {
         const present = held !== undefined;
@@ -145,7 +150,7 @@ export function createUi(handlers, colorOf) {
       write(state, frame.t < record.until ? `${record.event} · ${word}` : word);
       write(state, `state ${word}`, "className");
       write(state, known ? "" : held?.bounded ? "State not heard by the bridge" : held ? "A state is held, with no bound on its age" : "Nothing heard from it", "title");
-      write(chip.style, known ? colorOf(held.age_ms) : "", "background");
+      write(chip.style, known ? colorOf(coneAge(held)) : "", "background");
       if (held) reported = Math.max(reported ?? 0, held.injected_ms);
     }
     // The robot's own report wins once the slider has been left alone.

@@ -133,6 +133,8 @@ pub struct Neighbor {
     pub seq: u32,
     pub bounded: bool,
     pub age_ms: Option<f64>,
+    pub envelope_age_ms: Option<f64>,
+    pub envelope_seq: u32,
     pub delay_ms: Option<f64>,
     pub injected_ms: f64,
     pub gap_mm: Option<f64>,

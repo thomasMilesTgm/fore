@@ -72,7 +72,7 @@
     <h2>Legend</h2>
     <div class="scale" aria-hidden="true"></div>
     <div class="ticks at" aria-hidden="true"><span style="left: 0">0</span><span style="left: 20%">30</span><span style="left: 53.3%">80</span><span style="left: 100%">150+ ms</span></div>
-    <p>Older news → wider cones. Colour shows the state’s age.</p>
+    <p>Older news → wider cones. Colour shows the interval’s peak age (instantaneous in legacy recordings).</p>
     <p class="sr-only">Green through 30 ms, amber at 80 ms, red from 150 ms.</p>
     <ul>
       <li><span class="swatch ghost"></span>the robot's true pose, inside its cone</li>
@@ -121,7 +121,7 @@
       <caption>What this robot holds of each other robot</caption>
       <thead><tr>
         <th scope="col">Neighbor</th>
-        <th scope="col" title="Upper bound on the age of the state held, in milliseconds">Age ms</th>
+        <th scope="col" title="Peak interval age; instantaneous in legacy recordings">Age ms</th>
         <th scope="col" title="Latest ping round trip, in milliseconds">Ping ms</th>
         <th scope="col" title="Injected delay in effect, in milliseconds">Inj. ms</th>
         <th scope="col" title="Smallest gap between this robot and the neighbor's cone">Gap</th>

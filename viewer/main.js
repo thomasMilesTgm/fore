@@ -14,7 +14,7 @@
 import * as THREE from "three";
 import { Capsules, Fog, TWIN_COLOR, ageColor } from "./cones.js";
 import { playRecording } from "./replay.js";
-import { connect } from "./connection.js";
+import { connect, coneAge } from "./connection.js";
 import { meshMetrics, downloadProgress } from "./robot-model.js";
 import { Robots, loadModels } from "./robots.js";
 import { createStage } from "./scene.js";
@@ -161,7 +161,7 @@ const handlers = {
         const a = previous?.capsules.length === current.capsules.length ? previous.capsules[i] : c;
         const lerp = (x, y) => x + (y - x) * t;
         return { ...c, a: c.a.map((x, j) => lerp(a.a[j], x)),
-          b: c.b.map((x, j) => lerp(a.b[j], x)), radius: lerp(a.radius, c.radius) };
+          b: c.b.map((x, j) => lerp(a.b[j], x)), radius: Math.max(a.radius, c.radius) };
       }) });
       const snapshot = robots.snapshot(to);
       snapshot.twinsById = new Map([...to.twinsById].map(([id, c]) => [id, blend(c, from.twinsById.get(id))]));
@@ -275,7 +275,7 @@ function readouts(frame) {
     } else if (selected !== null) {
       const held = view?.byId.get(robot.id);
       if (held?.bounded && held.capsules.length > 0) {
-        text += ` · ${held.age_ms.toFixed(0)} ms`;
+        text += ` · ${coneAge(held).toFixed(0)} ms ${Object.hasOwn(held, "envelope_age_ms") ? "peak" : "instant"}`;
       } else {
         text += held?.bounded ? " · state not heard by the bridge" : held ? " · no age bound" : " · not heard";
         style = "fog";
@@ -322,7 +322,7 @@ function draw(now, dt) {
       const held = view?.byId.get(robot.id);
       if (held?.bounded && held.capsules.length > 0) {
         robots.dress(robot, "ghost");
-        if (["overlay", "capsules"].includes(robots.mode)) drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(held.age_ms, coneColor), CONE_ALPHA);
+        if (["overlay", "capsules"].includes(robots.mode)) drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(coneAge(held), coneColor), CONE_ALPHA);
       } else {
         robots.dress(robot, "faint");
         fog.add(robot.x, robot.y, robot.height);

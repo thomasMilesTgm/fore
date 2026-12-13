@@ -2,6 +2,7 @@
 //!
 //! Nothing here reads a clock or a socket: every time is an argument, on the bridge's clock.
 
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 
 use crate::bounds;
@@ -62,6 +63,26 @@ pub struct World {
     /// At most [`KEPT_VIOLATIONS`].
     violations: Vec<Violated>,
     rate: Rate,
+    envelopes: [BTreeMap<(u32, u32), Envelope>; 2],
+    interval_start_ns: [u64; 2],
+    recording: bool,
+}
+
+#[derive(Default)]
+struct Envelope {
+    seq: u32,
+    age_ns: u64,
+    capsules: Vec<frame::Capsule>,
+}
+
+impl Envelope {
+    fn include(&mut self, seq: u32, age_ns: u64, capsules: &[frame::Capsule]) {
+        if age_ns >= self.age_ns {
+            self.seq = seq;
+            self.age_ns = age_ns;
+            self.capsules = capsules.to_vec();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -148,13 +169,16 @@ impl Rate {
 }
 
 impl World {
-    pub fn new(scene: Scene, start_ns: u64) -> Self {
+    pub fn new(scene: Scene, start_ns: u64, recording: bool) -> Self {
         Self {
             heard: scene.robots.iter().map(|_| Heard::default()).collect(),
             models: bounds::Models::new(scene.models.clone()),
             scene,
             start_ns,
             tally: Tally::default(),
+            envelopes: Default::default(),
+            interval_start_ns: [start_ns; 2],
+            recording,
             violations: Vec::new(),
             rate: Rate {
                 window_start_ns: start_ns,
@@ -174,6 +198,9 @@ impl World {
     /// Takes in one event that arrived at `now_ns`. A ground truth is checked against every
     /// other robot's view of that robot.
     pub fn apply(&mut self, event: Event, now_ns: u64) {
+        if let Event::View { viewer, .. } = &event {
+            self.observe_view(*viewer, now_ns);
+        }
         self.rate.roll(now_ns);
         self.rate.in_window += 1;
         if let Event::Truth { robot, state, .. } | Event::Published { robot, state, .. } = &event
@@ -475,8 +502,83 @@ impl World {
         }
     }
 
-    /// Everything the viewer shows, as it stands at `now_ns`.
+    fn observe_view(&mut self, viewer: u32, now_ns: u64) {
+        let Some(index) = self.scene.robot_index(viewer) else {
+            return;
+        };
+        let Some(view) = &self.heard[index].view else {
+            return;
+        };
+        let elapsed = now_ns.saturating_sub(view.at_ns).min(VIEW_KEPT_NS);
+        for entry in &view.what {
+            let Some(index) = self.scene.robot_index(entry.robot) else {
+                continue;
+            };
+            let age_ns = entry.age_ns.saturating_add(drift_span(elapsed));
+            let age = if age_ns <= MAX_BOUNDED_AGE_NS {
+                seconds_up(age_ns)
+            } else {
+                f32::INFINITY
+            };
+            let capsules = self.heard[index]
+                .state(entry.seq)
+                .and_then(|held| held.geometry.capsules(age).ok())
+                .unwrap_or_default()
+                .iter()
+                .map(|capsule| frame::Capsule {
+                    a: capsule.a,
+                    b: capsule.b,
+                    radius: capsule.radius.min(DISPLAY_RADIUS_CAP),
+                    speed: None,
+                })
+                .collect::<Vec<_>>();
+            self.envelopes
+                .iter_mut()
+                .take(if self.recording { 2 } else { 1 })
+                .zip(self.interval_start_ns)
+                .for_each(|(envelopes, start)| {
+                    if view.at_ns.saturating_add(VIEW_KEPT_NS) < start {
+                        return;
+                    }
+                    envelopes
+                        .entry((viewer, entry.robot))
+                        .or_default()
+                        .include(entry.seq, age_ns, &capsules);
+                });
+        }
+    }
+
+    /// Replaces a live frame's display envelope with the interval since the previous recording.
+    /// Pass the live frame just built at `now_ns`.
+    pub fn recording_envelope(&mut self, now_ns: u64, frame: &mut frame::Frame) {
+        let envelopes = std::mem::take(&mut self.envelopes[1]);
+        self.interval_start_ns[1] = now_ns;
+        frame.views.iter_mut().for_each(|view| {
+            view.neighbors.iter_mut().for_each(|neighbor| {
+                if let Some(envelope) = envelopes.get(&(view.viewer, neighbor.id)) {
+                    neighbor.envelope_seq = envelope.seq;
+                    neighbor.bounded = envelope.age_ns <= MAX_BOUNDED_AGE_NS;
+                    neighbor.envelope_age_ms =
+                        neighbor.bounded.then(|| milliseconds(envelope.age_ns));
+                    if self
+                        .scene
+                        .robot_index(neighbor.id)
+                        .is_some_and(|index| self.heard[index].state(neighbor.seq).is_some())
+                    {
+                        neighbor.capsules = envelope.capsules.clone();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Closes the interval since the previous live frame.
     pub fn frame(&mut self, now_ns: u64) -> frame::Frame {
+        for index in 0..self.scene.robots.len() {
+            self.observe_view(self.scene.robots[index].id, now_ns);
+        }
+        let envelopes = std::mem::take(&mut self.envelopes[0]);
+        self.interval_start_ns[0] = now_ns;
         self.rate.roll(now_ns);
         let seconds =
             |ns: u64| (ns.saturating_sub(self.start_ns) as f64 / NS_PER_MS).round() / MS_PER_SECOND;
@@ -552,28 +654,22 @@ impl World {
                     .zip(held)
                     .filter(|_| bounded)
                     .and_then(|(own, held)| own.geometry.gap(&held.geometry, age));
+                let envelope = envelopes.get(&(viewer.id, entry.robot));
+                let envelope_age = envelope.map_or(age_ns, |envelope| envelope.age_ns);
                 Some(frame::Neighbor {
                     id: entry.robot,
                     seq: entry.seq,
-                    bounded,
+                    bounded: envelope_age <= MAX_BOUNDED_AGE_NS,
+                    envelope_seq: envelope.map_or(entry.seq, |envelope| envelope.seq),
+                    envelope_age_ms: (envelope_age <= MAX_BOUNDED_AGE_NS)
+                        .then(|| milliseconds(envelope_age)),
                     age_ms: bounded.then(|| milliseconds(age_ns)),
                     delay_ms: (entry.delay_ns != DELAY_UNKNOWN)
                         .then(|| milliseconds(u64::from(entry.delay_ns))),
                     injected_ms: milliseconds(u64::from(entry.injected_ns)),
                     gap_mm: gap.and_then(|gap| millimetres(f64::from(gap))),
-                    capsules: held.map_or_else(Vec::new, |held| {
-                        held.geometry
-                            .capsules(age)
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|capsule| frame::Capsule {
-                                a: capsule.a,
-                                b: capsule.b,
-                                // `min` also turns a radius that is not a number into the cap.
-                                radius: capsule.radius.min(DISPLAY_RADIUS_CAP),
-                                speed: None,
-                            })
-                            .collect()
+                    capsules: held.map_or_else(Vec::new, |_| {
+                        envelope.map_or_else(Vec::new, |envelope| envelope.capsules.clone())
                     }),
                 })
             });
@@ -699,11 +795,230 @@ mod tests {
     /// Both robots published, and robot 1 holds robot 2's state 7 with an age that is 1/64 s
     /// at 30 ms and 1/32 s at 45.625 ms.
     fn synthetic_world() -> World {
-        let mut world = World::new(two_spinners(), 0);
+        let mut world = World::new(two_spinners(), 0, false);
         world.apply(published(1, 3, 9 * MS), 10 * MS);
         world.apply(published(2, 7, 9 * MS), 10 * MS);
         world.apply(view(7, 5_625_000), 20 * MS);
         world
+    }
+
+    #[test]
+    fn unknown_neighbors_do_not_accumulate_without_recording() {
+        let mut world = World::new(two_spinners(), 0, false);
+        world.apply(view(0, 2 * MS), 0);
+        for robot in 3..100_003 {
+            world.apply(
+                Event::View {
+                    viewer: 1,
+                    entries: vec![ViewEntry {
+                        robot,
+                        seq: 0,
+                        age_ns: 2 * MS,
+                        delay_ns: 0,
+                        injected_ns: 0,
+                    }],
+                },
+                0,
+            );
+        }
+        assert_eq!(world.envelopes[0].len(), 1);
+        assert_eq!(world.envelopes[1].len(), 0);
+        let frame = world.frame(0);
+        assert_eq!(frame.views[0].neighbors.len(), 0);
+        assert_eq!(world.envelopes[0].len(), 0);
+        assert_eq!(world.envelopes[1].len(), 0);
+    }
+
+    #[test]
+    fn both_envelopes_omit_departed_neighbors_and_restart_after_rejoin() {
+        for recording in [false, true] {
+            let mut world = World::new(two_spinners(), 0, recording);
+            world.apply(published(2, 0, 0), 0);
+            world.apply(view(0, 100 * MS), 0);
+            world.apply(
+                Event::View {
+                    viewer: 1,
+                    entries: vec![],
+                },
+                10 * MS,
+            );
+            let mut frame = world.frame(20 * MS);
+            if recording {
+                world.recording_envelope(20 * MS, &mut frame);
+            }
+            assert_eq!(frame.views[0].neighbors.len(), 0);
+            assert_eq!(world.envelopes[0].len(), 0);
+            assert_eq!(world.envelopes[1].len(), 0);
+            world.apply(view(0, 2 * MS), 30 * MS);
+            let mut frame = world.frame(40 * MS);
+            if recording {
+                world.recording_envelope(40 * MS, &mut frame);
+            }
+            let neighbor = &frame.views[0].neighbors[0];
+            assert_eq!(neighbor.envelope_age_ms, Some(12.002));
+            assert_eq!(neighbor.envelope_seq, 0);
+            assert_eq!(neighbor.capsules.len(), 2);
+        }
+    }
+
+    #[test]
+    fn both_envelopes_follow_sequence_wrap_and_restart() {
+        for recording in [false, true] {
+            for previous in [u32::MAX, 100] {
+                let mut world = World::new(two_spinners(), 0, recording);
+                world.apply(published(2, previous, 0), 0);
+                world.apply(view(previous, 100 * MS), 0);
+                world.apply(view(0, 2 * MS), 10 * MS);
+                world.apply(published(2, 0, 10 * MS), 10 * MS);
+                let mut frame = world.frame(20 * MS);
+                if recording {
+                    world.recording_envelope(20 * MS, &mut frame);
+                }
+                let neighbor = &frame.views[0].neighbors[0];
+                assert_eq!(neighbor.seq, 0);
+                assert_eq!(neighbor.envelope_seq, previous);
+                assert_eq!(neighbor.envelope_age_ms, Some(110.002));
+                assert_eq!(neighbor.capsules.len(), 2);
+                let mut frame = world.frame(30 * MS);
+                if recording {
+                    world.recording_envelope(30 * MS, &mut frame);
+                }
+                let neighbor = &frame.views[0].neighbors[0];
+                assert_eq!(neighbor.envelope_seq, 0);
+                assert_eq!(neighbor.envelope_age_ms, Some(22.004));
+                assert_eq!(neighbor.capsules.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn both_envelopes_recover_geometry_after_a_missing_peak_state() {
+        for recording in [false, true] {
+            let mut world = World::new(two_spinners(), 0, recording);
+            world.apply(view(0, 100 * MS), 0);
+            world.apply(view(1, 2 * MS), 10 * MS);
+            world.apply(published(2, 1, 10 * MS), 10 * MS);
+            let mut frame = world.frame(20 * MS);
+            if recording {
+                world.recording_envelope(20 * MS, &mut frame);
+            }
+            let neighbor = &frame.views[0].neighbors[0];
+            assert_eq!(neighbor.seq, 1);
+            assert_eq!(neighbor.envelope_seq, 0);
+            assert_eq!(neighbor.envelope_age_ms, Some(110.002));
+            assert_eq!(neighbor.capsules.len(), 0);
+            let mut frame = world.frame(30 * MS);
+            if recording {
+                world.recording_envelope(30 * MS, &mut frame);
+            }
+            let neighbor = &frame.views[0].neighbors[0];
+            assert_eq!(neighbor.envelope_seq, 1);
+            assert_eq!(neighbor.envelope_age_ms, Some(22.004));
+            assert_eq!(neighbor.capsules.len(), 2);
+        }
+    }
+
+    #[test]
+    fn sawtooth_envelope_is_exact_at_20_50_and_100_ms() {
+        for period_ms in [20, 50, 100] {
+            let mut world = World::new(two_spinners(), 0, false);
+            world.apply(published(2, 0, 0), 0);
+            world.apply(view(0, 2 * MS), 0);
+            world.frame(5 * MS);
+            let mut peaks = Vec::new();
+            for ms in 6..=305 {
+                if ms % 20 == 0 {
+                    world.apply(view(0, 2 * MS), ms * MS);
+                }
+                if (ms - 5) % period_ms == 0 {
+                    let frame = world.frame(ms * MS);
+                    let neighbor = &frame.views[0].neighbors[0];
+                    peaks.push(neighbor.envelope_age_ms);
+                    let elapsed_ms = ms % 20;
+                    assert_eq!(
+                        neighbor.age_ms,
+                        Some(milliseconds(2 * MS + drift_span(elapsed_ms * MS)))
+                    );
+                }
+            }
+            assert_eq!(peaks, vec![Some(22.004); (300 / period_ms) as usize]);
+        }
+    }
+
+    #[test]
+    fn live_and_recorded_intervals_reset_independently() {
+        let mut world = World::new(two_spinners(), 0, true);
+        world.apply(published(2, 0, 0), 0);
+        world.apply(view(0, 100 * MS), 0);
+        let mut frame = world.frame(0);
+        world.recording_envelope(0, &mut frame);
+        world.apply(view(0, 2 * MS), 10 * MS);
+        assert_eq!(
+            world.frame(20 * MS).views[0].neighbors[0].envelope_age_ms,
+            Some(110.002)
+        );
+        world.apply(view(0, 2 * MS), 30 * MS);
+        let mut frame = world.frame(40 * MS);
+        assert_eq!(frame.views[0].neighbors[0].envelope_age_ms, Some(22.004));
+        world.recording_envelope(40 * MS, &mut frame);
+        assert_eq!(frame.views[0].neighbors[0].envelope_age_ms, Some(110.002));
+        world.apply(view(0, 2 * MS), 50 * MS);
+        let mut frame = world.frame(60 * MS);
+        world.recording_envelope(60 * MS, &mut frame);
+        assert_eq!(frame.views[0].neighbors[0].envelope_age_ms, Some(22.004));
+    }
+
+    #[test]
+    fn expired_view_does_not_contaminate_a_later_interval() {
+        let mut world = World::new(two_spinners(), 0, false);
+        world.apply(published(2, 0, 0), 0);
+        world.apply(view(0, 2 * MS), 0);
+        assert_eq!(world.frame(1100 * MS).views, []);
+        world.apply(published(2, 1, 1200 * MS), 1200 * MS);
+        world.apply(view(1, 2 * MS), 1200 * MS);
+        assert_eq!(
+            world.frame(1205 * MS).views[0].neighbors[0].envelope_age_ms,
+            Some(7.001)
+        );
+    }
+
+    #[test]
+    fn envelope_keeps_the_held_geometry_at_peak_age() {
+        let capsule = |x, radius| frame::Capsule {
+            a: [x, 0., 0.],
+            b: [x, 0., 1.],
+            radius,
+            speed: None,
+        };
+        let mut envelope = Envelope::default();
+        envelope.include(1, 20 * MS, &[capsule(0., 0.25)]);
+        envelope.include(2, 2 * MS, &[capsule(1., 0.125)]);
+        envelope.include(2, 2 * MS, &[capsule(1., 0.125)]);
+        assert_eq!(envelope.age_ns, 20 * MS);
+        assert_eq!(envelope.capsules, [capsule(0., 0.25)]);
+        assert_eq!(envelope.seq, 1);
+        envelope.include(3, 20 * MS, &[capsule(2., 0.25)]);
+        assert_eq!(envelope.capsules, [capsule(2., 0.25)]);
+        assert_eq!(envelope.seq, 3);
+    }
+
+    #[test]
+    fn unbounded_interval_recovers_after_both_consumers_close_it() {
+        let mut world = World::new(two_spinners(), 0, true);
+        world.apply(published(2, 0, 0), 0);
+        world.apply(view(0, AGE_UNBOUNDED), 0);
+        world.apply(view(0, 2 * MS), 20 * MS);
+        let mut frame = world.frame(25 * MS);
+        let neighbor = &frame.views[0].neighbors[0];
+        assert_eq!(neighbor.age_ms, Some(7.001));
+        assert_eq!(neighbor.envelope_age_ms, None);
+        assert!(!neighbor.bounded);
+        world.recording_envelope(25 * MS, &mut frame);
+        assert!(!frame.views[0].neighbors[0].bounded);
+        let mut frame = world.frame(30 * MS);
+        assert!(frame.views[0].neighbors[0].bounded);
+        world.recording_envelope(30 * MS, &mut frame);
+        assert!(frame.views[0].neighbors[0].bounded);
     }
 
     #[test]
@@ -716,7 +1031,7 @@ mod tests {
         for existing in [false, true] {
             let mut scene = two_spinners();
             scene.models = vec![shape.clone()];
-            let mut world = World::new(scene, 0);
+            let mut world = World::new(scene, 0, false);
             let mut sample = state(3., 0.);
             sample.model_id = shape.id();
             sample.joints = vec![0.; shape.tree().joint_count()];
@@ -836,7 +1151,7 @@ mod tests {
     #[test]
     fn departure_watermark_blocks_delayed_and_pre_discovery_states() {
         for hear_first in [false, true] {
-            let mut world = World::new(two_spinners(), 0);
+            let mut world = World::new(two_spinners(), 0, false);
             world.apply(truth(2, 0, 0.), 0);
             if hear_first {
                 world.apply(published(2, 10, 0), 1);
@@ -1020,7 +1335,7 @@ mod tests {
 
     #[test]
     fn only_the_latest_states_are_kept() {
-        let mut world = World::new(two_spinners(), 0);
+        let mut world = World::new(two_spinners(), 0, false);
         (0..=KEPT_STATES as u32).for_each(|seq| world.apply(published(2, seq, 0), 0));
         // State 0 has been dropped and state 1 is the oldest kept.
         world.apply(view(0, MS), 0);
@@ -1118,7 +1433,7 @@ mod tests {
         let json = serde_json::to_string(&frame).expect("a frame is plain data");
         let numbers_only = |text: &str| !text.contains("inf") && !text.contains("NaN");
         assert!(numbers_only(&json), "{json}");
-        assert_eq!(json.matches("null").count(), 3, "{json}");
+        assert_eq!(json.matches("null").count(), 4, "{json}");
     }
 
     #[test]
@@ -1215,7 +1530,7 @@ mod tests {
 
     #[test]
     fn far_from_origin_capsules_contain_their_true_links() {
-        let mut world = World::new(two_spinners(), 0);
+        let mut world = World::new(two_spinners(), 0, false);
         let state = state(13.5, 0.);
         world.apply(
             Event::Published {
@@ -1242,7 +1557,7 @@ mod tests {
     #[test]
     fn message_rate_is_the_count_over_the_last_whole_second() {
         const SECOND: u64 = 1_000_000_000;
-        let mut world = World::new(two_spinners(), 0);
+        let mut world = World::new(two_spinners(), 0, false);
         (0..7).for_each(|at| world.apply(Event::Invalid, at * 100 * MS));
         let rate = |world: &mut World, now_ns| world.frame(now_ns).metrics.messages_per_s;
         assert_eq!(rate(&mut world, SECOND - 1), 0);

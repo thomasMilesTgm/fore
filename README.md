@@ -130,8 +130,8 @@ scripts/viewer --replay viewer/recordings/demo.jsonl.gz
 ```
 
 Open the printed URL. The included demo records five robots on two QNX VMs: 116.75 seconds
-at 20 Hz, in a 4.86 MB gzip file (4,861,786 bytes). It reports zero certificate failures in
-2,598,850 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. The page draws published capsules immediately, then loads the pinned robot meshes from upstream.
+at 20 Hz, in a 5.56 MB gzip file (5,560,331 bytes). It reports zero certificate failures in
+2,598,978 claim checks. Playback has pause, scrubbing and 0.5×/1×/2× speed. The page draws published capsules immediately, then loads the pinned robot meshes from upstream.
 No QNX, Rust or bridge is needed. A failed model download keeps its capsules and displays a notice.
 
 The geometry selector (or **V**) offers Visual, Visual + claim overlay, Collision and Capsules.
