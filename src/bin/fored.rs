@@ -406,6 +406,34 @@ fn expected_neighbours(
     regions: &[cells::Cell],
     listen_cells: &[u8],
 ) -> anyhow::Result<Vec<u32>> {
+    for (index, a) in fleet.iter().enumerate() {
+        for b in &fleet[index + 1..] {
+            if Limits::of(a.model).base_speed == 0.
+                && Limits::of(b.model).base_speed == 0.
+                && cells::cell_at(regions, a.base) != cells::cell_at(regions, b.base)
+            {
+                let reach = |model| {
+                    models
+                        .iter()
+                        .find(|shape| shape.model() == model)
+                        .map(Shape::reach)
+                        .context("expected robot model is not loaded")
+                };
+                let clearance =
+                    cells::fixed_clearance(a.base, reach(a.model)?, b.base, reach(b.model)?);
+                anyhow::ensure!(
+                    clearance > 0.,
+                    concat!(
+                        "fixed robots {} and {} in different cells ",
+                        "have reach clearance {:.6} m"
+                    ),
+                    a.robot,
+                    b.robot,
+                    clearance
+                );
+            }
+        }
+    }
     let memberships = fleet
         .iter()
         .map(|expected| {
@@ -640,8 +668,8 @@ impl Daemon {
                 Limits::of(self.model).base_speed,
                 Duration::from_nanos(time::now_ns().saturating_sub(joints.sent_ns)),
             );
-            if self.model == Model::RebotArm {
-                next.cells.insert(self.cell);
+            if Limits::of(self.model).base_speed == 0. {
+                next.cells = [self.cell].into();
             }
             handover.publish(
                 &mut membership,
@@ -1376,26 +1404,48 @@ mod handover_tests {
     }
 
     #[test]
-    fn startup_expectations_include_reach_across_nominal_cell_labels() {
+    fn startup_expectations_keep_fixed_arms_local_and_include_the_visitor() {
         let models = [
             Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("arm"),
             Shape::from_urdf(Model::Rpo, include_str!("../cells/humanoid.urdf")).expect("humanoid"),
         ];
         let fleet = [
-            "1@rebot-arm@-1.7,0,0",
-            "2@rebot-arm@-0.9,0,3.1415927",
-            "3@rebot-arm@0.9,0,0",
-            "4@rebot-arm@1.7,0,3.1415927",
-            "10@rpo@-2.5,-0.8,0",
+            "1@rebot-arm@-3.05,0,0",
+            "2@rebot-arm@-1.35,0,3.1415927",
+            "3@rebot-arm@1.35,0,0",
+            "4@rebot-arm@3.05,0,3.1415927",
+            "10@rpo@0,0,0",
         ]
         .into_iter()
         .map(|text| text.parse().expect("layout robot"))
         .collect::<Vec<cli::Expected>>();
+        let regions = cells::demo().expect("regions");
+        for (id, expected) in [
+            (1, vec![2, 10]),
+            (2, vec![1, 10]),
+            (3, vec![4, 10]),
+            (4, vec![3, 10]),
+            (10, vec![1, 2, 3, 4]),
+        ] {
+            assert_eq!(
+                expected_neighbours(id, &fleet, &models, &regions, &[]).expect("fleet"),
+                expected
+            );
+        }
+        // The tutorial arms may overlap within their shared home cell.
+        let arms = ["1@rebot-arm@-1.7,0,0", "2@rebot-arm@-0.9,0,3.1415927"]
+            .into_iter()
+            .map(|text| text.parse().expect("arm layout"))
+            .collect::<Vec<_>>();
         assert_eq!(
-            expected_neighbours(1, &fleet, &models, &cells::demo().expect("regions"), &[])
-                .expect("fleet"),
-            [2, 3, 10]
+            expected_neighbours(1, &arms, &models, &regions, &[]).expect("arms"),
+            [2]
         );
+        // Moving the inner bases near the crossing invalidates fixed-cell isolation.
+        let mut overlapping = fleet;
+        overlapping[1].base.x = -0.1;
+        overlapping[2].base.x = 0.1;
+        assert!(expected_neighbours(1, &overlapping, &models, &regions, &[]).is_err());
     }
 
     #[test]

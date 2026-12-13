@@ -99,6 +99,15 @@ scripts/viewer
 scripts/demo stop
 ```
 
+The `five` demo sends the humanoid around a figure eight through both cells' arm gaps. Cell A's
+arms yield late, so the humanoid stops and then passes; cell B's arms tuck early so it passes at
+full speed. Each controller decides from its own twin's answers. Run `scripts/viewer --simulate`
+for the same controller demo on the host, without QNX. The host simulation releases motion
+after 100 ms; it does not use the production startup barrier. The humanoid joins both cells
+and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the humanoid.
+LEAVE is sent when a robot moves beyond a cell's departure threshold, which this route never
+does. The two-arm layout remains available.
+
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.

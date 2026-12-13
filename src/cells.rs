@@ -19,8 +19,9 @@ pub const SAMPLE_RESERVE: f64 =
 pub const UPDATE_BUDGET: Duration = Duration::from_millis(20);
 const MAX_DECISION_AGE: Duration = Duration::from_millis(100);
 // Original floor dimensions in metres.
-const MIN_REGION_WIDTH: f64 = 1.9;
-const MIN_REGION_DEPTH: f64 = 1.5;
+// Include the crossing and both lobe approaches: discovery must finish before a pass.
+const MIN_REGION_WIDTH: f64 = 6.4;
+const MIN_REGION_DEPTH: f64 = 3.5;
 
 // Kinematics only, from Seeed-Projects/reBot-DevArm and Roboparty/roboto_origin.
 #[cfg(test)]
@@ -56,8 +57,8 @@ pub fn demo() -> Result<Vec<Cell>, TwinError> {
     let reach = cones.reach(&tree);
     // Each region encloses both fixed arms' complete reach, and the original floor outline.
     Ok([
-        (0, "CELL A", -1.7_f32, -0.9_f32),
-        (1, "CELL B", 0.9_f32, 1.7_f32),
+        (0, "CELL A", -3.05_f32, -1.35_f32),
+        (1, "CELL B", 1.35_f32, 3.05_f32),
     ]
     .into_iter()
     .map(|(id, name, left, right)| Cell {
@@ -82,12 +83,19 @@ pub fn cell_at(cells: &[Cell], pose: Pose) -> Option<u8> {
         .map(|cell| cell.id)
 }
 
+// Positive clearance between pose-independent horizontal reach bounds excludes contact.
+pub fn fixed_clearance(a: Pose, a_reach: f64, b: Pose, b_reach: f64) -> f64 {
+    (f64::from(a.x) - f64::from(b.x)).hypot(f64::from(a.y) - f64::from(b.y)) - a_reach - b_reach
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Membership {
     pub cells: BTreeSet<u8>,
 }
 
 impl Membership {
+    // `speed` is the base speed cap, not its instantaneous speed. Fixed residents may
+    // use one cell only when the configured fleet has disjoint reaches across cells.
     pub fn update(
         &mut self,
         regions: &[Cell],
@@ -97,6 +105,10 @@ impl Membership {
         sample_age: Duration,
     ) {
         if sample_age > MAX_DECISION_AGE {
+            return;
+        }
+        if speed == 0. {
+            self.cells = cell_at(regions, pose).into_iter().collect();
             return;
         }
         self.cells = regions
@@ -157,19 +169,48 @@ mod tests {
     fn exact_thresholds_and_reversal_keep_the_closed_boundary() {
         let regions = [region(0., 0.)];
         let mut member = Membership::default();
-        // Zero base speed makes both thresholds exactly representable.
+        // 0.88 m reach plus 1 m/s times 1.12 s is exactly 2 m.
         for (x, expected) in [
-            (2_f32.next_up(), false),
-            (2., true),
-            (2.25, true),
-            (2.125, true),
-            (2.25_f32.next_up(), false),
-            (2_f32.next_up(), false),
-            (2., true),
+            (3_f32.next_up(), false),
+            (3., true),
+            (3.25, true),
+            (3.125, true),
+            (3.25_f32.next_up(), false),
+            (3_f32.next_up(), false),
+            (3., true),
         ] {
-            member.update(&regions, Pose { x, y: 0., yaw: 0. }, 1., 0., Duration::ZERO);
+            member.update(
+                &regions,
+                Pose { x, y: 0., yaw: 0. },
+                0.88,
+                1.,
+                Duration::ZERO,
+            );
             assert_eq!(member.cells.contains(&0), expected);
         }
+    }
+
+    #[test]
+    fn fixed_membership_replaces_old_overlap_and_keeps_stale_decisions() {
+        let regions = demo().expect("demo regions");
+        let mut member = Membership {
+            cells: [0, 1].into(),
+        };
+        let pose = Pose {
+            x: 1.35,
+            y: 0.,
+            yaw: 0.,
+        };
+        member.update(
+            &regions,
+            pose,
+            1.,
+            0.,
+            MAX_DECISION_AGE + Duration::from_nanos(1),
+        );
+        assert_eq!(member.cells, [0, 1].into());
+        member.update(&regions, pose, 1., 0., MAX_DECISION_AGE);
+        assert_eq!(member.cells, [1].into());
     }
 
     #[test]
@@ -214,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_residents_join_every_region_their_reach_touches() {
+    fn fixed_residents_join_only_their_home_cell() {
         let regions = demo().expect("demo regions");
         let tree = Tree::from_urdf(ARM_URDF).expect("arm kinematics");
         let cones = DiscoveryReach::new(
@@ -224,10 +265,10 @@ mod tests {
         )
         .expect("arm geometry");
         for (x, expected) in [
-            (-1.7, vec![0]),
-            (-0.9, vec![0, 1]),
-            (0.9, vec![0, 1]),
-            (1.7, vec![1]),
+            (-3.05, vec![0]),
+            (-1.35, vec![0]),
+            (1.35, vec![1]),
+            (3.05, vec![1]),
         ] {
             let mut member = Membership::default();
             member.update(
@@ -288,7 +329,7 @@ mod tests {
             }
             assert!(overlap);
             assert_eq!(joins, [1, 1]);
-            assert_eq!(leaves, if x < 0. { [1, 0] } else { [0, 1] });
+            assert_eq!(leaves, [0, 0]);
         }
     }
 }

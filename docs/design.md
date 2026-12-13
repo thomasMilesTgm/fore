@@ -78,8 +78,9 @@ Each view is one datagram: at most 16 entries, 412 bytes including the header, b
 `fore-robot` and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
 the joint state it was computed from. Age then counts from when the joints were sampled.
 
-Every robot publishes to and subscribes to the cells selected by the reach rule below. A fixed
-arm has zero base speed, but its full reach can still touch more than one cell.
+Fixed robots (base speed cap zero) publish and listen only in their home cell. Mobile robots
+publish and subscribe to every cell selected by the reach rule below. Overlapping discovery
+regions do not make a fixed arm a resident of the other cell.
 
 ### Model identity and receiver requirements
 
@@ -212,13 +213,18 @@ These bounded diagnostics distinguish old samples from conservative clock estima
 
 | Id | Robot | Model | Cell | Base (x, y, yaw) |
 | --- | --- | --- | --- | --- |
-| 1 | arm-a1 | reBot arm | A | −1.7, 0, 0 |
-| 2 | arm-a2 | reBot arm | A | −0.9, 0, π |
-| 3 | arm-b1 | reBot arm | B | 0.9, 0, 0 |
-| 4 | arm-b2 | reBot arm | B | 1.7, 0, π |
-| 10 | humanoid-1 | roboto_origin humanoid | A, then B | walks y = −0.8 between x = −2.5 and 2.5 |
+| 1 | arm-a1 | reBot arm | A | −3.05, 0, 0 |
+| 2 | arm-a2 | reBot arm | A | −1.35, 0, π |
+| 3 | arm-b1 | reBot arm | B | 1.35, 0, 0 |
+| 4 | arm-b2 | reBot arm | B | 3.05, 0, π |
+| 10 | humanoid-1 | roboto_origin humanoid | A and B | starts at 0, 0, 0; figure eight through both gaps |
 
-Each program takes these on its command line; nothing is discovered centrally.
+The `five` layout has 1.7 m between each pair of arm bases, centred at x = ±2.2 m.
+Cell A's arms use `--yield-to 10 --yield-gap 0.2`; cell B uses the same controller with
+`--yield-gap 1.4`. The humanoid alone uses `--restart-gap 0.15`. Each program takes these on its
+command line; nothing is decided centrally.
+The `arms` layout retains its original bases (−1.7 and −0.9 m), reach script and no yielding;
+Tutorial Part 2's commands are unchanged.
 
 ## Hand-over between cells
 
@@ -229,7 +235,10 @@ When the last cell goes, the daemon discards the neighbour, its clock and delaye
 A newly heard neighbour is pinged immediately and is untrusted until its clock is bounded.
 
 `cells` holds the demo's shared floor regions. Each rectangle encloses the original outline and
-both fixed arms' full reach from their deployed bases. Reach sums the lengths of the URDF chain,
+both fixed arms' full reach from their deployed bases. The five-robot regions are 6.4 × 3.5 m,
+centred at (−2.2, 0) and (2.2, 0). The extra crossing and upper-return coverage keeps neighbours
+heard for the entire figure eight, avoiding rediscovery holds during a pass. The viewer draws
+these same regions from the bridge hello; there is no separate hard-coded box layout. Reach sums the lengths of the URDF chain,
 maximum prismatic travel, and link capsule extent, including rounding allowance. This 3D bound
 also bounds horizontal reach in every joint pose. The checked-in kinematic URDFs are extracts
 from the two upstream models; the deployed geometry must agree with them. Mobile visitors do
@@ -237,7 +246,9 @@ not redefine a cell's region: their own full body reach expands their membership
 This configuration supports fixed residents and mobile visitors, not arbitrary roaming fleets.
 
 Let R be a cell region, r the visitor's full body reach from its base, and v its base speed cap.
-Every publish tick selects membership from the pose of the state being published:
+Every publish tick selects membership from the pose of the state being published. A fixed
+robot selects only its home cell (nearest region centre; the daemon uses its configured home).
+For a mobile robot:
 
 - Join when distance(base, R) ≤ r + v × (JOIN_LEAD + SAMPLE_RESERVE).
 - Keep membership until that distance exceeds the join threshold plus HYSTERESIS.
@@ -247,8 +258,8 @@ Every publish tick selects membership from the pose of the state being published
   Cancel remaining repeats if the robot rejoins. Failed sends count as lost datagrams.
 
 Explicit `--listen-cell` subscriptions remain joined even after publishing membership ends.
-A fixed resident also keeps its configured home cell. These additional subscriptions are
-conservative; the demo needs no explicit extra listeners.
+These additional subscriptions are conservative, but would defeat cross-cell fog for fixed
+arms; the demo uses no explicit extra listeners.
 
 Distance to a closed region changes by no more than the distance the base moves. The body's
 pose-independent reach already covers joint motion and yaw. With sample age plus time until
@@ -256,7 +267,9 @@ the next membership update bounded by 120 ms, the reserve ensures membership is 
 any body point could reach R within JOIN_LEAD. After departure the hysteresis gives additional
 separation. On return the same join rule applies. Tests drive the real walk in both directions,
 update at publish frequency, and check coverage at every control step against both computed
-regions. They also check one join and departure per traverse and overlap in the middle.
+regions. With the widened demo regions they check one join per cell, no departure during the
+traverse, and overlapping membership. The humanoid therefore reaches every arm through that
+arm's own cell before contact is possible.
 
 This argument depends on all of the following, in addition to the cone and clock assumptions:
 
@@ -300,10 +313,16 @@ This argument depends on all of the following, in addition to the cone and clock
 - LEAVE is sent only beyond the departure threshold. All copies lost retains an unnecessarily
   large cone, which is conservative. A newly joined state must be delivered before a returning
   visitor reaches a cell; otherwise it can still be in the fog there.
-- Fixed residents also apply the reach rule, with zero base speed. The conservative regions
-  overlap: arms 2 and 3 must publish to both cells, while arms 1 and 4 use their own. Keeping
-  every arm in its home cell would violate the stated membership invariant. Mobile-mobile
-  encounters outside any shared member cell require broader region coverage.
+- Fixed robots in different cells must have strictly disjoint pose-independent reaches.
+  The demo checks all four cross-cell arm pairs against `cells::demo` and the simulation's
+  actual base layout. The closest pair, arms 2 and 3, has base separation 2.700000 m and
+  reach-envelope clearance 0.310872 m (each reach is about 1.194564 m). These bounds include
+  every joint pose, so arms cannot touch across cells even when their discovery rectangles
+  overlap. Daemon startup rejects an expected fleet with nonpositive cross-cell fixed reach
+  clearance; the bridge simulation rejects such layouts too. This requires a complete fleet
+  configuration, not merely the robots expected to be heard locally. Each arm always sees the
+  other cell's two arms in fog; the three-lap proof asserts their absence from every arm view.
+  Mobile-mobile encounters outside any shared member cell require broader region coverage.
 
 The bridge tracks observed memberships from state and LEAVE, while its neighbour views remain
 actual daemon reports. It cannot infer which daemon received a particular LEAVE; the next view
@@ -480,6 +499,82 @@ is still being held, one whose cone reaches everywhere, more than 16 neighbors, 
 cannot be reconstructed as a golf state, and a query sample older than 100 ms or stamped in the future.
 Those last cases name the robot's own id. The publishing bus still rejects future joint states.
 
+### Figure-eight motion and arm yielding
+
+`figure8` follows the corners (−2.2, −1.8), (−2.2, 2.5), (−0.3, 2.5), (0, 0),
+(2.2, −1.8), (2.2, 2.5), (0.3, 2.5), (0, 0), then repeats. Each vertical leg passes
+between one cell's arms. Upper return corners avoid the outward-tucked inner arms.
+It turns in place before translating, drives live x **and y**, and derives gait phase from
+travel and turning. The final f32 pose limiter checks Euclidean translation and yaw against
+`Limits::of(Rpo)` exactly (0.5 m/s and 1 rad/s); stopped time does not advance the route.
+The original straight `walk` remains available. Plans still use the current base pose, as above.
+The optional walker-only restart gap latches a zero speed until the planned clearance reaches
+that gap (0.15 m in `five`, the ordinary full-speed threshold). It can only reduce the normal
+speed permission. Arms reject this option, so two mutually held arms retain their original
+proportional recovery rule.
+
+Yield-enabled arms perform a front-facing pick/place cycle: joints 1–3 are 0, −2.8, −2.8 rad,
+while the wrist and fingers follow the reach cycle. Without yielding, `reach` is unchanged.
+An advisory query uses a fixed work pose against robot 10's aged cone, so changing the target
+cannot itself make the measured yield distance jump. The fixed pose is advisory only.
+The watched pose first gates the approach: its x must be within 0.4 m of the cell centre
+(0.85 m inward from the arm base), and its y must be below the arm's y. This prevents the
+inner arm from reacting to the central crossing or the upper return leg. The gap must then
+enter the configured yield distance; 2.5 seconds of proximity lets the arm finish work before
+tucking. During that interval, the gap may grow by up to 0.4 m before the timer resets, avoiding
+resets caused by gait and publication-age fluctuations. Missing poses or untrusted answers
+reset the approach timer. Both cells run the same policy, with only their yield gaps differing.
+The larger B gap starts the timer while the visitor approaches its lower corner; the A gap
+waits until it is close enough to visibly stop. The tuck turns joint1 to ±2.8 rad, choosing
+the sign from the facing direction so both arms swing away from the incoming visitor. Its other
+turning joints are −2.8, −2.8, 0.3, 0, 0 rad; fingers are ±0.04 m. All are within joint limits.
+The arm holds the tuck target for at least two seconds and resumes only when the watched base
+has passed its y coordinate and the work-pose gap exceeds the trigger by 0.4 m (or the watched
+robot has explicitly departed). Unknown gaps do not release a tuck. Missing advisory replies never authorize motion.
+
+Changing targets discards the old motion permission for one tick. The new tuck or resume plan
+must receive its own all-neighbour clearance answer before moving. Every joint, including a
+retreating joint, remains subject to the ordinary rate limiter and `speed_scale`. There is no
+escape override, central coordinator, change to caps, or change to cone construction.
+A too-late trigger can deadlock; the configuration is verified by the host acceptance run below,
+not claimed safe under arbitrary delays or altered geometry.
+
+### Reproducing the host acceptance check
+
+With fetched models, run:
+
+```bash
+cargo run --features bridge --example gap_probe
+cargo run --features bridge --example figure8_proof
+scripts/viewer --simulate
+```
+
+`gap_probe` scans the humanoid's full gait through the gap against the actual tucked geometry
+at 20, 40 and 60 ms ages. The original 0.8 m spacing cannot accommodate the busy reach cycle;
+1.7 m also leaves room for both arms' tuck transitions. The final outward tuck itself fits at
+0.8 m, but the busy arm-to-arm bound there is −0.158 m at 20 ms. At 1.7 m it is +0.089 m;
+the humanoid's minimum tucked-gap bound is +0.623 m even at 60 ms. The probe reports both the busy arm-to-arm gap and
+the humanoid's tucked-gap clearance, rather than treating spacing alone as a fit certificate.
+
+`figure8_proof` uses the bridge's five real `Motion` controllers, per-robot twin snapshots and
+seeded delayed network, with 10 ms control ticks and 20 ms publications. Wired transit is
+0.2–0.6 ms; the humanoid's wireless transit is 4–12 ms, with clock lead/drift and publication
+age included. The bridge simulation releases motion after a fixed 100 ms while states and
+clock bounds arrive; it does not use the production startup barrier. All clocks
+are passed in; there are no sleeps. It checks three full laps, reports each arm's tuck start,
+completion and resume relative to the humanoid crossing y=0, and fails on an unmet target,
+any continuous speed-zero hold over 10 s, or a claim/belief violation. A cell pass includes the
+approach, gap and upper return while |x| ≥ 0.9 m; deadlock checks cover the entire route.
+The report includes total and longest continuous stops, tuck counts per arm per lap, and
+per-pass deadlock, claim and belief violation counts (plus whole-run totals). A must have a
+continuous stop of 1.5–4 seconds on every pass. B must remain at scale ≥0.99, with both arms
+fully tucked 1–4 seconds before crossing y=0. Every arm must tuck exactly once per lap and
+resume 2–6 seconds after passage. This is host evidence, not QNX timing evidence.
+
+The bridge's demo now uses this controller path too. Generic wave scripts remain for isolated
+claim-check tests; `--fault` deliberately advances the selected demo robot several capped steps
+per tick, so it can violate the published rate assumptions.
+
 ## Latency control
 
 For the demo, `fore-bridge` can tell a `fored` to hold every state it receives for a set time before
@@ -495,7 +590,7 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
 { "hello": {
     "models": { "rebot_arm": { "joints": ["joint1", "…"], "links": ["base_link", "…"] } },
     "robots": [ { "id": 1, "name": "arm-a1", "model": "rebot_arm", "cell": 0 } ],
-    "cells": [ { "id": 0, "name": "CELL A", "x": -1.3, "y": 0, "w": 3.189, "d": 2.389 } ],
+    "cells": [ { "id": 0, "name": "CELL A", "x": -2.2, "y": 0, "w": 6.4, "d": 3.5 } ],
     "rate_hz": 20, "max_delay_ms": 200, "simulated": false, "fault": null } }
 ```
 

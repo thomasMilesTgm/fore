@@ -12,7 +12,7 @@
 # Layouts:
 #   arms   node1 runs arm-a1 and node2 runs arm-a2, facing each other in cell A
 #   five   every robot of docs/design.md: node1 runs cell A's arms and the humanoid, node2
-#          runs cell B's arms. The humanoid joins and leaves cells as it walks.
+#          runs cell B's arms. The humanoid follows a figure eight through both gaps.
 #
 # Each robot is one fored and one fore-robot on its node, logging to /data/log/<program>-<id>.log.
 # The logs grow by about 40 MB a day for each robot; start clears them. A robot alone on its
@@ -53,22 +53,22 @@ die() { echo "demo: $*" >&2; exit 1; }
 usage() { sed -n '2,/^[^#]/{/^#/!d;s/^# \{0,1\}//;p;}' "$0"; }
 
 # One robot per line: node, id, model, cell, other cells to hear (- for none), base pose,
-# script, seed.
+# script, seed, yield gap, restart gap (- disables each option).
 layout() {
     case $1 in
     arms)
         cat <<'END'
-node1 1 rebot-arm 0 - -1.7,0,0 reach 0
-node2 2 rebot-arm 0 - -0.9,0,3.1415927 reach 1
+node1 1 rebot-arm 0 - -1.7,0,0 reach 0 - -
+node2 2 rebot-arm 0 - -0.9,0,3.1415927 reach 1 - -
 END
         ;;
     five)
         cat <<'END'
-node1 1 rebot-arm 0 - -1.7,0,0 reach 0
-node1 2 rebot-arm 0 - -0.9,0,3.1415927 reach 1
-node1 10 rpo 0 - -2.5,-0.8,0 walk 0
-node2 3 rebot-arm 1 - 0.9,0,0 reach 2
-node2 4 rebot-arm 1 - 1.7,0,3.1415927 reach 3
+node1 1 rebot-arm 0 - -3.05,0,0 reach 0 0.2 -
+node1 2 rebot-arm 0 - -1.35,0,3.1415927 reach 1 0.2 -
+node1 10 rpo 0 - 0,0,0 figure8 0 - 0.15
+node2 3 rebot-arm 1 - 1.35,0,0 reach 2 1.4 -
+node2 4 rebot-arm 1 - 3.05,0,3.1415927 reach 3 1.4 -
 END
         ;;
     *) die "unknown layout: $1 (the layouts are arms and five)" ;;
@@ -83,8 +83,7 @@ urdf_of() {
     esac
 }
 
-# Print each of a layout's robots as: node id model cell hear base script seed port bus-port
-# cpu, where cpu is - for a robot alone on its node.
+# Print each layout row followed by port, bus-port and cpu, where cpu is - for a robot alone on its node.
 with_ports() {
     layout "$1" | awk -v state="$state_port" -v bus="$bus_port" -v max_id="$max_id" \
         -v own_state="$own_state_ports" -v own_bus="$own_bus_ports" -v cpus="$node_cpus" '
@@ -166,10 +165,10 @@ start)
         "$vm" ssh "$node" 'rm -f /data/log/fored-*.log /data/log/fore-robot-*.log' </dev/null ||
             die "could not reach $node"
     done
-    while read -r node id model cell hear base script seed port bus cpu; do
+    while read -r node id model cell hear base script seed yield_gap restart_gap port bus cpu; do
         peers=()
         # A robot hears, and so pings, the robots that publish to a cell it listens to.
-        while read -r peer_node peer_id _ peer_cell _ _ _ _ peer_port _ _; do
+        while read -r peer_node peer_id _ peer_cell _ _ _ _ _ _ peer_port _ _; do
             [ "$peer_id" != "$id" ] || continue
             [ "$peer_cell" = "$cell" ] || [ "$peer_cell" = "$hear" ] || continue
             peers+=(--peer "$peer_id@${ip[$peer_node]}:$peer_port")
@@ -205,13 +204,16 @@ start)
         " </dev/null || die "daemon $id on $node did not become ready (scripts/demo push?)"
         echo "ready daemon $id ($model) on $node"
     done <<<"$robots"
-    while read -r node id model cell hear base script seed port bus cpu; do
+    while read -r node id model cell hear base script seed yield_gap restart_gap port bus cpu; do
         urdf=$(urdf_of "$model")
         common="--id $id --model $model --cell $cell --urdf $urdf --interface ${ip[$node]} \
             --bus-port $bus"
+        yield_options=()
+        [ "$yield_gap" = - ] || yield_options=(--yield-to 10 --yield-gap "$yield_gap")
+        [ "$restart_gap" = - ] || yield_options+=(--restart-gap "$restart_gap")
         "$vm" ssh "$node" "
             /data/fore-robot $common --base $base --script $script --seed $seed \
-                ${FORE_ROBOT_ARGS:-} >/data/log/fore-robot-$id.log 2>&1 </dev/null &
+                ${yield_options[*]:-} ${FORE_ROBOT_ARGS:-} >/data/log/fore-robot-$id.log 2>&1 </dev/null &
             robot=\$!
             sleep 1
             kill -0 \$robot 2>/dev/null && exit 0
