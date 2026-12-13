@@ -108,10 +108,24 @@ Each one ends with something that runs, committed.
 - [x] Joint-state wire format and model ids (PR #4); `fore` on golf_simulation (PR #5). Two clean
   reviews; the first found two soundness bugs, fixed with regressions. Live on QNX: 0 missed
   periods, 1.35 million claim checks, 0 certificate failures.
-- [ ] Re-record the Pages demo on golf geometry and retime its captions.
-- [ ] Viewer draws the real meshes: STLs fetched at runtime from the upstream repos, turned into
-  golf parts by golf_js and drawn by Cinema JS; golf enclosures and cones as a toggled overlay.
-- [ ] Tom: open the upstream DesignOnce PRs (run Buck2 and `bargo chores` first).
+- [x] Re-record the Pages demo on golf geometry and retime its captions (PR #6).
+- [x] Viewer draws the real meshes, fetched at runtime from the upstream repos (PRs #7, #8).
+
+### M2.6: robots as golf assemblies in Cinema (go/no-go Monday 14 Dec 12:00, met Sunday)
+
+- [x] golf_simulation on the fork: URDF visual geometry beside collision geometry, links exported
+  as a named nested golf assembly, owned reusable poses with packed world matrices, a wasm build
+  check. Reviewed (one blocker: inline named materials), fixed, signed off.
+- [x] golf_js robot binding through golf_bind: `Robot.from_urdf`, links, joints, visual and
+  collision assemblies, `RobotPose` (122 KB of wasm).
+- [x] Cinema JS keeps nested assembly hierarchy and adds `Model.setPlacements`. Reviewed (two
+  blockers: panel refresh cost, sparse path arrays), fixed: 140-part restyle 63 ms to 3.8 ms.
+  All pushed to `golf-sim-robots` at 1edfa308.
+- [x] `fore` viewer on golf assemblies (PR #9): placements match the Rust twin within 5e-13 mm;
+  on an RTX 2070 SUPER, Visual 34 fps and the other modes 60 fps; all robots in about 18 s.
+- [x] Neighbour cones steady: the bridge reports the peak age in each frame interval; demo
+  re-recorded (0 claim and 0 belief violations in 2,598,978 checks).
+- [ ] Tom: run Buck2 and `bargo chores` on both fork branches, then open the upstream PRs.
 
 ### M3: ship (Tuesday)
 
@@ -119,7 +133,7 @@ Each one ends with something that runs, committed.
 - README finished: demo clip, QNX mechanisms with file pointers, sizing table, replay
   instructions; "work in progress" line removed.
 - Licence file, model credits and licences.
-- Tutorial Parts 1 and 2 published.
+- Tutorial Parts 1 and 2 published. Part 1's QNX steps were run on the VMs on 13 Dec.
 - Three-minute video recorded, edited and uploaded.
 - Devpost description, including where to find the QNX evidence. Submit.
 
@@ -128,7 +142,7 @@ Each one ends with something that runs, committed.
 Cut in this order:
 
 1. Open-source contribution submission
-2. Real meshes in the viewer (keep golf enclosures)
+2. Golf assemblies in the viewer (keep the mesh viewer of PR #8)
 3. Second cell and hand-over (humanoid walks through one cell)
 4. Live latency control (show two fixed latencies)
 5. Tutorial Part 2
@@ -153,9 +167,9 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 - `golf_simulation`'s robot arm example on QNX, about 1.4 times faster than real time.
 - QNX priorities, core pinning, timer pulses and message passing with priority inheritance, called
   from Rust (`examples/qnx_rt.rs`).
-- A 1 kHz loop at priority 50 holds its 1 ms spacing to about 2 µs on average (99th percentile
-  under 20 µs) with every core loaded; at the load's priority it is off by 6.5 ms. QNX 8.0's clock
-  tick is fixed at 1 ms, so loop rates are whole milliseconds.
+- A 1 kHz loop at priority 50 holds its 1 ms spacing to about 5 µs on average (99th percentile
+  16 µs) with every core loaded; at the load's priority it is off by 6.6 ms (re-run 13 Dec for the
+  tutorial). QNX 8.0's clock tick is fixed at 1 ms, so loop rates are whole milliseconds.
 - Multicast between nodes and to the host, with groups kept separate
   (`examples/mcast_smoke.rs`). The host has to join on the VM bridge's address.
 
