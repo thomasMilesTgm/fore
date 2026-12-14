@@ -1,4 +1,4 @@
-// Host process smoke test. Run from the repository root after cargo build --features bridge --bins.
+// Host process smoke test. Run from the repository root after cargo build --workspace --features bridge --bins.
 import { spawn } from 'node:child_process';
 import { openSync, closeSync, mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -24,15 +24,15 @@ for (const [take, layout] of ['fore', 'fore-deaf'].entries()) {
     const expected = kinds.flatMap((kind, i) => ['--expect', `${20 + i}@${kind}@${poses[i]}`]);
     const port = 30600 + take * 100;
     const common = i => [
-      '--layout', layout, '--id', String(20 + i), '--model', kinds[i], '--cell', '0',
+      '--id', String(20 + i), '--model', kinds[i], '--cell', '0',
       '--interface', '127.0.0.1', '--bus-port', String(port + 10 + i),
       '--name', `fore-live-${process.pid}-${take}-${20 + i}`,
     ];
     for (let i = 0; i < 3; i++) {
       const peers = kinds.flatMap((_, j) => i === j ? [] : ['--peer', `${20 + j}@127.0.0.1:${port + j}`]);
-      start('fored', [...common(i), '--port', String(port + i), ...expected, ...peers], `daemon-${20 + i}`);
+      start('fored', [...common(i), '--config', 'demos/golf/daemon.json', ...(take === 1 && i === 2 ? ['--ignore', '21'] : []), '--port', String(port + i), ...expected, ...peers], `daemon-${20 + i}`);
     }
-    start('fore-bridge', ['--layout', layout, '--interface', '127.0.0.1', '--port', String(port + 20),
+    start('fore-golf-bridge', ['--layout', layout, '--interface', '127.0.0.1', '--port', String(port + 20),
       ...(process.env.FORE_RECORD_DIR ? ['--record', `${process.env.FORE_RECORD_DIR}/${layout}.jsonl.gz`] : [])], 'bridge');
     await sleep(2000);
     // Cold model loading can take longer than the scene itself. Wait for the actual server.
@@ -61,7 +61,14 @@ for (const [take, layout] of ['fore', 'fore-deaf'].entries()) {
       }
     };
     // Start motion only once the bridge is ready, so cold model loading cannot miss the strike.
-    for (let i = 0; i < 3; i++) start('fore-robot', common(i), `robot-${20 + i}`);
+    for (let i = 0; i < 3; i++) start('fore-golf-robot', [...common(i), '--layout', layout], `robot-${20 + i}`);
+    // Cold model loading happens before controllers publish. Wait for samples from every
+    // controller, then measure the same 16-second motion window as before.
+    for (let tries = 0; tries < 600 && !(last?.truth?.length === 3 && last.truth.every(r => r.status === 'live')); tries++) {
+      assert.ok(children.every(child => child.exitCode === null), 'processes alive during startup');
+      await sleep(100);
+    }
+    assert.ok(last?.truth?.length === 3 && last.truth.every(r => r.status === 'live'), 'all controllers published after model loading');
     await sleep(16000);
     assert.ok(children.every(child => child.exitCode === null), 'all controller processes alive');
     assert.ok(last, 'received live frames');

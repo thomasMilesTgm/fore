@@ -1,8 +1,8 @@
 //! Shared golf layout and scripts. Distances in metres, time in seconds.
-use crate::bounds::Shape;
-use crate::wire::Model;
-use crate::wire::Pose;
-use crate::wire::State;
+use fore::bounds::Shape;
+use fore::wire::Model;
+use fore::wire::Pose;
+use fore::wire::State;
 pub const ADDRESS_SECONDS: f64 = 2.;
 pub const DURATION_NS: u64 = 6_000_000_000;
 pub const TARGET_X: f32 = 16.5;
@@ -19,10 +19,10 @@ pub fn base(id: u32) -> Pose {
         yaw: if id == 22 { std::f32::consts::PI } else { 0. },
     }
 }
-pub fn shapes() -> Result<Vec<Shape>, crate::bounds::TwinError> {
+pub fn shapes() -> Result<Vec<Shape>, fore::bounds::TwinError> {
     Ok(vec![
         humanoid(Model::Golfer)?,
-        crate::ballistic::shape()?,
+        fore::ballistic::shape()?,
         humanoid(Model::Target)?,
     ])
 }
@@ -56,23 +56,23 @@ pub fn state(shape: &Shape, id: u32, t: f64, pose: Pose, fall: Option<f64>) -> S
     }
 }
 #[cfg(feature = "bridge")]
-pub fn scene() -> Result<crate::bridge::scene::Scene, crate::bounds::TwinError> {
-    Ok(crate::bridge::scene::Scene {
+pub fn scene() -> Result<fore::bridge::scene::Scene, fore::bounds::TwinError> {
+    Ok(fore::bridge::scene::Scene {
         models: shapes()?,
         robots: vec![
-            crate::bridge::scene::Robot {
+            fore::bridge::scene::Robot {
                 id: 20,
                 name: "golfer".into(),
                 model: Model::Golfer,
                 cell: 0,
             },
-            crate::bridge::scene::Robot {
+            fore::bridge::scene::Robot {
                 id: 21,
                 name: "golf-ball".into(),
                 model: Model::GolfBall,
                 cell: 0,
             },
-            crate::bridge::scene::Robot {
+            fore::bridge::scene::Robot {
                 id: 22,
                 name: "target".into(),
                 model: Model::Target,
@@ -84,23 +84,23 @@ pub fn scene() -> Result<crate::bridge::scene::Scene, crate::bounds::TwinError> 
 }
 
 /// Extend the pinned humanoid; mesh digests remain part of its variant identity.
-pub fn humanoid(model: Model) -> Result<Shape, crate::bounds::TwinError> {
+pub fn humanoid(model: Model) -> Result<Shape, fore::bounds::TwinError> {
     Shape::humanoid_variant(
         model,
-        std::path::Path::new(crate::bounds::HUMANOID_URDF_PATH),
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+        fragment(model),
     )
 }
-pub fn variant_xml(base: &str, model: Model) -> String {
-    let fragment = match model {
-        Model::Golfer => include_str!("cells/golfer.xml"),
-        Model::Target => include_str!("cells/target.xml"),
+pub fn fragment(model: Model) -> &'static str {
+    match model {
+        Model::Golfer => include_str!("golfer.xml"),
+        Model::Target => include_str!("target.xml"),
         _ => "",
-    };
-    base.replace("</robot>", &format!("{fragment}</robot>"))
+    }
 }
 
-pub fn cells() -> Vec<crate::cells::Cell> {
-    vec![crate::cells::Cell {
+pub fn cells() -> Vec<fore::cells::Cell> {
+    vec![fore::cells::Cell {
         id: 0,
         name: "FORE".into(),
         x: 10.,
@@ -114,8 +114,8 @@ pub fn cells() -> Vec<crate::cells::Cell> {
 pub fn head_contact(
     shape: &Shape,
     state: &State,
-    ball: crate::ballistic::Sample,
-) -> Result<bool, crate::joints::KinematicsError> {
+    ball: fore::ballistic::Sample,
+) -> Result<bool, fore::joints::KinematicsError> {
     use golf::spaces::Isometry3;
     use golf::spaces::Rotation3;
     use golf::spaces::Vector3;
@@ -124,7 +124,7 @@ pub fn head_contact(
             Vector3::new(
                 f64::from(state.pose.x),
                 f64::from(state.pose.y),
-                f64::from(crate::model::GOLFER.base_height),
+                f64::from(fore::model::GOLFER.base_height),
             ),
             Rotation3::from_axis_angle(Vector3::Z, f64::from(state.pose.yaw)),
         ),
@@ -148,7 +148,7 @@ pub fn head_contact(
         .zip([0.06, 0.03, 0.02])
         .map(|((p, centre), half)| ((p - centre).abs() - half).max(0.).powi(2))
         .sum::<f64>();
-    Ok(distance2 <= crate::ballistic::RADIUS.powi(2))
+    Ok(distance2 <= fore::ballistic::RADIUS.powi(2))
 }
 
 /// Narrow-phase plant contact on Golf's placed collision meshes. A negative
@@ -173,8 +173,8 @@ impl ContactMeshes {
     }
     pub fn touches(
         &self,
-        target: &crate::bounds::OwnedState,
-        ball: &crate::bounds::OwnedState,
+        target: &fore::bounds::OwnedState,
+        ball: &fore::bounds::OwnedState,
     ) -> anyhow::Result<bool> {
         if target.physical_gap(ball).is_none_or(|gap| gap > 0.) {
             return Ok(false);
@@ -185,11 +185,11 @@ impl ContactMeshes {
     /// Sampled physical mesh separation, in metres; zero for intersection/containment.
     pub fn gap(
         &self,
-        target: &crate::bounds::OwnedState,
-        ball: &crate::bounds::OwnedState,
+        target: &fore::bounds::OwnedState,
+        ball: &fore::bounds::OwnedState,
     ) -> anyhow::Result<f64> {
         let ball_at = ball.placements()?[0].pose();
-        let radius = crate::ballistic::RADIUS * 1000.;
+        let radius = fore::ballistic::RADIUS * 1000.;
         let mut minimum = f64::INFINITY;
         for (parts, location) in self.target.iter().zip(target.placements()?) {
             // Keep the large STL BVHs fixed. Move only the small sphere into link space.
@@ -233,7 +233,7 @@ mod tests {
         for (id, model) in [(20, super::Model::Golfer), (22, super::Model::Target)] {
             let shape = super::humanoid(model).unwrap();
             let state = super::state(&shape, id, 0., super::base(id), None);
-            let mut workspace = crate::bounds::Workspace::for_shape(&shape).unwrap();
+            let mut workspace = fore::bounds::Workspace::for_shape(&shape).unwrap();
             let (current, plan) = workspace
                 .motion_poses(&shape, state.pose, &state.joints, &state.plan)
                 .unwrap();

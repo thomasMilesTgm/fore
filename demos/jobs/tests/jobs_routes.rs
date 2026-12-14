@@ -1,15 +1,15 @@
 #[path = "support/job_environment.rs"]
 mod queries;
 use fore::bounds::Shape;
-use fore::jobs::*;
-use fore::motion::Motion;
 use fore::wire::Model;
+use fore_figure8::motion::Motion;
+use fore_jobs::jobs::*;
 #[test]
 fn every_directed_corridor_clears_the_environment() -> anyhow::Result<()> {
     let arm = Shape::load_urdf_with_sizes(
         Model::RebotArm,
         std::path::Path::new(fore::bounds::ARM_URDF_PATH),
-        &fore::model::JOBS_ARM,
+        &fore_jobs::ARM,
     )?;
     let meshes = queries::RobotMeshes::new(&arm)?;
     for (a, qa) in [

@@ -1,0 +1,37 @@
+[package]
+name = "fore-golf"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dev-dependencies]
+serde_json = "1"
+flate2 = "1"
+
+[dependencies]
+fore = { path = "../.." }
+anyhow = "1"
+thiserror = "2"
+golf = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a101e2a6dfa9b11adf74aa9f1098850" }
+
+[features]
+bridge = ["fore/bridge"]
+
+[[bin]]
+name = "fore-golf-robot"
+path = "src/main.rs"
+
+[[bin]]
+name = "fore-golf-bridge"
+path = "src/bridge_main.rs"
+required-features = ["bridge"]
+
+[[example]]
+name = "fore_proof"
+test = true
+required-features = ["bridge"]
+
+[[example]]
+name = "recording_golf_gap"
+test = true
+required-features = ["bridge"]

@@ -6,7 +6,6 @@ use std::path::Path;
 use anyhow::Context;
 use fore::bounds::Shape;
 use fore::bridge::scene::Scene;
-use fore::bridge::sim::Simulation;
 use fore::bridge::world::World;
 use fore::wire::BoxPhase;
 use fore::wire::Model;
@@ -41,11 +40,11 @@ fn require_coverage(world: &World, now: u64, views: u64, checks: u64) -> anyhow:
 }
 
 fn scene() -> anyhow::Result<Scene> {
-    Ok(Scene::with_models(vec![
+    Ok(fore_jobs::scene::with_models(vec![
         Shape::load_urdf_with_sizes(
             Model::RebotArm,
             Path::new(fore::bounds::ARM_URDF_PATH),
-            &fore::model::JOBS_ARM,
+            &fore_jobs::ARM,
         )?,
         Shape::load_urdf(Model::Rpo, Path::new(fore::bounds::HUMANOID_URDF_PATH))?,
     ])?)
@@ -116,7 +115,7 @@ impl Handover {
 
 fn run(seed: u64) -> anyhow::Result<()> {
     let scene = scene()?;
-    let mut sim = Simulation::jobs(scene.clone(), seed)?;
+    let mut sim = fore_jobs::sim::jobs(scene.clone(), seed)?;
     sim.enable_qnx_jitter();
     let mut world = World::new(scene.clone(), 0, false);
     let human_meshes = environment_queries::RobotMeshes::new(
@@ -137,8 +136,8 @@ fn run(seed: u64) -> anyhow::Result<()> {
             .geometry(Model::Rpo)
             .context("missing humanoid geometry")?;
         let at = shape.positioned(
-            fore::jobs::stance(fore::jobs::pick(cell)),
-            &fore::jobs::human_joints(shape.tree(), true)?,
+            fore_jobs::jobs::stance(fore_jobs::jobs::pick(cell)),
+            &fore_jobs::jobs::human_joints(shape.tree(), true)?,
         )?;
         environment_clearance.check(
             &human_meshes,
@@ -269,7 +268,9 @@ fn run(seed: u64) -> anyhow::Result<()> {
             let arm_id = 1 + 2 * u32::from(d.cell);
             if d.placed.is_none() {
                 // Only the incoming approach to this pick spot counts, not the source tray.
-                let near = (human.pose().x - fore::jobs::stance(fore::jobs::pick(d.cell)).x).abs()
+                let near = (human.pose().x
+                    - fore_jobs::jobs::stance(fore_jobs::jobs::pick(d.cell)).x)
+                    .abs()
                     < 0.05
                     && human.pose().y > -1.4;
                 if near && *human_speed == 0. {
@@ -309,9 +310,9 @@ fn run(seed: u64) -> anyhow::Result<()> {
         }
         if let Some(e) = frame.box_event {
             if let Some(old) = previous {
-                max_step = max_step.max(fore::jobs::distance(e.position, old));
+                max_step = max_step.max(fore_jobs::jobs::distance(e.position, old));
                 anyhow::ensure!(
-                    fore::jobs::distance(e.position, old) < 0.04,
+                    fore_jobs::jobs::distance(e.position, old) < 0.04,
                     "box discontinuity at {seconds}: {old:?} -> {:?}",
                     e.position
                 );
@@ -524,7 +525,7 @@ mod tests {
     #[test]
     fn missing_views_and_missing_pair_fail_acceptance() -> anyhow::Result<()> {
         let scene = scene()?;
-        let mut sim = Simulation::jobs(scene.clone(), 1)?;
+        let mut sim = fore_jobs::sim::jobs(scene.clone(), 1)?;
         let mut complete = World::new(scene.clone(), 0, false);
         let mut missing = World::new(scene.clone(), 0, false);
         let mut empty = World::new(scene, 0, false);

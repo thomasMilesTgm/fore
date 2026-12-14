@@ -37,17 +37,17 @@ fn signals_finish_gzip_with_the_served_frame() {
             let listener = TcpListener::bind("127.0.0.1:0").expect("reserve test port");
             let address = listener.local_addr().expect("test address");
             drop(listener);
-            let path = PathBuf::from(format!(
-                "target/signal-{}-{signal}.jsonl.gz",
+            let path = std::env::temp_dir().join(format!(
+                "fore-signal-{}-{signal}.jsonl.gz",
                 std::process::id()
             ));
-            let child = Command::new(env!("CARGO_BIN_EXE_fore-bridge"))
+            let child = Command::new(env!("CARGO_BIN_EXE_fore-figure8-bridge"))
                 .args([
                     "--simulate",
                     "--arm-urdf",
-                    "src/cells/arm.urdf",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/cells/arm.urdf"),
                     "--humanoid-urdf",
-                    "src/cells/humanoid.urdf",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/cells/humanoid.urdf"),
                     "--port",
                 ])
                 .arg(address.port().to_string())

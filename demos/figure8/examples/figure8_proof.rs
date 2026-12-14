@@ -5,9 +5,9 @@ use std::path::Path;
 use anyhow::Context;
 use fore::bounds::Shape;
 use fore::bridge::scene::Scene;
-use fore::bridge::sim::Simulation;
 use fore::bridge::world::World;
 use fore::wire::Model;
+use fore_figure8::sim::Simulation;
 
 const LAPS: usize = 3;
 const ARMS_PER_CELL: usize = 2;
@@ -56,7 +56,7 @@ fn require_coverage(
 }
 
 const MAX_TICKS: u64 = 40_000;
-const TICK_NS: u64 = fore::motion::CONTROL_PERIOD.as_nanos() as u64;
+const TICK_NS: u64 = fore_figure8::motion::CONTROL_PERIOD.as_nanos() as u64;
 const TICK_S: f64 = TICK_NS as f64 / 1_000_000_000.;
 const DEADLOCK_TICKS: u64 = 10_000_000_000 / TICK_NS;
 const PASS_EDGE_M: f32 = 0.9;
@@ -80,12 +80,9 @@ struct Pass {
 }
 
 fn scene() -> anyhow::Result<Scene> {
-    Ok(Scene::with_models(vec![
-        Shape::load_urdf(
-            Model::RebotArm,
-            Path::new("models/rebot_arm/urdf/ReBot_Arm_DM.urdf"),
-        )?,
-        Shape::load_urdf(Model::Rpo, Path::new("models/rpo/urdf/rpo.urdf"))?,
+    Ok(fore_figure8::scene::with_models(vec![
+        Shape::load_urdf(Model::RebotArm, Path::new(fore::bounds::ARM_URDF_PATH))?,
+        Shape::load_urdf(Model::Rpo, Path::new(fore::bounds::HUMANOID_URDF_PATH))?,
     ])?)
 }
 
@@ -113,7 +110,7 @@ fn run(seed: u64, stress: bool) -> anyhow::Result<()> {
     let mut deadlocks = 0;
     for tick in 0..MAX_TICKS {
         let now = tick * TICK_NS;
-        let seconds = fore::motion::seconds(now);
+        let seconds = fore_figure8::motion::seconds(now);
         sim.advance(now, |event, at| {
             if let fore::bridge::Event::View { viewer, entries } = &event {
                 if (1..=4).contains(viewer) {
@@ -347,6 +344,28 @@ fn run(seed: u64, stress: bool) -> anyhow::Result<()> {
     anyhow::bail!("did not complete three laps in 400 simulated seconds")
 }
 
+fn main() -> anyhow::Result<()> {
+    let seeds: u64 = std::env::args()
+        .nth(1)
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(5);
+    anyhow::ensure!(seeds > 0, "need at least one seed");
+    let first: u64 = std::env::args()
+        .nth(2)
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(1);
+    let end = first.checked_add(seeds).context("seed range overflow")?;
+    if first == 1 {
+        run(1, false)?;
+    }
+    for seed in first..end {
+        run(seed, true)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use fore::bridge::Event;
@@ -396,26 +415,4 @@ mod tests {
         );
         Ok(())
     }
-}
-
-fn main() -> anyhow::Result<()> {
-    let seeds: u64 = std::env::args()
-        .nth(1)
-        .map(|s| s.parse())
-        .transpose()?
-        .unwrap_or(5);
-    anyhow::ensure!(seeds > 0, "need at least one seed");
-    let first: u64 = std::env::args()
-        .nth(2)
-        .map(|s| s.parse())
-        .transpose()?
-        .unwrap_or(1);
-    let end = first.checked_add(seeds).context("seed range overflow")?;
-    if first == 1 {
-        run(1, false)?;
-    }
-    for seed in first..end {
-        run(seed, true)?;
-    }
-    Ok(())
 }

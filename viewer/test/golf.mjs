@@ -5,7 +5,7 @@ import { modelSource } from '../model-sources.js';
 import { GOLF_VARIANTS } from '../golf-variants.js';
 test('golf variants preserve mesh origins and match the checked Rust geometry', async () => {
   for (const name of ['golfer', 'target']) {
-    const xml = await readFile(new URL(`../../src/cells/${name}.xml`, import.meta.url), 'utf8');
+    const xml = await readFile(new URL(`../../demos/golf/src/${name}.xml`, import.meta.url), 'utf8');
     assert.equal(GOLF_VARIANTS[name], xml);
     const model = await modelSource(name, 'http://localhost/', async () => ({ok:true, text:async()=>'<robot name="rpo"><link name="base_link"/></robot>'}));
     assert.equal(model.url, 'http://localhost/models/rpo/urdf/rpo.urdf');

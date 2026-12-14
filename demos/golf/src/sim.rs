@@ -1,18 +1,18 @@
 //! Golf scene with delayed samples and the same absolute-timeline controller as IPC v9.
 use std::sync::Arc;
 
-use super::Event;
-use super::scene::Scene;
-use crate::ballistic::Sample;
-use crate::ballistic::{self};
-use crate::bounds::OwnedState;
-use crate::dodge::Portion;
-use crate::local::Answer;
-use crate::local::Request;
-use crate::twin::ProjectedWork;
-use crate::twin::Seen;
-use crate::twin::Snapshot;
-use crate::wire::State;
+use fore::ballistic::Sample;
+use fore::ballistic::{self};
+use fore::bounds::OwnedState;
+use fore::bridge::Event;
+use fore::bridge::scene::Scene;
+use fore::dodge::Portion;
+use fore::local::Answer;
+use fore::local::Request;
+use fore::twin::ProjectedWork;
+use fore::twin::Seen;
+use fore::twin::Snapshot;
+use fore::wire::State;
 const STEP: u64 = 10_000_000;
 #[derive(Clone)]
 struct Held {
@@ -44,7 +44,7 @@ pub struct Report {
 type Query = Box<dyn FnMut(Request, Snapshot) -> anyhow::Result<(Answer, bool)>>;
 pub struct ForeSimulation {
     query: Option<Query>,
-    contact_meshes: crate::fore_scene::ContactMeshes,
+    contact_meshes: crate::scene::ContactMeshes,
     pub scene: Scene,
     pub report: Report,
     tick: u64,
@@ -53,7 +53,7 @@ pub struct ForeSimulation {
     deaf: bool,
     held: [[Option<Held>; 3]; 3],
     deliveries: Vec<Delivery>,
-    pose: crate::wire::Pose,
+    pose: fore::wire::Pose,
     portion: Option<Portion>,
     ball: Sample,
     fall: Option<f64>,
@@ -63,11 +63,8 @@ impl ForeSimulation {
     pub fn new(scene: Scene, seed: u64, deaf: bool) -> Self {
         Self {
             query: None,
-            contact_meshes: crate::fore_scene::ContactMeshes::new(
-                &scene.models[2],
-                &scene.models[1],
-            )
-            .expect("scene collision meshes"),
+            contact_meshes: crate::scene::ContactMeshes::new(&scene.models[2], &scene.models[1])
+                .expect("scene collision meshes"),
             scene,
             report: Report {
                 miss: f64::INFINITY,
@@ -81,9 +78,9 @@ impl ForeSimulation {
             deaf,
             held: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             deliveries: Vec::new(),
-            pose: crate::fore_scene::base(22),
+            pose: crate::scene::base(22),
             portion: None,
-            ball: Sample::resting(crate::fore_scene::TEE.map(|v| v as f32)),
+            ball: Sample::resting(crate::scene::TEE.map(|v| v as f32)),
             fall: None,
             hold: [0; 3],
         }
@@ -148,14 +145,9 @@ impl ForeSimulation {
         if self.pose.y != 0. {
             self.report.moved.get_or_insert(now);
         }
-        let golfer = crate::fore_scene::state(
-            &self.scene.models[0],
-            20,
-            t,
-            crate::fore_scene::base(20),
-            None,
-        );
-        let target = crate::fore_scene::state(&self.scene.models[2], 22, t, self.pose, self.fall);
+        let golfer =
+            crate::scene::state(&self.scene.models[0], 20, t, crate::scene::base(20), None);
+        let target = crate::scene::state(&self.scene.models[2], 22, t, self.pose, self.fall);
         let golfer_geometry = self.scene.models[0].positioned_state(&golfer)?;
         let target_geometry = self.scene.models[2].positioned_state(&target)?;
         if self.report.struck.is_some() && now > self.report.struck.unwrap() {
@@ -182,17 +174,17 @@ impl ForeSimulation {
         }
         let ball_shape = &self.scene.models[1];
         let mut ball_geometry = ball_shape.positioned_state(&self.ball.state(ball_shape, 0))?;
-        ball_geometry.ballistic = None;
+        ball_geometry = ball_geometry.physical_only();
         if self.report.struck.is_none()
             && t > 0.5
-            && crate::fore_scene::head_contact(&self.scene.models[0], &golfer, self.ball)?
+            && crate::scene::head_contact(&self.scene.models[0], &golfer, self.ball)?
             && golfer_geometry
                 .gap(&ball_geometry, 0.)
                 .is_some_and(|g| g <= 0.)
         {
             self.report.struck = Some(now);
             self.ball.contact = false;
-            self.ball.velocity = crate::fore_scene::LAUNCH.map(|v| v as f32);
+            self.ball.velocity = crate::scene::LAUNCH.map(|v| v as f32);
         }
         if self.report.struck.is_some() {
             let gap = target_geometry
@@ -299,8 +291,8 @@ impl ForeSimulation {
                 .filter(|b| !b.contact)
             {
                 self.report.first_sample.get_or_insert(now);
-                if let Some(direction) = crate::dodge::direction(ball, self.pose) {
-                    let request = Portion::request(
+                if let Some(direction) = crate::advisory::direction(ball, self.pose) {
+                    let request = crate::advisory::request(
                         Request::new(self.tick as u32, now, &states[2])?,
                         direction,
                     )?;
@@ -327,7 +319,7 @@ impl ForeSimulation {
                     let elapsed = started.elapsed();
                     self.report.queries += 1;
                     self.report.worst = self.report.worst.max(elapsed);
-                    self.report.late += u64::from(elapsed > crate::local::QUERY_TIMEOUT);
+                    self.report.late += u64::from(elapsed > fore::local::QUERY_TIMEOUT);
                     if let Answer::Measured { gap_m, .. } = answer {
                         self.report.minimum_gap = self.report.minimum_gap.min(gap_m);
                     }
@@ -351,5 +343,21 @@ impl ForeSimulation {
             }
         }
         Ok(())
+    }
+}
+
+impl fore::bridge::Simulation for ForeSimulation {
+    fn advance(
+        &mut self,
+        now: u64,
+        emit: &mut dyn FnMut(fore::bridge::Event, u64),
+    ) -> anyhow::Result<()> {
+        self.advance(now, emit)
+    }
+    fn next_tick_ns(&self) -> u64 {
+        self.next_tick_ns()
+    }
+    fn set_delay(&mut self, robot: u32, hold_ms: u32) -> bool {
+        self.set_delay(robot, hold_ms)
     }
 }

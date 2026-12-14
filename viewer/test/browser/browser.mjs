@@ -224,7 +224,7 @@ try {
       /rebot_arm: .*WASM unavailable: Download/);
     assert.deepEqual(errors, []);
     blockKernel = false;
-    bridge = spawn(resolve('target/debug/fore-bridge'), ['--simulate', '--port', '18553'],
+    bridge = spawn(resolve('target/debug/fore-figure8-bridge'), ['--simulate', '--port', '18553'],
       { stdio: 'ignore' });
     await call('Network.setBlockedURLs', { urls: ['https://*'] });
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/?ws=ws://127.0.0.1:18553&select=1` });

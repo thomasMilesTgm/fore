@@ -11,17 +11,17 @@ use std::f64::consts::TAU;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use crate::bridge::Event;
-use crate::bridge::scene::Scene;
-use crate::cells;
-use crate::cells::Membership;
-use crate::clock::Exchange;
-use crate::joints::KinematicsError;
-use crate::joints::Tree;
-use crate::twin::Neighbours;
-use crate::wire::Model;
-use crate::wire::Pose;
-use crate::wire::State;
+use fore::bridge::Event;
+use fore::bridge::scene::Scene;
+use fore::cells;
+use fore::cells::Membership;
+use fore::clock::Exchange;
+use fore::joints::KinematicsError;
+use fore::joints::Tree;
+use fore::twin::Neighbours;
+use fore::wire::Model;
+use fore::wire::Pose;
+use fore::wire::State;
 
 /// Ground truth is produced this often: 100 times a second.
 pub const TICK_NS: u64 = 10_000_000;
@@ -42,7 +42,7 @@ const STRESS_LATE_NS: u64 = 60_000_000;
 /// How many times too fast a faulty robot's controller runs its motion.
 pub const FAULT_SPEED_UP: f64 = 8.;
 
-use crate::time::NANOSECONDS_PER_SECOND;
+use fore::time::NANOSECONDS_PER_SECOND;
 const LEAVE_REPEATS: u8 = 5;
 const DEMO_HUMANOID_ID: u32 = 10;
 const DEMO_STARTUP_TICKS: u64 = 100_000_000 / TICK_NS;
@@ -50,7 +50,7 @@ const DEMO_STARTUP_TICKS: u64 = 100_000_000 / TICK_NS;
 #[derive(Debug, thiserror::Error)]
 pub enum SimError {
     #[error(transparent)]
-    Jobs(#[from] crate::jobs::JobError),
+    Task(#[from] anyhow::Error),
     #[error("fixed robots {a} and {b} in different cells have reach clearance {clearance:.6} m")]
     FixedOverlap { a: u32, b: u32, clearance: f64 },
     #[error("robot {0} is not in the scene")]
@@ -58,7 +58,7 @@ pub enum SimError {
     #[error(transparent)]
     Controller(#[from] crate::motion::MotionError),
     #[error(transparent)]
-    Bounds(#[from] crate::twin::TwinError),
+    Bounds(#[from] fore::twin::TwinError),
     #[error("the scene has no geometry for robot {0}'s model")]
     NoGeometry(u32),
     #[error("the motion for robot {robot} names joint `{joint}`, which its model does not have")]
@@ -282,14 +282,14 @@ pub struct QueryTiming {
 }
 
 impl QueryTiming {
-    fn record(&mut self, started: std::time::Instant, work: &crate::bounds::RetreatWork) {
+    fn record(&mut self, started: std::time::Instant, work: &fore::bounds::RetreatWork) {
         self.record_elapsed(started.elapsed(), work);
     }
 
-    fn record_elapsed(&mut self, elapsed: Duration, work: &crate::bounds::RetreatWork) {
+    fn record_elapsed(&mut self, elapsed: Duration, work: &fore::bounds::RetreatWork) {
         self.requests += 1;
         self.worst = self.worst.max(elapsed);
-        self.missed += u64::from(elapsed > crate::local::QUERY_TIMEOUT);
+        self.missed += u64::from(elapsed > fore::local::QUERY_TIMEOUT);
         self.max_midpoints = self.max_midpoints.max(work.queries);
         self.max_depth = self.max_depth.max(work.depth);
         self.exhausted += u64::from(work.exhausted);
@@ -297,7 +297,7 @@ impl QueryTiming {
     }
 
     pub fn meets_deadline(&self) -> bool {
-        self.missed == 0 && self.max_midpoints <= crate::bounds::RETREAT_MAX_QUERIES
+        self.missed == 0 && self.max_midpoints <= fore::bounds::RETREAT_MAX_QUERIES
     }
 }
 
@@ -308,10 +308,10 @@ mod query_deadline_tests {
     #[test]
     fn proof_rejects_one_late_query_even_when_motion_completed() {
         let mut timing = QueryTiming::default();
-        let work = crate::bounds::RetreatWork::default();
-        timing.record_elapsed(crate::local::QUERY_TIMEOUT, &work);
+        let work = fore::bounds::RetreatWork::default();
+        timing.record_elapsed(fore::local::QUERY_TIMEOUT, &work);
         assert!(timing.meets_deadline());
-        timing.record_elapsed(crate::local::QUERY_TIMEOUT + Duration::from_nanos(1), &work);
+        timing.record_elapsed(fore::local::QUERY_TIMEOUT + Duration::from_nanos(1), &work);
         assert_eq!(timing.missed, 1);
         assert!(!timing.meets_deadline());
     }
@@ -334,13 +334,13 @@ struct Simulated {
     scene_index: usize,
     script: Script,
     motion: Option<crate::motion::Motion>,
-    job: Option<crate::jobs::Job>,
+    job: Option<Box<dyn Task>>,
     speed: f64,
-    answer: crate::local::Answer,
+    answer: fore::local::Answer,
     seq: u32,
     neighbours: Neighbours,
-    workspace: crate::bounds::Workspace,
-    models: crate::bounds::Models,
+    workspace: fore::bounds::Workspace,
+    models: fore::bounds::Models,
     in_flight: Vec<Arrival>,
     leaving: BTreeMap<u8, (u32, u8)>,
 }
@@ -389,11 +389,11 @@ impl Simulation {
                     motion: None,
                     job: None,
                     speed: 0.,
-                    answer: crate::local::Answer::NoNeighbours,
+                    answer: fore::local::Answer::NoNeighbours,
                     seq: 0,
                     neighbours: Neighbours::new(id),
-                    workspace: crate::bounds::Workspace::default(),
-                    models: crate::bounds::Models::new(scene.models.clone()),
+                    workspace: fore::bounds::Workspace::default(),
+                    models: fore::bounds::Models::new(scene.models.clone()),
                     in_flight: Vec::new(),
                     leaving: BTreeMap::new(),
                 })
@@ -408,11 +408,11 @@ impl Simulation {
                 let a_robot = &scene.robots[a.scene_index];
                 let b_robot = &scene.robots[b.scene_index];
                 if a_robot.cell != b_robot.cell {
-                    let reach = |robot: &crate::bridge::scene::Robot| {
+                    let reach = |robot: &fore::bridge::scene::Robot| {
                         let geometry = scene
                             .geometry(robot.model)
                             .ok_or(SimError::NoGeometry(robot.id))?;
-                        Ok::<_, SimError>(geometry.discovery.reach(&geometry.tree))
+                        Ok::<_, SimError>(geometry.reach())
                     };
                     let clearance =
                         cells::fixed_clearance(*a_pose, reach(a_robot)?, *b_pose, reach(b_robot)?);
@@ -436,7 +436,7 @@ impl Simulation {
         })
     }
 
-    /// The demo of `docs/design.md`: every robot of [`Scene::demo`], with the robot `fault`
+    /// The demo of `docs/design.md`: every robot of [`crate::scene::demo`], with the robot `fault`
     /// names, if any, running [`FAULT_SPEED_UP`] times too fast.
     pub fn demo(scene: Scene, seed: u64, fault: Option<u32>) -> Result<Self, SimError> {
         const ARM_BASES: [(u32, f32, f32, f64, f32); 4] = [
@@ -457,6 +457,29 @@ impl Simulation {
                 crate::motion::CELL_B_YIELD_GAP_M,
             ),
         ];
+        Self::with_bases(scene, seed, fault, &ARM_BASES, true)
+    }
+
+    pub fn arms(scene: Scene, seed: u64, fault: Option<u32>) -> Result<Self, SimError> {
+        Self::with_bases(
+            scene,
+            seed,
+            fault,
+            &[
+                (1, -1.7, 0., 0., 0.),
+                (2, -0.9, std::f32::consts::PI, 1.7, 0.),
+            ],
+            false,
+        )
+    }
+
+    fn with_bases(
+        scene: Scene,
+        seed: u64,
+        fault: Option<u32>,
+        bases: &[(u32, f32, f32, f64, f32)],
+        yielding: bool,
+    ) -> Result<Self, SimError> {
         if let Some(fault) = fault {
             scene.robot_index(fault).ok_or(SimError::NoRobot(fault))?;
         }
@@ -468,10 +491,10 @@ impl Simulation {
                 let tree = &scene
                     .geometry(robot.model)
                     .ok_or(SimError::NoGeometry(id))?
-                    .tree;
+                    .tree();
                 let script = match robot.model {
                     Model::RebotArm => {
-                        let (_, x, yaw, phase, _) = ARM_BASES
+                        let (_, x, yaw, phase, _) = bases
                             .iter()
                             .find(|base| base.0 == id)
                             .ok_or(SimError::NoRobot(id))?;
@@ -516,7 +539,7 @@ impl Simulation {
             };
             let mut motion = crate::motion::Motion::new(
                 robot.model,
-                &geometry.tree,
+                geometry.tree(),
                 base,
                 if robot.id == DEMO_HUMANOID_ID {
                     "figure8"
@@ -526,56 +549,38 @@ impl Simulation {
                 robot.id.saturating_sub(1),
                 1.,
             )?;
-            if let Some((_, _, _, _, gap)) = ARM_BASES.iter().find(|row| row.0 == robot.id) {
-                motion.enable_yield(&geometry.tree, *gap)?;
+            if let Some((_, _, _, _, gap)) = bases.iter().find(|row| row.0 == robot.id)
+                && yielding
+            {
+                motion.enable_yield(geometry.tree(), *gap)?;
             } else if robot.model == Model::Rpo {
                 motion.set_restart_gap(crate::motion::SLOW_DOWN_M)?;
             }
-            simulated.workspace = crate::bounds::Workspace::for_shape(geometry)?;
+            simulated.workspace = fore::bounds::Workspace::for_shape(geometry)?;
             simulated.motion = Some(motion);
         }
         Ok(simulation)
     }
 
-    pub fn jobs(scene: Scene, seed: u64) -> Result<Self, SimError> {
-        let scripts = scene
+    pub fn attach(
+        &mut self,
+        id: u32,
+        motion: crate::motion::Motion,
+        task: Box<dyn Task>,
+    ) -> Result<(), SimError> {
+        let r = self
             .robots
-            .iter()
-            .map(|r| {
-                let tree = &scene
-                    .geometry(r.model)
-                    .ok_or(SimError::NoGeometry(r.id))?
-                    .tree;
-                Ok((
-                    r.id,
-                    if r.id == 10 {
-                        Script::humanoid(r.id, tree)?
-                    } else {
-                        Script::arm(r.id, tree, crate::jobs::base(r.id), 0.)?
-                    },
-                ))
-            })
-            .collect::<Result<Vec<_>, SimError>>()?;
-        let mut sim = Self::new(scene, scripts, seed)?;
-        for r in &mut sim.robots {
-            let robot = &sim.scene.robots[r.scene_index];
-            let shape = sim
-                .scene
-                .geometry(robot.model)
-                .ok_or(SimError::NoGeometry(robot.id))?;
-            let mut motion = crate::motion::Motion::new(
-                robot.model,
-                &shape.tree,
-                crate::jobs::base(robot.id),
-                "still",
-                0,
-                1.,
-            )?;
-            r.job = Some(crate::jobs::Job::new(robot.id, &shape.tree, &mut motion)?);
-            r.workspace = crate::bounds::Workspace::for_shape(shape)?;
-            r.motion = Some(motion);
-        }
-        Ok(sim)
+            .iter_mut()
+            .find(|r| self.scene.robots[r.scene_index].id == id)
+            .ok_or(SimError::NoRobot(id))?;
+        let shape = self
+            .scene
+            .geometry(self.scene.robots[r.scene_index].model)
+            .ok_or(SimError::NoGeometry(id))?;
+        r.workspace = fore::bounds::Workspace::for_shape(shape)?;
+        r.motion = Some(motion);
+        r.job = Some(task);
+        Ok(())
     }
 
     pub fn controllers(&self) -> Vec<(u32, &crate::motion::Motion, f64)> {
@@ -597,7 +602,7 @@ impl Simulation {
         &self.query_timing
     }
 
-    pub fn answers(&self) -> Vec<(u32, crate::local::Answer)> {
+    pub fn answers(&self) -> Vec<(u32, fore::local::Answer)> {
         self.robots
             .iter()
             .map(|simulated| {
@@ -656,7 +661,7 @@ impl Simulation {
                 let robot = &scene.robots[simulated.scene_index];
                 let joint_count = scene
                     .geometry(robot.model)
-                    .map_or(0, |geometry| geometry.tree.joint_count());
+                    .map_or(0, |geometry| geometry.tree().joint_count());
                 let (pose, joints) = if let Some(motion) = &simulated.motion {
                     (motion.pose(), motion.joints().to_vec())
                 } else {
@@ -672,7 +677,7 @@ impl Simulation {
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
             ballistic: None,
-            box_event: simulated.job.as_ref().and_then(crate::jobs::Job::event),
+            box_event: simulated.job.as_ref().and_then(|task| task.event()),
             model: scene.robots[simulated.scene_index].model,
             cell: moment.cell,
             pose: moment.pose,
@@ -684,7 +689,7 @@ impl Simulation {
                 .map_or_else(|| moment.joints.clone(), |motion| motion.plan()),
             model_id: scene
                 .geometry(scene.robots[simulated.scene_index].model)
-                .map_or([0; 32], |g| g.model_id),
+                .map_or([0; 32], |g| g.id()),
         };
 
         self.robots
@@ -714,9 +719,9 @@ impl Simulation {
                         simulated.membership.update(
                             &scene.cells,
                             moment.pose,
-                            geometry.discovery.reach(&geometry.tree),
+                            geometry.reach(),
                             if simulated.motion.is_some() {
-                                crate::model::Limits::of(robot.model).base_speed
+                                fore::model::Limits::of(robot.model).base_speed
                             } else {
                                 speed
                             },
@@ -853,7 +858,7 @@ impl Simulation {
                         .snapshot(now_ns)
                         .watched_clearance(robot.id, own, 11);
                     self.query_timing
-                        .record(started, &crate::bounds::RetreatWork::default());
+                        .record(started, &fore::bounds::RetreatWork::default());
                     job.watch(now_ns, watched);
                     job.update(motion, TICK_NS, simulated.speed)?;
                 }
@@ -864,7 +869,7 @@ impl Simulation {
                     .motion_poses(shape, motion.pose(), motion.joints(), &plan)
                     .unwrap_or((None, None));
                 let snapshot = simulated.neighbours.snapshot(now_ns);
-                let mut work = crate::bounds::RetreatWork::default();
+                let mut work = fore::bounds::RetreatWork::default();
                 let answer = snapshot.motion_clearance_with_work(robot.id, current, own, &mut work);
                 self.query_timing.record(started, &work);
                 simulated.answer = answer;
@@ -881,7 +886,7 @@ impl Simulation {
                     u64::from(DEMO_HUMANOID_ID) + 1,
                 );
                 self.query_timing
-                    .record(started, &crate::bounds::RetreatWork::default());
+                    .record(started, &fore::bounds::RetreatWork::default());
                 simulated.speed = if self.tick < DEMO_STARTUP_TICKS {
                     0.
                 } else {
@@ -957,35 +962,35 @@ impl Simulated {
                         job.receive(robot, state.box_event);
                     }
                     let known = self.neighbours.contains(robot);
-                    let Ok(heard) = crate::twin::ingest(
+                    let Ok(heard) = fore::twin::ingest(
                         &mut self.neighbours,
                         &mut self.workspace,
                         &self.models,
-                        &crate::wire::Message {
+                        &fore::wire::Message {
                             robot,
                             seq,
                             sent_ns,
-                            body: crate::wire::Body::State(state),
+                            body: fore::wire::Body::State(state),
                         },
                         at_ns,
                     ) else {
                         continue;
                     };
-                    if !known || heard == crate::twin::Heard::Restarted {
+                    if !known || heard == fore::twin::Heard::Restarted {
                         let wireless = links.iter().any(|(id, wireless)| *id == robot && *wireless);
                         self.ping(robot, at_ns, wireless, random);
                     }
                 }
                 Packet::Leave { cell, seq } => {
-                    let _ = crate::twin::ingest(
+                    let _ = fore::twin::ingest(
                         &mut self.neighbours,
                         &mut self.workspace,
                         &self.models,
-                        &crate::wire::Message {
+                        &fore::wire::Message {
                             robot,
                             seq,
                             sent_ns: at_ns,
-                            body: crate::wire::Body::Leave { cell },
+                            body: fore::wire::Body::Leave { cell },
                         },
                         at_ns,
                     );
@@ -1032,9 +1037,10 @@ impl SplitMix64 {
 
 #[cfg(test)]
 mod tests {
+    use fore::bridge::world::World;
+
+    use super::fixtures::two_spinners;
     use super::*;
-    use crate::bridge::scene::fixtures::two_spinners;
-    use crate::bridge::world::World;
 
     const SECOND: u64 = 1_000_000_000;
 
@@ -1067,7 +1073,7 @@ mod tests {
         events
     }
 
-    fn run(mut simulation: Simulation, until_ns: u64) -> crate::bridge::frame::Frame {
+    fn run(mut simulation: Simulation, until_ns: u64) -> fore::bridge::frame::Frame {
         let mut world = World::new(two_spinners(), 0, false);
         simulation
             .advance(until_ns, |event, at_ns| world.apply(event, at_ns))
@@ -1077,9 +1083,9 @@ mod tests {
 
     #[test]
     fn five_slow_robots_record_at_20_hz_without_alternating_radii() {
-        use crate::bridge::recording::Recorder;
-        use crate::bridge::recording::Recording;
-        use crate::bridge::recording::rounded;
+        use fore::bridge::recording::Recorder;
+        use fore::bridge::recording::Recording;
+        use fore::bridge::recording::rounded;
         const FRAME_NS: u64 = 50_000_000;
         // Display stability budget: five millimetres between 50 ms frames on wired links.
         const RADIUS_CHANGE_M: f64 = 0.005;
@@ -1252,8 +1258,11 @@ mod tests {
 
     #[test]
     fn demo_fixed_reaches_have_positive_cross_cell_clearance() {
-        let scene = Scene::demo(cells::ARM_URDF, include_str!("../cells/humanoid.urdf"))
-            .expect("demo geometry");
+        let scene = crate::scene::demo(
+            cells::ARM_URDF,
+            include_str!("../../../src/cells/humanoid.urdf"),
+        )
+        .expect("demo geometry");
         let sim = Simulation::demo(scene, 1, None).expect("separated fixed reaches");
         let mut pairs = 0;
         let mut minimum = f64::INFINITY;
@@ -1274,7 +1283,7 @@ mod tests {
                 }
                 let reach = |model| {
                     let geometry = sim.scene.geometry(model).expect("geometry");
-                    geometry.discovery.reach(&geometry.tree)
+                    geometry.reach()
                 };
                 let clearance = cells::fixed_clearance(
                     *a_pose,
@@ -1298,9 +1307,9 @@ mod tests {
 
     #[test]
     fn demo_regions_retain_membership_around_the_crossing() {
-        let scene = Scene::demo(
-            crate::cells::ARM_URDF,
-            include_str!("../cells/humanoid.urdf"),
+        let scene = crate::scene::demo(
+            fore::cells::ARM_URDF,
+            include_str!("../../../src/cells/humanoid.urdf"),
         )
         .expect("demo geometry matches");
         let mut world = World::new(scene.clone(), 0, false);
@@ -1344,7 +1353,7 @@ mod tests {
             .expect("view at 40 ms");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].robot, 2);
-        assert_eq!(entries[0].age_ns, crate::wire::AGE_UNBOUNDED);
+        assert_eq!(entries[0].age_ns, fore::wire::AGE_UNBOUNDED);
     }
 
     #[test]
@@ -1415,7 +1424,7 @@ mod tests {
                     ballistic: None,
                     box_event: None,
                     model: Model::RebotArm,
-                    model_id: two_spinners().models[0].model_id,
+                    model_id: two_spinners().models[0].id(),
                     cell,
                     pose: Pose {
                         x: 3.,
@@ -1471,15 +1480,15 @@ mod tests {
     #[test]
     #[ignore = "needs the robot models: scripts/fetch-models"]
     fn demo_robots_stay_in_their_cones_unless_one_is_faulty() {
-        let scene = Scene::with_models(vec![
-            crate::bounds::Shape::load_urdf(
+        let scene = crate::scene::with_models(vec![
+            fore::bounds::Shape::load_urdf(
                 Model::RebotArm,
-                std::path::Path::new(crate::bounds::ARM_URDF_PATH),
+                std::path::Path::new(fore::bounds::ARM_URDF_PATH),
             )
             .expect("loaded model"),
-            crate::bounds::Shape::load_urdf(
+            fore::bounds::Shape::load_urdf(
                 Model::Rpo,
-                std::path::Path::new(crate::bounds::HUMANOID_URDF_PATH),
+                std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
             )
             .expect("loaded model"),
         ])
@@ -1511,3 +1520,36 @@ mod tests {
         }
     }
 }
+
+pub trait Task {
+    fn event(&self) -> Option<fore::wire::BoxEvent>;
+    fn receive(&mut self, sender: u32, event: Option<fore::wire::BoxEvent>);
+    fn watch(&mut self, now: u64, answer: fore::local::Answer);
+    fn update(
+        &mut self,
+        motion: &mut crate::motion::Motion,
+        dt: u64,
+        speed: f64,
+    ) -> anyhow::Result<()>;
+    fn sync_holder(&mut self, motion: &crate::motion::Motion) -> anyhow::Result<()>;
+}
+
+impl fore::bridge::Simulation for Simulation {
+    fn advance(
+        &mut self,
+        now: u64,
+        emit: &mut dyn FnMut(fore::bridge::Event, u64),
+    ) -> anyhow::Result<()> {
+        Ok(self.advance(now, emit)?)
+    }
+    fn next_tick_ns(&self) -> u64 {
+        self.next_tick_ns()
+    }
+    fn set_delay(&mut self, robot: u32, hold_ms: u32) -> bool {
+        self.set_delay(robot, hold_ms)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/scene.rs"]
+mod fixtures;

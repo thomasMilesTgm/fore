@@ -5,8 +5,8 @@ use std::path::Path;
 use fore::bounds::ARM_URDF_PATH;
 use fore::bounds::HUMANOID_URDF_PATH;
 use fore::bounds::Shape;
-use fore::jobs::*;
 use fore::wire::Model;
+use fore_jobs::jobs::*;
 
 // Rounded f32 spot coordinates need at most 0.1 mm for contact classification.
 const SUPPORT_CONTACT_MM: f64 = 0.1;
@@ -17,11 +17,8 @@ const GRASP_GAP_M: f64 = 0.005;
 
 #[test]
 fn cad_waypoints_and_supports() -> anyhow::Result<()> {
-    let arm = Shape::load_urdf_with_sizes(
-        Model::RebotArm,
-        Path::new(ARM_URDF_PATH),
-        &fore::model::JOBS_ARM,
-    )?;
+    let arm =
+        Shape::load_urdf_with_sizes(Model::RebotArm, Path::new(ARM_URDF_PATH), &fore_jobs::ARM)?;
     let human = Shape::load_urdf(Model::Rpo, Path::new(HUMANOID_URDF_PATH))?;
     let arm_meshes = queries::RobotMeshes::new(&arm)?;
     let human_meshes = queries::RobotMeshes::new(&human)?;
@@ -75,12 +72,9 @@ fn cad_waypoints_and_supports() -> anyhow::Result<()> {
 fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
     use golf::clearance::Overlap;
     use golf::clearance::{self};
-    let environment = fore::environment::Environment::new()?;
-    let arm = Shape::load_urdf_with_sizes(
-        Model::RebotArm,
-        Path::new(ARM_URDF_PATH),
-        &fore::model::JOBS_ARM,
-    )?;
+    let environment = fore_jobs::environment::environment()?;
+    let arm =
+        Shape::load_urdf_with_sizes(Model::RebotArm, Path::new(ARM_URDF_PATH), &fore_jobs::ARM)?;
     let human = Shape::load_urdf(Model::Rpo, Path::new(HUMANOID_URDF_PATH))?;
     let arms = queries::RobotMeshes::new(&arm)?;
     let humans = queries::RobotMeshes::new(&human)?;
@@ -192,11 +186,8 @@ fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
 
 #[test]
 fn mounting_contact_and_collision_rejection() -> anyhow::Result<()> {
-    let arm = Shape::load_urdf_with_sizes(
-        Model::RebotArm,
-        Path::new(ARM_URDF_PATH),
-        &fore::model::JOBS_ARM,
-    )?;
+    let arm =
+        Shape::load_urdf_with_sizes(Model::RebotArm, Path::new(ARM_URDF_PATH), &fore_jobs::ARM)?;
     let meshes = queries::RobotMeshes::new(&arm)?;
     let mut clear = queries::Clearance::new()?;
     for cell in 0..2 {

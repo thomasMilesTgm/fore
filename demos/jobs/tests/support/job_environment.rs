@@ -71,7 +71,7 @@ pub struct Clearance {
 }
 impl Clearance {
     pub fn new() -> anyhow::Result<Self> {
-        let environment = Environment::new()?;
+        let environment = fore_jobs::environment::environment()?;
         let fixtures = environment
             .fixtures
             .iter()

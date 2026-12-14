@@ -78,7 +78,7 @@ try {
     { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.addScriptToEvaluateOnNewDocument',
     { source: "localStorage.setItem('fore-viewer-intro-v1', 'seen')" });
-  bridge = spawn('target/debug/fore-bridge', ['--simulate','--layout','jobs','--port',String(port+2),'--quiet'], {stdio:'ignore'});
+  bridge = spawn('target/debug/fore-jobs-bridge', ['--simulate','--layout','jobs','--port',String(port+2),'--quiet'], {stdio:'ignore'});
 
   await call('Page.navigate', { url: `http://127.0.0.1:${port}/?live&geometry=meshes&ws=ws://127.0.0.1:${port+2}` });
   const shots = resolve(process.env.FORE_SCREENSHOT_DIR ?? 'target/meshes-shots');
@@ -90,7 +90,7 @@ try {
 
   for (let i=0; i<500; i++) {
     assert.notEqual(await evaluate('document.documentElement.dataset.state'), 'failed', JSON.stringify(errors));
-    if (await evaluate('document.documentElement.dataset.meshes === "ready" && document.documentElement.dataset.drawn === "true"')) break;
+    if (await evaluate(ready)) break;
     await sleep(100);
   }
   await evaluate('window.app = await import("./main.js"); undefined');
@@ -128,7 +128,7 @@ try {
   for (const [layout, count] of [['five', 5]]) {
     bridge.kill();
     await new Promise(r => bridge.exitCode !== null || bridge.signalCode !== null ? r() : bridge.once('exit', r));
-    bridge = spawn('target/debug/fore-bridge', ['--simulate', '--layout', layout, '--port', String(port + 2), '--quiet'], {stdio:'ignore'});
+    bridge = spawn('target/debug/fore-figure8-bridge', ['--simulate', '--layout', layout, '--port', String(port + 2), '--quiet'], {stdio:'ignore'});
     await sleep(3000);
     await call('Page.reload', {ignoreCache:true});
     await evaluate('window.app = await import("./main.js"); undefined');

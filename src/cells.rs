@@ -1,11 +1,17 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+#[cfg(test)]
 use crate::joints::Tree;
+#[cfg(test)]
 use crate::model::DiscoveryReach;
+#[cfg(test)]
 use crate::model::Limits;
+#[cfg(test)]
 use crate::model::Sizes;
+#[cfg(test)]
 use crate::twin::TwinError;
+#[cfg(test)]
 use crate::wire::Model;
 use crate::wire::Pose;
 
@@ -20,7 +26,9 @@ pub const UPDATE_BUDGET: Duration = Duration::from_millis(20);
 const MAX_DECISION_AGE: Duration = Duration::from_millis(100);
 // Original floor dimensions in metres.
 // Include the crossing and both lobe approaches: discovery must finish before a pass.
+#[cfg(test)]
 const MIN_REGION_WIDTH: f64 = 6.4;
+#[cfg(test)]
 const MIN_REGION_DEPTH: f64 = 3.5;
 
 // Kinematics only, from Seeed-Projects/reBot-DevArm and Roboparty/roboto_origin.
@@ -28,8 +36,7 @@ const MIN_REGION_DEPTH: f64 = 3.5;
 const HUMANOID_URDF: &str = include_str!("cells/humanoid.urdf");
 pub const ARM_URDF: &str = include_str!("cells/arm.urdf");
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "bridge", derive(serde::Serialize))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     pub id: u8,
     pub name: String,
@@ -47,6 +54,7 @@ impl Cell {
     }
 }
 
+#[cfg(test)]
 pub fn demo() -> Result<Vec<Cell>, TwinError> {
     let tree = Tree::from_urdf(ARM_URDF)?;
     let cones = DiscoveryReach::new(
@@ -74,6 +82,7 @@ pub fn demo() -> Result<Vec<Cell>, TwinError> {
 
 /// Jobs keeps both subscriptions throughout the courier aisle, including both tray stances.
 /// Fixed residents still use only their home cell; their cross-cell reaches remain disjoint.
+#[cfg(test)]
 pub fn jobs() -> Result<Vec<Cell>, TwinError> {
     let mut cells = demo()?;
     for cell in &mut cells {

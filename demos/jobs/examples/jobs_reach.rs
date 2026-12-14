@@ -1,7 +1,7 @@
 //! Loaded-model contact verification for every jobs pick and placement.
-use fore::jobs::*;
 use fore::joints::Tree;
 use fore::wire::Model;
+use fore_jobs::jobs::*;
 fn main() -> anyhow::Result<()> {
     let arm = Tree::from_urdf(&std::fs::read_to_string(fore::bounds::ARM_URDF_PATH)?)?;
     let human = Tree::from_urdf(&std::fs::read_to_string(fore::bounds::HUMANOID_URDF_PATH)?)?;
@@ -55,13 +55,13 @@ fn main() -> anyhow::Result<()> {
             anyhow::ensure!(error < CONTACT_TOLERANCE, "contact missed");
         }
     }
-    let drop = fore::model::JOBS_PLATFORM_HEIGHT - TRAY_HEIGHT;
+    let drop = fore_jobs::PLATFORM_HEIGHT - TRAY_HEIGHT;
     anyhow::ensure!(drop >= 0.3, "drop too small");
     anyhow::ensure!(TRAY_HEIGHT > 0.529402 + 0.1, "insufficient reach margin");
     println!(
         "platform={} m; tray={} m; parcel={} m; drop={drop:.3} m; tolerance={} m; fixed \
         humanoid base={} m",
-        fore::model::JOBS_PLATFORM_HEIGHT,
+        fore_jobs::PLATFORM_HEIGHT,
         TRAY_HEIGHT,
         BOX_SIZE,
         CONTACT_TOLERANCE,

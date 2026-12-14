@@ -334,6 +334,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fore-figure8"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "fore",
+ "libc",
+ "serde_json",
+ "thiserror",
+ "tungstenite",
+]
+
+[[package]]
+name = "fore-golf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "fore",
+ "golf",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "fore-jobs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fore",
+ "fore-figure8",
+ "golf",
+ "thiserror",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

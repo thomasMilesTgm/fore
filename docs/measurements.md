@@ -1,5 +1,11 @@
 # Measurements
 
+After the workspace restructure, jobs (20 seeds), figure eight (nominal and five stress
+seeds), and golf (20 seeds per take) produced identical deterministic proof results,
+with zero violations. Host wall-clock query durations and deadline-miss counters vary
+with scheduling and were excluded from the comparison.
+
+
 These runs are observations under their stated conditions, not timing guarantees.
 [design.md](design.md) states the current design and assumptions. Historical capsule results
 are not displacement certificates.

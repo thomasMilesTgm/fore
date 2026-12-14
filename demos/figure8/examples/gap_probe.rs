@@ -4,10 +4,10 @@ use std::path::Path;
 use anyhow::Context;
 use fore::bounds::Shape;
 use fore::local::Answer;
-use fore::motion::Motion;
-use fore::motion::SLOW_DOWN_M;
 use fore::wire::Model;
 use fore::wire::Pose;
+use fore_figure8::motion::Motion;
+use fore_figure8::motion::SLOW_DOWN_M;
 
 const SPACINGS_M: [f32; 2] = [0.8, 1.7];
 const AGES_S: [f32; 3] = [0.02, 0.04, 0.06];
@@ -15,16 +15,13 @@ const PROBE_STEP_M: f32 = 0.05;
 const PROBE_HALF_STEPS: i32 = 24;
 const GAIT_TICKS: u64 = 121;
 const TUCK_TICKS: u64 = 400;
-const TICK_NS: u64 = fore::motion::CONTROL_PERIOD.as_nanos() as u64;
+const TICK_NS: u64 = fore_figure8::motion::CONTROL_PERIOD.as_nanos() as u64;
 const NEAR_OBSERVATION_NS: u64 = 3_000_000_000;
 const OBSERVATION_AGE_NS: u64 = 40_000_000;
 
 fn main() -> anyhow::Result<()> {
-    let arm = Shape::load_urdf(
-        Model::RebotArm,
-        Path::new("models/rebot_arm/urdf/ReBot_Arm_DM.urdf"),
-    )?;
-    let human = Shape::load_urdf(Model::Rpo, Path::new("models/rpo/urdf/rpo.urdf"))?;
+    let arm = Shape::load_urdf(Model::RebotArm, Path::new(fore::bounds::ARM_URDF_PATH))?;
+    let human = Shape::load_urdf(Model::Rpo, Path::new(fore::bounds::HUMANOID_URDF_PATH))?;
     for width in SPACINGS_M {
         let mut tucked = Vec::new();
         let mut busy = Vec::new();
@@ -37,7 +34,7 @@ fn main() -> anyhow::Result<()> {
                 0,
                 1.,
             )?;
-            motion.enable_yield(arm.tree(), fore::motion::CELL_A_YIELD_GAP_M)?;
+            motion.enable_yield(arm.tree(), fore_figure8::motion::CELL_A_YIELD_GAP_M)?;
             busy.push(arm.positioned(motion.pose(), motion.joints())?);
             let near = Answer::Measured {
                 gap_m: 0.,
@@ -45,7 +42,7 @@ fn main() -> anyhow::Result<()> {
                 neighbour_age_ns: OBSERVATION_AGE_NS,
                 retreat_gain_m: 0.,
                 watched_pose: Some(Pose {
-                    x: x + fore::motion::CELL_HALF_SPACING_M * yaw.cos(),
+                    x: x + fore_figure8::motion::CELL_HALF_SPACING_M * yaw.cos(),
                     y: -1.,
                     yaw: 0.,
                 }),

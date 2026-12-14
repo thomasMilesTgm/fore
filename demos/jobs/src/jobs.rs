@@ -1,24 +1,23 @@
 //! Decentralised parcel jobs. Only received owner events can trigger a hand-off.
 //! Waypoints are fixed, checked against loaded URDF FK; there is no runtime IK.
+use fore::joints::Tree;
+use fore::wire::BoxEvent;
+use fore::wire::BoxPhase;
+use fore::wire::Model;
+use fore::wire::Pose;
+use fore_figure8::motion::Motion;
 use golf::spaces::Isometry3;
 use golf::spaces::Rotation3;
 use golf::spaces::Vector3;
-
-use crate::joints::Tree;
-use crate::motion::Motion;
-use crate::wire::BoxEvent;
-use crate::wire::BoxPhase;
-use crate::wire::Model;
-use crate::wire::Pose;
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {
     #[error("jobs model is missing {0}")]
     Missing(&'static str),
     #[error("jobs contact kinematics: {0}")]
-    Kinematics(#[from] crate::joints::KinematicsError),
+    Kinematics(#[from] fore::joints::KinematicsError),
     #[error("jobs controller setup: {0}")]
-    Motion(#[from] crate::motion::MotionError),
+    Motion(#[from] fore_figure8::motion::MotionError),
     #[error("jobs robot id {0} must be 1, 2, 3, 4 or 10")]
     Identity(u32),
     #[error("jobs cargo event sequence is exhausted")]
@@ -36,7 +35,7 @@ pub const CONTACT_TOLERANCE: f64 = 0.001;
 // Separate approach and departure thresholds prevent advisory chatter.
 // Include the slow-zone reserve: a conservatively stopped courier may never
 // reach the nominal 1.25 m trigger. The two-second dwell still makes the stop visible.
-const YIELD_DISTANCE: f32 = 1.25 + crate::motion::SLOW_DOWN_M;
+const YIELD_DISTANCE: f32 = 1.25 + fore_figure8::motion::SLOW_DOWN_M;
 const YIELD_RESET_DISTANCE: f32 = 1.50;
 const YIELD_DELAY_NS: u64 = 2_000_000_000;
 // The courier gives the arm another 100 mm to retreat without overlapping its
@@ -83,14 +82,14 @@ pub fn pick(cell: u8) -> [f32; 3] {
     [
         base(1 + 2 * u32::from(cell)).x,
         -0.65,
-        crate::model::JOBS_PLATFORM_HEIGHT + BOX_SIZE / 2.,
+        fore_jobs::PLATFORM_HEIGHT + BOX_SIZE / 2.,
     ]
 }
 pub fn transfer(cell: u8) -> [f32; 3] {
     [
         if cell == 0 { -2.2 } else { 2.2 },
         0.,
-        crate::model::JOBS_PLATFORM_HEIGHT + BOX_SIZE / 2.,
+        fore_jobs::PLATFORM_HEIGHT + BOX_SIZE / 2.,
     ]
 }
 pub fn tray(cell: u8) -> [f32; 3] {
@@ -130,9 +129,9 @@ pub fn human_joints(tree: &Tree, high: bool) -> Result<Vec<f32>, JobError> {
 }
 pub fn contact(tree: &Tree, model: Model, pose: Pose, q: &[f32]) -> Result<[f32; 3], JobError> {
     let z = if model == Model::Rpo {
-        crate::model::RPO.base_height
+        fore::model::RPO.base_height
     } else {
-        crate::model::JOBS_PLATFORM_HEIGHT
+        fore_jobs::PLATFORM_HEIGHT
     };
     let link = if model == Model::Rpo {
         "left_elbow_yaw_link"
@@ -252,7 +251,7 @@ impl Job {
         motion.start_at(base(id), &q);
         if id == 10 {
             motion.enable_target_gait(tree)?;
-            motion.set_restart_gap(crate::motion::SLOW_DOWN_M)?;
+            motion.set_restart_gap(fore_figure8::motion::SLOW_DOWN_M)?;
         }
         Ok(Self {
             id,
@@ -345,11 +344,11 @@ impl Job {
     }
     /// Advisory watch selects a retreat, never authorises movement. The changed target is
     /// passed through the ordinary all-neighbour query before its next step.
-    pub fn watch(&mut self, now: u64, answer: crate::local::Answer) {
+    pub fn watch(&mut self, now: u64, answer: fore::local::Answer) {
         if self.id == 10 || self.id % 2 == 0 {
             return;
         }
-        let crate::local::Answer::Measured {
+        let fore::local::Answer::Measured {
             watched_pose: Some(p),
             ..
         } = answer
@@ -447,7 +446,7 @@ impl Job {
                 }
             }
             Stage::Fall => {
-                self.fall_s += (dt_ns.min(crate::motion::MAX_STEP_NS) as f64 / 1e9) * speed;
+                self.fall_s += (dt_ns.min(fore_figure8::motion::MAX_STEP_NS) as f64 / 1e9) * speed;
                 let t = (self.fall_s / 0.8).min(1.) as f32;
                 let a = transfer(cell);
                 let b = tray(cell);
@@ -481,12 +480,12 @@ impl Job {
         m.set_stop_gap(if incoming {
             HUMAN_STOP_GAP_M
         } else {
-            crate::motion::MARGIN_M
+            fore_figure8::motion::MARGIN_M
         })?;
         m.set_restart_gap(if incoming {
             HUMAN_RESTART_GAP_M
         } else {
-            crate::motion::SLOW_DOWN_M
+            fore_figure8::motion::SLOW_DOWN_M
         })?;
         let high = human_joints(&self.tree, true)?;
         let low = human_joints(&self.tree, false)?;
@@ -604,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_blocked_reach_can_select_its_yield_before_arriving() -> Result<(), JobError> {
-        let tree = Tree::from_urdf(crate::cells::ARM_URDF)?;
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF)?;
         let mut motion = Motion::new(Model::RebotArm, &tree, base(3), "still", 0, 1.)?;
         let mut job = Job::new(3, &tree, &mut motion)?;
         for _ in 0..60 {
@@ -623,10 +622,10 @@ mod tests {
 
     #[test]
     fn stopped_courier_outside_nominal_trigger_still_requests_yield() -> Result<(), JobError> {
-        let tree = Tree::from_urdf(crate::cells::ARM_URDF)?;
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF)?;
         let mut motion = Motion::new(Model::RebotArm, &tree, base(1), "still", 0, 1.)?;
         let mut job = Job::new(1, &tree, &mut motion)?;
-        let stopped = crate::local::Answer::Measured {
+        let stopped = fore::local::Answer::Measured {
             gap_m: 0.04,
             neighbour: 10,
             neighbour_age_ns: 30_000_000,
@@ -647,7 +646,7 @@ mod tests {
 
     #[test]
     fn retreat_midpoint_roundoff_does_not_stall_the_remaining_plan() -> Result<(), JobError> {
-        let tree = Tree::from_urdf(crate::cells::ARM_URDF)?;
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF)?;
         let mut motion = Motion::new(Model::RebotArm, &tree, base(3), "still", 0, 1.)?;
         let mut job = Job::new(3, &tree, &mut motion)?;
         motion.start_at(base(3), &REACH);
@@ -673,7 +672,7 @@ mod tests {
 
     #[test]
     fn contact_requires_actual_arrival_and_stale_events_cannot_reclaim_cargo() {
-        let tree = Tree::from_urdf(crate::cells::ARM_URDF).expect("valid jobs test fixture");
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF).expect("valid jobs test fixture");
         let mut motion = Motion::new(Model::RebotArm, &tree, base(1), "still", 0, 1.)
             .expect("valid jobs test fixture");
         let mut job = Job::new(1, &tree, &mut motion).expect("valid jobs test fixture");

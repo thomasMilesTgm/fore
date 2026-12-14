@@ -1,3 +1,7 @@
+[workspace]
+members = ["demos/figure8", "demos/jobs", "demos/golf"]
+resolver = "2"
+
 [package]
 name = "fore"
 version = "0.1.0"
@@ -11,8 +15,8 @@ golf = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a
 golf_simulation = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a101e2a6dfa9b11adf74aa9f1098850" }
 roxmltree = "0.21"
 flate2 = { version = "1.1", optional = true }
-serde = { version = "1.0", features = ["derive"], optional = true }
-serde_json = { version = "1.0", optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0" }
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
@@ -25,11 +29,7 @@ libc = "0.2"
 # The host's bridge to the viewer. Behind a feature so that its dependencies never reach the QNX
 # build.
 [features]
-bridge = ["dep:flate2", "dep:serde", "dep:serde_json", "dep:tungstenite"]
-
-[[bin]]
-name = "fore-robot"
-path = "src/bin/fore_robot.rs"
+bridge = ["dep:flate2", "dep:tungstenite"]
 
 [[bin]]
 name = "fore-bridge"
@@ -44,26 +44,7 @@ strip = true
 name = "viewer_placements"
 required-features = ["bridge"]
 
-[[example]]
-name = "figure8_proof"
-required-features = ["bridge"]
-
-[[example]]
-name = "jobs_proof"
-test = true
-required-features = ["bridge"]
-
-# The jobs acceptance test performs CAD queries at every 10 ms simulation step.
-# Keep debug assertions while making the full proof practical in ordinary cargo test.
 [profile.test]
 opt-level = 2
 debug-assertions = true
 
-[[example]]
-name = "fore_proof"
-test = true
-required-features = ["bridge"]
-
-[[example]]
-name = "recording_golf_gap"
-required-features = ["bridge"]

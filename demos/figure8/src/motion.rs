@@ -12,25 +12,20 @@ use std::f64::consts::PI;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-use crate::joints::Tree;
-use crate::local::Answer;
-use crate::model::Limits;
-use crate::time::NANOSECONDS_PER_SECOND;
-use crate::wire::Model;
-use crate::wire::Pose;
-
-/// The period of the robot's control loop, which is also the step a plan is worked out in.
-pub const CONTROL_PERIOD: Duration = Duration::from_millis(10);
-/// How far ahead a robot's plan looks, in milliseconds.
-pub const HORIZON_MS: u16 = 200;
-/// The gap to a neighbour's cone under which the controller stops the robot, in metres.
-pub const MARGIN_M: f32 = 0.05;
-/// The gap above which the controller lets the robot move at full speed, in metres.
-pub const SLOW_DOWN_M: f32 = 0.15;
-/// The longest one step moves the robot for, in nanoseconds: two control periods. A loop that
-/// wakes later than that loses the time, so the robot never moves far on an old answer.
-pub const MAX_STEP_NS: u64 = 2 * CONTROL_PERIOD_NS;
-
+pub use fore::control::CONTROL_PERIOD;
+pub use fore::control::HORIZON_MS;
+pub use fore::control::MARGIN_M;
+pub use fore::control::MAX_STEP_NS;
+pub use fore::control::SLOW_DOWN_M;
+pub use fore::control::limited;
+pub use fore::control::seconds;
+pub use fore::control::speed_scale;
+use fore::control::speed_scale_with_stop;
+use fore::joints::Tree;
+use fore::local::Answer;
+use fore::model::Limits;
+use fore::wire::Model;
+use fore::wire::Pose;
 const CONTROL_PERIOD_NS: u64 = CONTROL_PERIOD.as_nanos() as u64;
 const PLAN_STEPS: u128 =
     Duration::from_millis(HORIZON_MS as u64).as_nanos() / CONTROL_PERIOD.as_nanos();
@@ -101,56 +96,6 @@ pub enum MotionError {
     BadStopGap(f32),
     #[error("the walk is along x from {WALK_X_MIN} to {WALK_X_MAX}, and it cannot start at {0}")]
     OffTheWalk(f32),
-}
-
-/// The value nearest `target` that is no more than `max_step` from `previous`. The difference
-/// from `previous` is within `max_step` exactly, not to rounding.
-pub fn limited(previous: f32, target: f32, max_step: f64) -> f32 {
-    let wanted = f64::from(target) - f64::from(previous);
-    if wanted.abs() <= max_step {
-        return target;
-    }
-    let next = (f64::from(previous) + max_step.copysign(wanted)) as f32;
-    // The differences of `f32`s are exact as `f64`. Rounding to `f32` can land up to half a
-    // step of `f32` too far, and the value one nearer `previous` is then within.
-    match (f64::from(next) - f64::from(previous)).abs() > max_step {
-        true if wanted > 0. => next.next_down(),
-        true => next.next_up(),
-        false => next,
-    }
-}
-
-/// The share of its full speed the controller allows: none at [`MARGIN_M`] or less and all of
-/// it from [`SLOW_DOWN_M`], in proportion between. A certified retreat may move below
-/// the margin, in proportion to its minimum clearance gain.
-pub fn speed_scale(answer: Answer) -> f64 {
-    speed_scale_with_stop(answer, MARGIN_M)
-}
-
-fn speed_scale_with_stop(answer: Answer, stop_gap: f32) -> f64 {
-    match answer {
-        Answer::NoNeighbours => 1.,
-        Answer::Untrusted { .. } => 0.,
-        Answer::Measured {
-            gap_m,
-            retreat_gain_m,
-            ..
-        } => {
-            let share = (f64::from(gap_m) - f64::from(stop_gap))
-                / (f64::from(SLOW_DOWN_M) - f64::from(MARGIN_M));
-            // A gap that is not a number allows nothing.
-            let retreat = if retreat_gain_m.is_finite() && retreat_gain_m > 0. {
-                f64::from(retreat_gain_m / MARGIN_M).min(1.)
-            } else {
-                0.
-            };
-            (if share > 0. { share.min(1.) } else { 0. }).max(retreat)
-        }
-    }
-}
-
-pub fn seconds(ns: u64) -> f64 {
-    ns as f64 / NANOSECONDS_PER_SECOND as f64
 }
 
 /// Where an arm's script holds still: its six turning joints, and how far each finger is open.
@@ -1564,14 +1509,14 @@ mod tests {
 
     #[test]
     fn a_neighbour_whose_age_saturates_stops_the_robot() {
-        use crate::clock::Exchange;
-        use crate::twin::Neighbours;
-        use crate::twin::Received;
+        use fore::clock::Exchange;
+        use fore::twin::Neighbours;
+        use fore::twin::Received;
         const OWN: u32 = 1;
         const OTHER: u32 = 2;
-        let shape = crate::bounds::Shape::load_urdf(
+        let shape = fore::bounds::Shape::load_urdf(
             Model::RebotArm,
-            std::path::Path::new(crate::bounds::ARM_URDF_PATH),
+            std::path::Path::new(fore::bounds::ARM_URDF_PATH),
         )
         .expect("arm model");
         let geometry = std::sync::Arc::new(
@@ -1681,12 +1626,8 @@ mod tests {
     #[ignore = "reads the robot models, which scripts/fetch-models downloads"]
     fn real_models_have_the_joints_the_scripts_move() {
         for (model, urdf, script) in [
-            (
-                Model::RebotArm,
-                "models/rebot_arm/urdf/ReBot_Arm_DM.urdf",
-                "reach",
-            ),
-            (Model::Rpo, "models/rpo/urdf/rpo.urdf", "walk"),
+            (Model::RebotArm, fore::bounds::ARM_URDF_PATH, "reach"),
+            (Model::Rpo, fore::bounds::HUMANOID_URDF_PATH, "walk"),
         ] {
             let urdf = std::fs::read_to_string(urdf).expect("scripts/fetch-models has been run");
             let tree = Tree::from_urdf(&urdf).expect("the model's URDF is well formed");

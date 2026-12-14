@@ -2,8 +2,8 @@
 use std::io::Read;
 
 use fore::ballistic::Sample;
-use fore::fore_scene;
 use fore::wire::Pose;
+use fore_golf::scene as fore_scene;
 use serde_json::Value;
 
 fn main() -> anyhow::Result<()> {

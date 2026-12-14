@@ -1,8 +1,8 @@
 //! Golf acceptance: delayed delivery, real geometry, controller portions and independent claims.
-use fore::bridge::fore_sim::ForeSimulation;
 use fore::bridge::scene::Scene;
 use fore::bridge::world::World;
 use fore::wire::Model;
+use fore_golf::sim::ForeSimulation;
 fn run(scene: &Scene, seed: u64, deaf: bool) -> anyhow::Result<String> {
     let mut world = World::new(scene.clone(), 0, false);
     let mut sim = ForeSimulation::new(scene.clone(), seed, deaf);
@@ -77,7 +77,7 @@ fn run(scene: &Scene, seed: u64, deaf: bool) -> anyhow::Result<String> {
         !escaped && ball_checks == 600,
         "seed {seed}: ball escaped its cone"
     );
-    let metrics = world.frame(fore::fore_scene::DURATION_NS).metrics;
+    let metrics = world.frame(fore_golf::scene::DURATION_NS).metrics;
     anyhow::ensure!(
         metrics.violations == 0 && metrics.belief_violations == 0 && metrics.invalid == 0,
         "seed {seed}: {metrics:?}"
@@ -144,7 +144,7 @@ fn run(scene: &Scene, seed: u64, deaf: bool) -> anyhow::Result<String> {
     Ok(row)
 }
 fn all() -> anyhow::Result<()> {
-    let scene = fore::fore_scene::scene()?;
+    let scene = fore_golf::scene::scene()?;
     println!(
         "| Seed | Take | Mesh miss (m) | Clearance lower bound (m) | Response (ms) | Contact (s) | Fell | Queries | Worst (ms) |"
     );

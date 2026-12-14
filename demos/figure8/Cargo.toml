@@ -1,0 +1,33 @@
+[package]
+name = "fore-figure8"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dev-dependencies]
+libc = "0.2"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+serde_json = "1"
+flate2 = "1"
+
+[dependencies]
+fore = { path = "../.." }
+anyhow = "1"
+thiserror = "2"
+
+[features]
+bridge = ["fore/bridge"]
+
+[[bin]]
+name = "fore-figure8-robot"
+path = "src/main.rs"
+
+[[bin]]
+name = "fore-figure8-bridge"
+path = "src/bridge_main.rs"
+required-features = ["bridge"]
+
+[[example]]
+name = "figure8_proof"
+test = true
+required-features = ["bridge"]

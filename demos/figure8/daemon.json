@@ -1,0 +1,34 @@
+{
+  "models": [
+    {
+      "model": "rebot-arm",
+      "urdf": "models/rebot_arm/urdf/ReBot_Arm_DM.urdf"
+    },
+    {
+      "model": "rpo",
+      "urdf": "models/rpo/urdf/rpo.urdf"
+    },
+    {
+      "model": "golf-ball"
+    }
+  ],
+  "cells": [
+    {
+      "id": 0,
+      "name": "CELL A",
+      "x": -2.199999988079071,
+      "y": 0.0,
+      "w": 6.4,
+      "d": 3.5
+    },
+    {
+      "id": 1,
+      "name": "CELL B",
+      "x": 2.199999988079071,
+      "y": 0.0,
+      "w": 6.4,
+      "d": 3.5
+    }
+  ],
+  "ground_z": null
+}
