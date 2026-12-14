@@ -1617,3 +1617,33 @@ Include an initial hold covering computation/dispatch latency, follow the certif
 timetable and reject an answer received too late; shifting the whole plan later needs a new
 query. The in-process API timing excludes waypoint reconstruction and IPC transport; the
 v9 IPC timing test includes both.
+
+## Fore scene: contact horizon prerequisite
+
+The scene is not implemented yet. Local projection is available through v9 IPC, but
+using the round-1 contact model unchanged presents a certification problem that must
+be resolved before claiming a successful dodge.
+
+A concrete probe uses a ball at `(0,0,0.05)` m with velocity `(13,0,7)` m/s:
+14.765 m/s at 28.301 degrees. A stationary target at x=16.5 m meets the nominal
+trajectory at 1.269 s, z=1.036 m; nominal ground contact is at about 1.435 s.
+The probe expires the guaranteed flight interval at 1.2 s, before the possible
+encounter, and checks 1.5 s trajectories for staying and stepping left/right at
+0.5 m/s. It includes a 25 ms initial hold. All three are refused by the unchanged
+projection implementation. This probe is a regression for conservative refusal,
+not the requested 20-seed scene acceptance proof.
+
+At horizon expiry the round-1 fallback sphere has radius
+`0.021335 + 0.005 + 40*1.5 = 60.026335 m`, centred on the sampled ball position.
+The target can travel at most 0.75 m over that horizon. No such sidestep at the
+requested 12–18 m separation escapes that sphere. This is not a geometry budget
+failure and cannot be fixed by increasing sample density. A contact flag arriving
+later does not repair a previously issued flight promise or certify this horizon.
+Ground contact creates the same issue when it enters the moving horizon.
+
+A potential resolution is a separately hash-bound, conservative reachable set for
+known ground/target contact modes, retaining the 40 m/s fallback for unknown
+contacts. It needs an explicit physical contract and containment proof, including
+lost contact packets. Alternatively, change the planning-horizon requirement.
+Do not extend `free_until` past possible contact just to obtain a clear result,
+reduce `a_max`, or treat refusal as permission to move.

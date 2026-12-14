@@ -419,3 +419,47 @@ normal-run safety, liveness and coverage assertions but failed the timing assert
 misses, worst 13.475517 ms. It is not counted as a timing pass. After compilation/tests completed,
 the entire unchanged figure-eight proof was run serially, followed by the entire jobs proof;
 those are the zero-miss results above. No proof threshold was relaxed.
+
+## Round 2 IPC and contact-horizon investigation (2026-12-14)
+
+This is a partial round-2 result: the fore scene, both takes, viewer additions and
+20-seed fore acceptance proof are **not implemented**. No fore seed table or dodge
+margin is claimed. The prerequisite is described under “Fore scene: contact horizon
+prerequisite” in `docs/design.md`.
+
+Local IPC v9 carries 65 waypoint slots, reconstructs each candidate outside the
+neighbour lock, and shares the projection work deadline with reconstruction.
+The host Unix-socket benchmark ran 200 requests, each with 60 continuous segments
+against two neighbours (120 geometry queries), including FK, encoding and transport.
+Its worst round trip was **2.917497 ms**, below the 5 ms deadline. The existing
+in-process benchmark ran 200 requests of 75 intervals; worst **0.919149 ms**.
+These are host observations, not a QNX timing guarantee.
+
+The contact-expiry regression uses 14.765 m/s at 28.301 degrees, target x=16.5 m,
+nominal target passage 1.269 s at z=1.036 m, and ground contact about 1.435 s.
+A flight promise ending at 1.2 s cannot certify any of the tested 1.5 s paths:
+
+| Candidate | Lateral speed | Certified gap |
+| --- | --- | --- |
+| Stay | 0 m/s | -43.737 m |
+| Left | 0.5 m/s | -43.741 m |
+| Right | 0.5 m/s | -43.741 m |
+
+These are conservative query results, not collision measurements or scene outcomes.
+The test has a 25 ms initial hold, 60 segments, and the unchanged round-1 bounds.
+
+Validation ran serially, with no simultaneous proof/build workload:
+
+- `cargo fmt --check` and clippy `--all-targets -D warnings`, with and without bridge.
+- `cargo test -- --test-threads=1`: 213 passed, one existing ignored test.
+- `cargo test --features bridge -- --test-threads=1`: 289 passed, one existing ignored test.
+- Final ballistic/projection suite: 14 passed with bridge, including the 16.5 m probe.
+- Unchanged figure-eight proof: normal plus stress seeds 1–5; 1,200,860 requests,
+  worst 1.902598 ms, zero misses, zero claim/belief violations, full 12/12 coverage.
+- Unchanged jobs proof: seeds 1–20; 6,343,245 requests, worst 2.178785 ms,
+  zero misses, zero claim/belief violations, full 12/12 coverage on every seed.
+- `npm test --prefix viewer`: all 22 tests passed; existing dependencies sufficed.
+
+Together the existing proofs made 7,544,105 requests with no missed deadlines.
+The IPC test additionally checks invalid counts, clocks, holds, waypoint order,
+nonfinite geometry, exact bytes, expected-peer readiness and real transport.

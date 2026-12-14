@@ -673,3 +673,51 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
         "v9 projected IPC: 200 x 60 intervals x 2 neighbours including FK and transport, worst {worst:?}"
     );
 }
+
+/// A contact flag cannot retrospectively repair a flight promise already held by a peer.
+/// The ordinary speed-cap fallback is deliberately too broad to certify these escapes.
+#[test]
+fn expired_flight_promise_blocks_chip_shot_escape_horizon() {
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .unwrap();
+    let joints = vec![0.; shape.tree().joint_count()];
+    let snap = snapshot(Sample {
+        position: [0., 0., 0.05],
+        velocity: [13., 0., 7.],
+        // Before the target encounter at 16.5/13 = 1.269 s; also before ground contact.
+        free_until: 1.2,
+        contact: false,
+    });
+    for direction in [-1., 0., 1.] {
+        let geometry = (0..=60)
+            .map(|i| {
+                let t = (i as f32 * 0.025 - 0.025).max(0.);
+                shape
+                    .positioned(
+                        Pose {
+                            x: 16.5,
+                            y: direction * 0.5 * t,
+                            yaw: std::f32::consts::PI,
+                        },
+                        &joints,
+                    )
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let poses = geometry
+            .iter()
+            .enumerate()
+            .map(|(i, geometry)| TimedPose {
+                offset_ns: i as u64 * 25_000_000,
+                geometry,
+            })
+            .collect::<Vec<_>>();
+        let answer = snap.projected_clearance(22, &poses, &mut ProjectedWork::default());
+        let gap = gap(answer);
+        println!("contact-expiry probe: direction={direction:+}, certified gap={gap:.3} m");
+        assert!(gap < -40., "fallback must not grant a dodge: {answer:?}");
+    }
+}
