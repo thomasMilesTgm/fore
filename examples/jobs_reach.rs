@@ -1,53 +1,70 @@
-//! Reach preflight for jobs. This is not the multi-cycle acceptance proof.
+//! Loaded-model contact verification for every jobs pick and placement.
+use fore::jobs::*;
 use fore::joints::Tree;
-use fore::model::RPO;
-use fore::model::Sizes;
-
+use fore::wire::Model;
 fn main() -> anyhow::Result<()> {
-    let tree = Tree::from_urdf(&std::fs::read_to_string(fore::bounds::HUMANOID_URDF_PATH)?)?;
-    for side in ["left", "right"] {
-        let shoulder = tree
-            .links()
-            .iter()
-            .position(|l| l.name == format!("{side}_arm_pitch_link"))
-            .unwrap();
-        let hand = tree
-            .links()
-            .iter()
-            .position(|l| l.name == format!("{side}_elbow_yaw_link"))
-            .unwrap();
-        let zero = tree.placements(
-            golf::spaces::Isometry3::from_parts(
-                golf::spaces::Vector3::new(0., 0., f64::from(RPO.base_height)),
-                golf::spaces::Rotation3::IDENTITY,
+    let arm = Tree::from_urdf(&std::fs::read_to_string(fore::bounds::ARM_URDF_PATH)?)?;
+    let human = Tree::from_urdf(&std::fs::read_to_string(fore::bounds::HUMANOID_URDF_PATH)?)?;
+    for cell in 0..2 {
+        for (name, tree, model, pose, q, spot) in [
+            (
+                "arm 1 pick",
+                &arm,
+                Model::RebotArm,
+                base(1 + 2 * cell as u32),
+                PICK.to_vec(),
+                pick(cell),
             ),
-            &vec![0.; tree.joint_count()],
-        )?;
-        // Torso yaw and planar base pose preserve shoulder height. Every descendant rotation
-        // can at most point each translation straight down. This bound ignores joint limits,
-        // so it is more generous than any reachable hand pose.
-        let shoulder_z = zero[shoulder].translation.z;
-        let mut length = 0.;
-        let mut index = hand;
-        while index != shoulder {
-            let joint = tree.links()[index].joint.as_ref().unwrap();
-            length += joint.origin.translation.length();
-            index = joint.parent;
+            (
+                "arm 1 transfer",
+                &arm,
+                Model::RebotArm,
+                base(1 + 2 * cell as u32),
+                TRANSFER.to_vec(),
+                transfer(cell),
+            ),
+            (
+                "arm 2 contact",
+                &arm,
+                Model::RebotArm,
+                base(2 + 2 * cell as u32),
+                TRANSFER.to_vec(),
+                transfer(cell),
+            ),
+            (
+                "humanoid tray",
+                &human,
+                Model::Rpo,
+                stance(tray(cell)),
+                human_joints(&human, false),
+                tray(cell),
+            ),
+            (
+                "humanoid place",
+                &human,
+                Model::Rpo,
+                stance(pick(cell)),
+                human_joints(&human, true),
+                pick(cell),
+            ),
+        ] {
+            tree.check_positions(&q)?;
+            let actual = contact(tree, model, pose, &q);
+            let error = distance(actual, spot);
+            println!("cell {cell} {name}: {actual:?}, error={error:.9} m");
+            anyhow::ensure!(error < CONTACT_TOLERANCE, "contact missed");
         }
-        let extent = Sizes::of(fore::wire::Model::Rpo)
-            .links
-            .iter()
-            .find(|s| s.link == tree.links()[hand].name)
-            .unwrap()
-            .extent;
-        let lower = shoulder_z - length - f64::from(extent);
-        println!(
-            "{side}: shoulder={shoulder_z:.6} m, chain={length:.6} m, hand extent={extent:.6} m; every hand point z >= {lower:.6} m"
-        );
-        anyhow::ensure!(lower > 0.4, "revisit floor pickup analysis");
     }
+    let drop = fore::model::JOBS_PLATFORM_HEIGHT - TRAY_HEIGHT;
+    anyhow::ensure!(drop >= 0.3, "drop too small");
+    anyhow::ensure!(TRAY_HEIGHT > 0.529402 + 0.1, "insufficient reach margin");
     println!(
-        "A small box on the floor cannot be picked by an arm pose at the current fixed pelvis height. Crouching needs a represented vertical base displacement and its motion must remain bounded."
+        "platform={} m; tray={} m; parcel={} m; drop={drop:.3} m; tolerance={} m; fixed humanoid base={} m",
+        fore::model::JOBS_PLATFORM_HEIGHT,
+        TRAY_HEIGHT,
+        BOX_SIZE,
+        CONTACT_TOLERANCE,
+        fore::model::RPO.base_height
     );
     Ok(())
 }
