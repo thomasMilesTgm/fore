@@ -8,15 +8,15 @@
     "text": "The ball shares its IMU state on fore; listeners build its trajectory cone."
   },
   {
-    "t": 3.6,
-    "text": "The golfer strikes. The target hears the ball and sidesteps at once, with clearance for each 40 ms step."
+    "t": 3.55,
+    "text": "The golfer strikes. The ball’s trajectory cone in the target’s view covers its position, so it steps out, with clearance for each 40 ms step."
   },
   {
-    "t": 4.8,
-    "text": "The ball misses: 0.248 m from the target mesh at the closest recorded frame."
+    "t": 4.75,
+    "text": "The ball misses: 0.253 m from the target mesh at the closest recorded frame."
   },
   {
     "t": 7.5,
-    "text": "Zero certificate failures in 58,298 claim checks in this recording."
+    "text": "Zero certificate failures in 57,958 claim checks in this recording."
   }
 ]

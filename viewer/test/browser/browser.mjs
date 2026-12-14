@@ -311,7 +311,21 @@ try {
     assert.ok(positions.every(p => Math.abs(p[0]) < 0.9 && Math.abs(p[1]) < 0.9), 'golfer, ball and target in frame');
     assert.ok(positions[2][0] - positions[0][0] > 0.8, 'flight reads left to right');
     assert.equal(await evaluate('app.stage.world.getObjectByName("ball-trail").visible'), true, 'ground truth ball trail survives seeking');
+    await screenshot(`${layout}-encounter`);
+    // The full predicted tube is clearest just after strike. Deaf ground truth
+    // deliberately has no target cone; select the golfer who actually holds it.
+    await evaluate(`document.querySelector('#replay-time').value=3.55;
+      document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+    assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), layout === 'fore', 'only listening target supplies ground-truth cone');
+    if (layout === 'fore-deaf') {
+      await evaluate(`document.querySelectorAll('#robot-list button')[3].click();${twoFrames}`);
+      assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), false, 'deaf target has no cone');
+      await evaluate(`document.querySelectorAll('#robot-list button')[1].click();${twoFrames}`);
+    }
+    assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), true, 'key image shows trajectory');
+    assert.match(await evaluate('document.querySelector("#trajectory-label").textContent'), layout === 'fore' ? /target/ : /golfer/);
     await screenshot(`${layout}-key`);
+    await evaluate(`document.querySelectorAll('#robot-list button')[0].click();${twoFrames}`);
     for (const time of [3.2, 4.2, 1]) {
       await evaluate(`document.querySelector('#replay-time').value=${time};
         document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
