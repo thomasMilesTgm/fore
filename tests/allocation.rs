@@ -88,6 +88,10 @@ fn golf_queries_and_snapshot_release_do_not_use_the_allocator() {
             assert_eq!(snapshot.robot_clearance(1, own), expected);
             let fresh = table.snapshot(1_000_000);
             assert_eq!(fresh.robot_clearance(1, own), expected);
+            let (current, plan) = query
+                .motion_poses(&shape, pose, &joints, &joints)
+                .expect("both poses");
+            assert_eq!(fresh.motion_clearance(1, current, plan), expected);
         }
         assert!(
             query

@@ -316,6 +316,7 @@ pub type Capsules = arrayvec::ArrayVec<Capsule, MAX_BOUND_CAPSULES>;
 pub struct Workspace {
     retained: Vec<Arc<OwnedState>>,
     query: QueryWorkspace,
+    current: QueryWorkspace,
 }
 
 impl Default for Workspace {
@@ -323,6 +324,7 @@ impl Default for Workspace {
         Self {
             retained: Vec::new(),
             query: QueryWorkspace { state: None },
+            current: QueryWorkspace { state: None },
         }
     }
 }
@@ -331,8 +333,21 @@ impl Workspace {
     pub fn for_shape(shape: &Shape) -> Result<Self, TwinError> {
         Ok(Self {
             query: shape.query_workspace()?,
+            current: shape.query_workspace()?,
             ..Self::default()
         })
+    }
+
+    pub fn motion_poses(
+        &mut self,
+        shape: &Shape,
+        pose: Pose,
+        joints: &[f32],
+        plan: &[f32],
+    ) -> Result<(Option<&OwnedState>, Option<&OwnedState>), TwinError> {
+        let current = self.current.update(shape, pose, joints)?;
+        let planned = self.query.update(shape, pose, plan)?;
+        Ok((current, planned))
     }
 
     pub fn planned(
@@ -560,8 +575,193 @@ impl Shape {
     }
 }
 
+/// Maximum midpoint geometry queries across all neighbours of one motion request.
+/// 128 × 25 us leaves 1.8 ms of the 5 ms IPC deadline for endpoints and IPC.
+pub const RETREAT_MAX_QUERIES: usize = 128;
+/// Bounds both subdivision storage and the precision demanded at the start endpoint.
+pub const RETREAT_MAX_DEPTH: u32 = 32;
+
+#[derive(Debug, Default)]
+pub struct RetreatWork {
+    pub queries: usize,
+    pub depth: u32,
+    pub exhausted: bool,
+    pub overlapping: bool,
+}
+
+impl RetreatWork {
+    fn take(&mut self, depth: u32) -> Option<()> {
+        if self.queries >= RETREAT_MAX_QUERIES || depth > RETREAT_MAX_DEPTH {
+            self.exhausted = true;
+            return None;
+        }
+        self.queries += 1;
+        self.depth = self.depth.max(depth);
+        Some(())
+    }
+}
+
+/// A failed enclosure must spend a query or increase depth; neither resource resets
+/// between neighbours. The fixed stack cannot grow with difficult geometry.
+fn certify_intervals(
+    bound: f64,
+    threshold: f64,
+    work: &mut RetreatWork,
+    mut gap_at: impl FnMut(f64) -> Option<f64>,
+) -> Option<()> {
+    if !bound.is_finite() || bound < 0. || !threshold.is_finite() || threshold <= 0. {
+        return None;
+    }
+    let mut pending = arrayvec::ArrayVec::<_, { RETREAT_MAX_DEPTH as usize + 1 }>::new();
+    pending.push((0_f64, 1_f64, 0));
+    while let Some((lo, hi, depth)) = pending.pop() {
+        work.take(depth)?;
+        let mid = lo + (hi - lo) / 2.;
+        let gap = gap_at(mid)?;
+        if !gap.is_finite() {
+            return None;
+        }
+        let displacement = (bound * ((hi - lo) / 2.)).next_up();
+        if (gap - displacement).next_down() >= threshold {
+            continue;
+        }
+        if gap < threshold || mid == lo || mid == hi {
+            return None;
+        }
+        if depth == RETREAT_MAX_DEPTH {
+            work.exhausted = true;
+            return None;
+        }
+        pending.push((mid, hi, depth + 1));
+        pending.push((lo, mid, depth + 1));
+    }
+    Some(())
+}
+
 impl OwnedState {
+    /// Certify the entire single-joint corridor, including its starting endpoint.
+    pub(crate) fn retreat_path(
+        &self,
+        end: &Self,
+        other: &Self,
+        age: f32,
+        work: &mut RetreatWork,
+    ) -> Option<f32> {
+        if !age.is_finite() || age < 0. {
+            return None;
+        }
+        let (pose, joints) = self.sample.as_ref()?;
+        let (end_pose, end_joints) = end.sample.as_ref()?;
+        if self.borrow_owner() != end.borrow_owner() || pose.yaw != end_pose.yaw {
+            return None;
+        }
+        if joints.len() != end_joints.len()
+            || ![
+                pose.x,
+                pose.y,
+                pose.yaw,
+                end_pose.x,
+                end_pose.y,
+                end_pose.yaw,
+            ]
+            .into_iter()
+            .chain(joints.iter().copied())
+            .chain(end_joints.iter().copied())
+            .all(f32::is_finite)
+        {
+            return None;
+        }
+        let changed = joints
+            .iter()
+            .zip(end_joints)
+            .filter(|(a, b)| a != b)
+            .count();
+        let translating = pose.x != end_pose.x || pose.y != end_pose.y;
+        if changed > 1 || (translating && changed != 0) || (!translating && changed == 0) {
+            return None;
+        }
+        let model = self.borrow_owner();
+        let mut start = vec![0.; model.robot.joint_count()];
+        let mut delta = start.clone();
+        for link in model.robot.links() {
+            if let Some(index) = link.position_index() {
+                let wire = model.inputs[index];
+                let joint = link.joint()?;
+                let factor =
+                    if joint.kind == golf_simulation::physics::robot::RobotJointKind::Prismatic {
+                        MM_PER_METRE
+                    } else {
+                        180. / std::f64::consts::PI
+                    };
+                start[index] = f64::from(joints[wire]) * factor;
+                delta[index] = (f64::from(end_joints[wire]) - f64::from(joints[wire])) * factor;
+            }
+        }
+        let dx = f64::from(end_pose.x) - f64::from(pose.x);
+        let dy = f64::from(end_pose.y) - f64::from(pose.y);
+        let speeds = model
+            .robot
+            .speed_bounds_with(
+                BaseSpeed {
+                    translation_mm_s: dx.hypot(dy) * MM_PER_METRE,
+                    rotation_degrees_s: 0.,
+                },
+                &delta.iter().map(|d| d.abs()).collect::<Vec<_>>(),
+            )
+            .ok()?;
+        if speeds.iter().any(|speed| !speed.is_finite() || *speed < 0.) {
+            return None;
+        }
+        let bound = (speeds.into_iter().fold(0_f64, f64::max) / MM_PER_METRE).next_up();
+        let current_gap = self.gap(other, age)?;
+        if current_gap <= 0. {
+            work.overlapping = true;
+            return None;
+        }
+        let before = current_gap.min(crate::motion::SLOW_DOWN_M);
+        let after = end.gap(other, age)?;
+        if after < before || !bound.is_finite() {
+            return None;
+        }
+        let base = self.placements().ok()?.first()?.pose();
+        certify_intervals(bound, f64::from(before), work, |mid| {
+            let positions = start
+                .iter()
+                .zip(&delta)
+                .map(|(q, d)| q + mid * d)
+                .collect::<Vec<_>>();
+            let location = Location::from_pose(golf::spaces::Isometry3::from_parts(
+                base.translation() + golf::spaces::Vector3::new(dx, dy, 0.) * (mid * MM_PER_METRE),
+                base.rotation(),
+            ))
+            .ok()?;
+            let at = OwnedState {
+                geometry: GeometryState::try_new(model.clone(), |m| {
+                    m.robot.state(&positions, location)
+                })
+                .ok()?,
+                sample: None,
+            };
+            at.gap_f64(other, age)
+        })?;
+        Some(after - before)
+    }
+
     pub fn gap(&self, other: &Self, age_seconds: f32) -> Option<f32> {
+        let metres = self.gap_f64(other, age_seconds)?;
+        let nearest = metres as f32;
+        let gap = if f64::from(nearest) > metres {
+            nearest.next_down()
+        } else {
+            nearest
+        };
+        gap.is_finite().then_some(gap)
+    }
+
+    fn gap_f64(&self, other: &Self, age_seconds: f32) -> Option<f64> {
+        if !age_seconds.is_finite() || age_seconds < 0. {
+            return None;
+        }
         let model = other.borrow_owner();
         let growth = model
             .speeds
@@ -578,13 +778,7 @@ impl OwnedState {
             )
             .ok()??;
         let metres = (bound.distance_mm / MM_PER_METRE).next_down();
-        let nearest = metres as f32;
-        let gap = if f64::from(nearest) > metres {
-            nearest.next_down()
-        } else {
-            nearest
-        };
-        gap.is_finite().then_some(gap)
+        metres.is_finite().then_some(metres)
     }
 }
 
@@ -857,7 +1051,12 @@ mod model_tests {
                         .position(|candidate| candidate.name() == link.name)
                         .unwrap();
                     let p = golf[index].position();
-                    assert!((at.translation - Vector3::new(p.x, p.y, p.z) / 1000.).length() < 1e-8);
+                    // Ten nanometres covers f64 transform roundoff across metre/mm conversion.
+                    const FK_AGREEMENT_M: f64 = 1e-8;
+                    assert!(
+                        (at.translation - Vector3::new(p.x, p.y, p.z) / 1000.).length()
+                            < FK_AGREEMENT_M
+                    );
                 }
             }
         }
@@ -959,6 +1158,181 @@ mod model_tests {
 #[cfg(test)]
 mod golf_tests {
     use super::*;
+
+    #[test]
+    fn retreat_subdivision_has_independent_query_and_depth_limits() {
+        // A flat clearance with tiny slack requires a huge complete binary tree.
+        let mut work = RetreatWork::default();
+        let mut calls = 0;
+        assert!(
+            certify_intervals(1., 1., &mut work, |_| {
+                calls += 1;
+                Some(1. + 1e-6)
+            })
+            .is_none()
+        );
+        assert_eq!(calls, RETREAT_MAX_QUERIES);
+        assert_eq!(work.queries, calls);
+        assert!(work.exhausted);
+        // Constant/non-shrinking gap, including zero displacement and NaN.
+        for (bound, threshold, gap) in [
+            (1., 1., 1.),
+            (0., 1., 1.),
+            (f64::MAX, 1., 1.),
+            (f64::NAN, 1., 2.),
+            (1., f64::NAN, 2.),
+            (1., 1., f64::NAN),
+            (1., 0., 0.),
+            (1., -0.017, -0.017),
+        ] {
+            let mut work = RetreatWork::default();
+            let mut calls = 0;
+            assert!(
+                certify_intervals(bound, threshold, &mut work, |_| {
+                    calls += 1;
+                    Some(gap)
+                })
+                .is_none()
+            );
+            assert_eq!(calls, work.queries);
+            assert!(calls <= RETREAT_MAX_QUERIES);
+            assert!(work.depth <= RETREAT_MAX_DEPTH);
+        }
+        // A second neighbour cannot reset an already exhausted request.
+        let previous = work.queries;
+        assert!(certify_intervals(0., 1., &mut work, |_| panic!("budget reset")).is_none());
+        assert_eq!(work.queries, previous);
+    }
+
+    #[test]
+    fn jobs_overlapping_cones_exhausted_the_old_4096_query_budget() {
+        let shape = Shape::load_urdf_with_sizes(
+            Model::RebotArm,
+            Path::new(ARM_URDF_PATH),
+            &crate::model::JOBS_ARM,
+        )
+        .unwrap();
+        // Captured from the unmodified jobs seed 1, using its 40 ms future cone.
+        let pose = Pose {
+            x: -1.7,
+            y: 0.,
+            yaw: std::f32::consts::PI,
+        };
+        let q = [
+            -0.1693284, -2.0409372, -0.7837739, -0.9230772, -0.4774527, 1.6541651, 0.04, -0.04,
+        ];
+        let mut end_q = q;
+        end_q[1] = -1.8409374;
+        let other_q = [
+            -0.23873724,
+            -0.23873724,
+            -0.23873724,
+            0.1118841,
+            -0.1395662,
+            -0.23873724,
+            0.04,
+            -0.04,
+        ];
+        let current = shape.positioned(pose, &q).unwrap();
+        let end = shape.positioned(pose, &end_q).unwrap();
+        let other = shape
+            .positioned(
+                Pose {
+                    x: -2.7,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                &other_q,
+            )
+            .unwrap();
+        let age = 0.060790084;
+        assert!((current.gap(&other, age).unwrap() - -0.051078375).abs() < 1e-8);
+        assert!((end.gap(&other, age).unwrap() - -0.027822796).abs() < 1e-8);
+        // A younger cone has positive separation but the same near-tangent
+        // start. It still must not use more than the shared request budget.
+        let mut work = RetreatWork::default();
+        assert!(current.gap(&other, 0.04).unwrap() > 0.);
+        assert!(
+            current
+                .retreat_path(&end, &other, 0.04, &mut work)
+                .is_none()
+        );
+        assert!(work.exhausted);
+        assert_eq!(work.queries, RETREAT_MAX_QUERIES);
+        for (a, b, other, age) in [
+            (&current, &end, &other, age),
+            (&current, &end, &current, 0.),   // coincident geometry
+            (&current, &current, &other, 0.), // zero-length corridor
+            (&current, &end, &other, f32::NAN),
+            (&current, &end, &other, f32::INFINITY),
+        ] {
+            let mut work = RetreatWork::default();
+            assert!(a.retreat_path(b, other, age, &mut work).is_none());
+            assert_eq!(work.queries, 0);
+        }
+    }
+
+    #[test]
+    fn first_b1_handover_overlap_refuses_without_midpoints() {
+        let arm = Shape::load_urdf_with_sizes(
+            Model::RebotArm,
+            Path::new(ARM_URDF_PATH),
+            &crate::model::JOBS_ARM,
+        )
+        .unwrap();
+        let human = Shape::load_urdf(Model::Rpo, Path::new(HUMANOID_URDF_PATH)).unwrap();
+        // Exact second budget-exhausting input from the original jobs seed 1.
+        // 4096 arm/humanoid midpoint queries took 55.8 ms in the release build.
+        let q = [
+            -1.6099274, -2.3790982, -2.128954, 0.1118841, -0.1395662, -1.7622308, 0.04, -0.04,
+        ];
+        let mut end_q = q;
+        end_q[0] = -1.4099276;
+        let other_q = [
+            0.,
+            0.,
+            -0.12285813,
+            0.46818337,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.12285813,
+            0.,
+            0.,
+            0.,
+            0.,
+            -1.6279109,
+            0.1488712,
+            0.3876595,
+            0.6630362,
+            1.0589983,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+        ];
+        let current = arm.positioned(crate::jobs::base(3), &q).unwrap();
+        let end = arm.positioned(crate::jobs::base(3), &end_q).unwrap();
+        let other = human
+            .positioned(
+                Pose {
+                    x: 1.85,
+                    y: -1.2303562,
+                    yaw: std::f32::consts::FRAC_PI_2,
+                },
+                &other_q,
+            )
+            .unwrap();
+        let age = 0.07566847;
+        assert!((current.gap(&other, age).unwrap() - -0.42266566).abs() < 1e-7);
+        assert!((end.gap(&other, age).unwrap() - -0.3865287).abs() < 1e-7);
+        let mut work = RetreatWork::default();
+        assert!(current.retreat_path(&end, &other, age, &mut work).is_none());
+        assert_eq!(work.queries, 0);
+        assert!(work.overlapping);
+    }
 
     #[test]
     fn angular_range_covers_publishing_receipt_and_continuous_joints() {

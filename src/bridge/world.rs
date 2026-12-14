@@ -502,7 +502,11 @@ impl World {
     }
 
     /// What the viewer is told on connecting.
-    pub fn hello(&self, simulated: bool, fault: Option<u32>) -> frame::Hello {
+    pub fn hello(
+        &self,
+        simulated: bool,
+        fault: Option<u32>,
+    ) -> Result<frame::Hello, crate::environment::EnvironmentError> {
         let models = self.scene.models.iter().map(|geometry| {
             let tree = &geometry.tree;
             let names = frame::Model {
@@ -517,14 +521,14 @@ impl World {
             model: model_name(robot.model),
             cell: robot.cell,
         });
-        frame::Hello {
+        Ok(frame::Hello {
             hello: frame::Scene {
                 fixtures: if self
                     .scene
                     .geometry(crate::wire::Model::RebotArm)
                     .is_some_and(|g| g.base_height == crate::model::JOBS_PLATFORM_HEIGHT)
                 {
-                    crate::environment::fixtures()
+                    crate::environment::fixtures()?
                 } else {
                     Vec::new()
                 },
@@ -537,7 +541,7 @@ impl World {
                 simulated,
                 fault,
             },
-        }
+        })
     }
 
     fn observe_view(&mut self, viewer: u32, now_ns: u64) {
@@ -1348,7 +1352,7 @@ mod tests {
 
     #[test]
     fn hello_names_the_scene() {
-        let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)))
+        let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)).unwrap())
             .expect("a hello is plain data");
         const HELLO: &str = concat!(
             r#"{"hello":{"claim_check":"golf_displacement","#,

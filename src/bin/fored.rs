@@ -581,13 +581,17 @@ impl Daemon {
             yaw: request.pose[2],
         };
         let valid_sample = self.shape.check_pose(pose, &request.joints[..count]);
-        let golf = if valid_sample.is_ok() {
+        let (current, golf) = if valid_sample.is_ok() {
             workspace
-                .planned(&self.shape, pose, &request.plan[..count])
-                .ok()
-                .flatten()
+                .motion_poses(
+                    &self.shape,
+                    pose,
+                    &request.joints[..count],
+                    &request.plan[..count],
+                )
+                .unwrap_or((None, None))
         } else {
-            None
+            (None, None)
         };
         if golf.is_none() {
             self.counters
@@ -609,7 +613,11 @@ impl Daemon {
         if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
             return Answer::Untrusted { neighbour };
         }
-        snapshot.watched_clearance(self.robot, golf, request.watch)
+        if request.watch == 0 {
+            snapshot.motion_clearance(self.robot, current, golf)
+        } else {
+            snapshot.watched_clearance(self.robot, golf, request.watch)
+        }
     }
 
     fn read_bus(&self, bus: &UdpSocket) -> anyhow::Result<Infallible> {
@@ -1272,6 +1280,7 @@ mod handover_tests {
                 gap_m: planned.gap(&obstacle, 0.).expect("finite gap"),
                 neighbour: 2,
                 neighbour_age_ns: 0,
+                retreat_gain_m: 0.,
                 watched_pose: None,
             };
             assert_eq!(
@@ -1311,6 +1320,7 @@ mod handover_tests {
                     gap_m: planned.gap(&obstacle, 0.).expect("gap"),
                     neighbour: 2,
                     neighbour_age_ns: 0,
+                    retreat_gain_m: 0.,
                     watched_pose: None,
                 }
             } else {

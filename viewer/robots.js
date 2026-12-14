@@ -174,7 +174,7 @@ export class Robots {
           robot.published.visible = robot.heard;
         }
       }
-      robot.handle.position.set(robot.x, robot.y, robot.height / 2);
+      robot.handle.position.set(robot.x, robot.y, lerp(a.pose.z, b.pose.z, t) + robot.height / 2);
       robot.shadowProxy.position.copy(robot.handle.position);
       robot.cell = b.cell;
       if (robot.displayMode !== this.mode) robot.dressed = false;

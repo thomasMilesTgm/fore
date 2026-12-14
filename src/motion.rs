@@ -97,6 +97,8 @@ pub enum MotionError {
     BadRateScale(f64),
     #[error("restart gap {0} requires a walker and a finite gap at least SLOW_DOWN_M")]
     BadRestartGap(f32),
+    #[error("stop gap {0} must be finite and at least MARGIN_M")]
+    BadStopGap(f32),
     #[error("the walk is along x from {WALK_X_MIN} to {WALK_X_MAX}, and it cannot start at {0}")]
     OffTheWalk(f32),
 }
@@ -119,16 +121,30 @@ pub fn limited(previous: f32, target: f32, max_step: f64) -> f32 {
 }
 
 /// The share of its full speed the controller allows: none at [`MARGIN_M`] or less and all of
-/// it from [`SLOW_DOWN_M`], in proportion between.
+/// it from [`SLOW_DOWN_M`], in proportion between. A certified retreat may move below
+/// the margin, in proportion to its minimum clearance gain.
 pub fn speed_scale(answer: Answer) -> f64 {
+    speed_scale_with_stop(answer, MARGIN_M)
+}
+
+fn speed_scale_with_stop(answer: Answer, stop_gap: f32) -> f64 {
     match answer {
         Answer::NoNeighbours => 1.,
         Answer::Untrusted { .. } => 0.,
-        Answer::Measured { gap_m, .. } => {
-            let share = (f64::from(gap_m) - f64::from(MARGIN_M))
+        Answer::Measured {
+            gap_m,
+            retreat_gain_m,
+            ..
+        } => {
+            let share = (f64::from(gap_m) - f64::from(stop_gap))
                 / (f64::from(SLOW_DOWN_M) - f64::from(MARGIN_M));
             // A gap that is not a number allows nothing.
-            if share > 0. { share.min(1.) } else { 0. }
+            let retreat = if retreat_gain_m.is_finite() && retreat_gain_m > 0. {
+                f64::from(retreat_gain_m / MARGIN_M).min(1.)
+            } else {
+                0.
+            };
+            (if share > 0. { share.min(1.) } else { 0. }).max(retreat)
         }
     }
 }
@@ -277,9 +293,11 @@ struct Yield {
 #[derive(Clone, Debug)]
 pub struct Motion {
     target: Option<(Pose, Vec<f64>)>,
+    retreat: Option<Vec<f32>>,
     target_gait: Option<(Vec<usize>, f64)>,
     yielding: Option<Yield>,
     restart_gap: Option<f32>,
+    stop_gap: f32,
     stopped: bool,
     script: Script,
     joints: Vec<f32>,
@@ -399,9 +417,11 @@ impl Motion {
             .collect();
         Ok(Self {
             target: None,
+            retreat: None,
             target_gait: None,
             yielding: None,
             restart_gap: None,
+            stop_gap: MARGIN_M,
             stopped: false,
             pose: Pose {
                 x: script.base_x().map_or(base.x, |x| x as f32),
@@ -428,14 +448,27 @@ impl Motion {
         Ok(())
     }
 
-    /// A stopped walker waits for a wider gap; this can only reduce the ordinary permission.
+    /// Add conservative stand-off so another robot can retreat before its future cone overlaps.
+    pub fn set_stop_gap(&mut self, gap: f32) -> Result<(), MotionError> {
+        if !gap.is_finite() || gap < MARGIN_M {
+            return Err(MotionError::BadStopGap(gap));
+        }
+        self.stop_gap = gap;
+        Ok(())
+    }
+
+    /// A stopped walker waits for a wider gap unless the plan certifies a retreat.
     pub fn speed_scale(&mut self, answer: Answer) -> f64 {
-        let scale = speed_scale(answer);
+        self.retreat = None;
+        if matches!(answer, Answer::Measured { retreat_gain_m, .. } if retreat_gain_m > 0.) {
+            self.retreat = Some(self.plan());
+        }
+        let scale = speed_scale_with_stop(answer, self.stop_gap);
         if let Some(restart_gap) = self.restart_gap {
             if scale == 0. {
                 self.stopped = true;
             } else if matches!(answer, Answer::NoNeighbours)
-                || matches!(answer, Answer::Measured { gap_m, .. } if gap_m >= restart_gap)
+                || matches!(answer, Answer::Measured { gap_m, retreat_gain_m, .. } if gap_m >= restart_gap || retreat_gain_m > 0.)
             {
                 self.stopped = false;
             }
@@ -566,7 +599,6 @@ impl Motion {
         })
     }
 
-    /// Reuse the walking leg gait while preserving the courier's scripted carrying arm.
     pub fn enable_target_gait(&mut self, tree: &Tree) -> Result<(), MotionError> {
         let moving = tree.moving_joints();
         let places = GAIT[..4]
@@ -585,7 +617,6 @@ impl Motion {
         Ok(())
     }
 
-    /// A jobs waypoint uses the same limiter and prediction as the existing scripts.
     pub fn target(&mut self, pose: Pose, joints: &[f32]) {
         self.target = Some((pose, joints.iter().map(|v| f64::from(*v)).collect()));
     }
@@ -600,6 +631,17 @@ impl Motion {
     pub fn arrived(&self) -> bool {
         self.target.as_ref().is_some_and(|(pose, joints)| {
             self.pose == *pose && self.joints.iter().zip(joints).all(|(a, b)| *a == *b as f32)
+        })
+    }
+
+    pub fn near_target(&self, tolerance: f32) -> bool {
+        self.target.as_ref().is_some_and(|(pose, joints)| {
+            self.pose == *pose
+                && self
+                    .joints
+                    .iter()
+                    .zip(joints)
+                    .all(|(a, b)| (*a - *b as f32).abs() <= tolerance)
         })
     }
 
@@ -631,6 +673,13 @@ impl Motion {
             true => self.rate_scale * speed_scale.min(1.),
             false => 0.,
         };
+        if let Some(plan) = &self.retreat {
+            // The certificate covers this fixed-base corridor, not a later script target.
+            for ((joint, target), rate) in self.joints.iter_mut().zip(plan).zip(&self.rates) {
+                *joint = limited(*joint, *target, rate * allowed * dt_s);
+            }
+            return;
+        }
         self.script
             .advance(dt_s, self.rate_scale, allowed, &self.limits);
         let mut targets = if let Some((_, joints)) = &self.target {
@@ -711,6 +760,15 @@ impl Motion {
         }
     }
 
+    pub fn expire_retreat(&mut self, elapsed_ns: u64) -> bool {
+        if elapsed_ns > MAX_STEP_NS && self.retreat.is_some() {
+            self.retreat = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn laps(&self) -> u32 {
         match self.script {
             Script::Walk { laps, .. } => laps,
@@ -721,6 +779,7 @@ impl Motion {
     /// The joint positions [`HORIZON_MS`] from now if the controller allows full speed.
     pub fn plan(&self) -> Vec<f32> {
         let mut ahead = self.clone();
+        ahead.retreat = None;
         (0..PLAN_STEPS).for_each(|_| ahead.step(CONTROL_PERIOD_NS, 1.));
         ahead.joints
     }
@@ -1089,6 +1148,7 @@ mod tests {
             gap_m,
             neighbour: 10,
             neighbour_age_ns: 40_000_000,
+            retreat_gain_m: 0.,
             watched_pose: Some(Pose {
                 x: ARM_BASE.x + CELL_HALF_SPACING_M * ARM_BASE.yaw.cos(),
                 y: ARM_BASE.y + if gap_m > CELL_A_YIELD_GAP_M { 1. } else { -1. },
@@ -1134,6 +1194,7 @@ mod tests {
             gap_m,
             neighbour: 10,
             neighbour_age_ns: 20_000_000,
+            retreat_gain_m: 0.,
             watched_pose: Some(Pose { x, y, yaw: 0. }),
         };
         let approach = observed(centre, ARM_BASE.y - 1., CELL_B_YIELD_GAP_M.next_down());
@@ -1185,6 +1246,7 @@ mod tests {
             gap_m,
             neighbour: 1,
             neighbour_age_ns: 0,
+            retreat_gain_m: 0.,
             watched_pose: None,
         };
         let partial = gap((MARGIN_M + SLOW_DOWN_M) / 2.);
@@ -1207,6 +1269,62 @@ mod tests {
         assert!(arm.set_restart_gap(SLOW_DOWN_M).is_err());
         assert_eq!(arm.speed_scale(gap(MARGIN_M)), 0.);
         assert_eq!(arm.speed_scale(partial), speed_scale(partial));
+    }
+
+    #[test]
+    fn extra_standoff_only_reduces_ordinary_permission() {
+        let mut motion = arm(0, 1.);
+        for invalid in [f32::NAN, f32::INFINITY, -1., MARGIN_M.next_down()] {
+            assert!(motion.set_stop_gap(invalid).is_err());
+        }
+        motion.set_stop_gap(0.15).unwrap();
+        for gap_m in [-1., 0., 0.05, 0.1, 0.15, 0.2, 0.25, 1.] {
+            let answer = Answer::Measured {
+                gap_m,
+                neighbour: 10,
+                neighbour_age_ns: 0,
+                retreat_gain_m: 0.,
+                watched_pose: None,
+            };
+            let scale = motion.speed_scale(answer);
+            assert!(scale <= speed_scale(answer));
+            if gap_m <= 0.15 {
+                assert_eq!(scale, 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn retreat_releases_restart_hysteresis_and_speed_increases_with_gain() {
+        let mut walker = Motion::new(
+            Model::Rpo,
+            &chain(&HUMANOID),
+            Pose {
+                x: 0.,
+                y: 0.,
+                yaw: 0.,
+            },
+            "figure8",
+            0,
+            1.,
+        )
+        .expect("valid retreat controller fixture");
+        walker
+            .set_restart_gap(SLOW_DOWN_M)
+            .expect("valid retreat controller fixture");
+        let answer = |gain| Answer::Measured {
+            gap_m: 0.024,
+            retreat_gain_m: gain,
+            neighbour: 3,
+            neighbour_age_ns: 22_000_000,
+            watched_pose: None,
+        };
+        assert_eq!(walker.speed_scale(answer(0.)), 0.);
+        let slow = walker.speed_scale(answer(0.001));
+        let faster = walker.speed_scale(answer(0.01));
+        assert!(slow > 0. && faster > slow && faster <= 1.);
+        assert_eq!(walker.speed_scale(answer(1.)), 1.);
+        assert_eq!(walker.speed_scale(Answer::Untrusted { neighbour: 3 }), 0.);
     }
 
     #[test]
@@ -1289,6 +1407,7 @@ mod tests {
             gap_m,
             neighbour: 2,
             neighbour_age_ns: 0,
+            retreat_gain_m: 0.,
             watched_pose: None,
         };
         for (clearance, scale) in [

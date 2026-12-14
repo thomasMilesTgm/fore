@@ -49,7 +49,7 @@ usage: fore-bridge [options]
   --robot ID@ADDR[:PORT] where robot ID takes set-delay messages; repeatable. By default it
                          is the address the robot's states come from
   --port N               the viewer's WebSocket port, on 127.0.0.1 (default 8124)
-  --layout five|jobs    layout (default five)
+  --layout five|jobs     required for live input; simulation defaults to five
   --arm-urdf PATH        default models/rebot_arm/urdf/ReBot_Arm_DM.urdf
   --humanoid-urdf PATH   default models/rpo/urdf/rpo.urdf
   --record FILE          record served frames as gzip JSON lines
@@ -104,6 +104,7 @@ impl Options {
             replay: None,
             record_hz: FRAME_RATE_HZ,
         };
+        let mut layout_given = false;
         while let Some(flag) = arguments.next() {
             let mut value = || {
                 arguments
@@ -115,6 +116,7 @@ impl Options {
                 "--replay" => options.replay = Some(value()?.into()),
                 "--record-hz" => options.record_hz = parsed(&flag, &value()?)?,
                 "--layout" => {
+                    layout_given = true;
                     options.jobs = match value()?.as_str() {
                         "jobs" => true,
                         "five" => false,
@@ -152,6 +154,11 @@ impl Options {
         }
         if options.replay.is_some() && (options.record.is_some() || options.simulate) {
             bail!("--replay cannot be combined with --record or --simulate");
+        }
+        if !options.simulate && options.replay.is_none() && !layout_given {
+            bail!(
+                "live bridge requires --layout five or --layout jobs; model identities differ, so guessing would drop robots"
+            );
         }
         Ok(Some(options))
     }
@@ -275,7 +282,7 @@ fn run() -> anyhow::Result<()> {
     let start_ns = now_ns();
     let clock = || now_ns() - start_ns;
     let mut world = World::new(scene, 0, options.record.is_some());
-    let hello = serde_json::to_string(&world.hello(options.simulate, options.fault))
+    let hello = serde_json::to_string(&world.hello(options.simulate, options.fault)?)
         .context("could not write the hello message")?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let mut recorder = options
@@ -449,4 +456,21 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
         metrics.cap_uncertain,
         world.unknown_model(),
     )
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn live_requires_explicit_layout_before_loading_models() {
+        let err = Options::parse(std::iter::empty())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("--layout five or --layout jobs"));
+        for layout in ["five", "jobs"] {
+            assert!(Options::parse(["--layout", layout].into_iter().map(String::from)).is_ok());
+        }
+        assert!(Options::parse(["--simulate"].into_iter().map(String::from)).is_ok());
+    }
 }

@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
                 &human,
                 Model::Rpo,
                 stance(tray(cell)),
-                human_joints(&human, false),
+                human_joints(&human, false)?,
                 tray(cell),
             ),
             (
@@ -44,12 +44,12 @@ fn main() -> anyhow::Result<()> {
                 &human,
                 Model::Rpo,
                 stance(pick(cell)),
-                human_joints(&human, true),
+                human_joints(&human, true)?,
                 pick(cell),
             ),
         ] {
             tree.check_positions(&q)?;
-            let actual = contact(tree, model, pose, &q);
+            let actual = contact(tree, model, pose, &q)?;
             let error = distance(actual, spot);
             println!("cell {cell} {name}: {actual:?}, error={error:.9} m");
             anyhow::ensure!(error < CONTACT_TOLERANCE, "contact missed");
@@ -59,7 +59,8 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(drop >= 0.3, "drop too small");
     anyhow::ensure!(TRAY_HEIGHT > 0.529402 + 0.1, "insufficient reach margin");
     println!(
-        "platform={} m; tray={} m; parcel={} m; drop={drop:.3} m; tolerance={} m; fixed humanoid base={} m",
+        "platform={} m; tray={} m; parcel={} m; drop={drop:.3} m; tolerance={} m; fixed \
+        humanoid base={} m",
         fore::model::JOBS_PLATFORM_HEIGHT,
         TRAY_HEIGHT,
         BOX_SIZE,

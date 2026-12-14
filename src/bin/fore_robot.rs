@@ -46,7 +46,7 @@ fore-robot --id <n> --model rebot-arm|rpo --cell <n> --base <x>,<y>,<yaw> --urdf
 ";
 
 /// How long the controller waits for the daemon's answer before it holds position.
-const QUERY_TIMEOUT: Duration = Duration::from_millis(5);
+const QUERY_TIMEOUT: Duration = local::QUERY_TIMEOUT;
 const RECONNECT_PERIOD: Duration = Duration::from_secs(1);
 const STATUS_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: f64 = 1_000.;
@@ -82,7 +82,8 @@ impl Startup {
         speed_scale: f64,
         ignore_twin: bool,
     ) -> Vec<f32> {
-        let allowed = if !self.released {
+        let expired = motion.expire_retreat(elapsed_ns);
+        let allowed = if !self.released || expired {
             0.
         } else if ignore_twin {
             1.
@@ -298,7 +299,9 @@ fn main() -> anyhow::Result<()> {
             "jobs base must match the shared layout"
         );
     }
-    let mut job = jobs.then(|| fore::jobs::Job::new(robot, &tree, &mut motion));
+    let mut job = jobs
+        .then(|| fore::jobs::Job::new(robot, &tree, &mut motion))
+        .transpose()?;
     // Cargo observes the same cell multicast as the twin, never the truth observer channel.
     let cargo_socket = if jobs {
         let cells = if robot == 10 { vec![0, 1] } else { vec![cell] };
@@ -367,7 +370,7 @@ fn main() -> anyhow::Result<()> {
         }
         let plan = startup.sample(&mut motion, elapsed_ns, speed_scale, ignore_twin);
         if let Some(job) = &mut job {
-            job.sync_holder(&motion);
+            job.sync_holder(&motion)?;
         }
         let state = State {
             box_event: job.as_ref().and_then(fore::jobs::Job::event),
@@ -459,7 +462,7 @@ fn main() -> anyhow::Result<()> {
                 job.watch(now_ns, watched);
             }
             let before = motion.plan();
-            job.update(&mut motion, elapsed_ns, speed_scale);
+            job.update(&mut motion, elapsed_ns, speed_scale)?;
             if before != motion.plan() {
                 // Query the new plan using the current sampled pose before its first step.
                 let mut revised = request;
@@ -522,6 +525,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_control_wake_does_not_execute_an_expired_retreat() {
+        let tree = Tree::from_urdf(fore::cells::ARM_URDF).expect("arm fixture");
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let mut motion =
+            Motion::new(Model::RebotArm, &tree, pose, "still", 0, 1.).expect("controller fixture");
+        let mut target = motion.joints().to_vec();
+        target[0] = 0.1;
+        motion.target(pose, &target);
+        let scale = motion.speed_scale(Answer::Measured {
+            gap_m: 0.02,
+            retreat_gain_m: 0.01,
+            neighbour: 2,
+            neighbour_age_ns: 0,
+            watched_pose: None,
+        });
+        let before = motion.joints().to_vec();
+        let mut startup = Startup::new(0);
+        startup.released = true;
+        startup.sample(&mut motion, motion::MAX_STEP_NS + 1, scale, false);
+        assert_eq!(motion.joints(), before);
+    }
+
+    #[test]
     fn clear_stationary_pose_does_not_release_an_obstructed_plan() {
         const TICK_NS: u64 = 10_000_000;
         let tree = Tree::from_urdf(fore::cells::ARM_URDF).expect("arm fixture");
@@ -545,6 +575,7 @@ mod tests {
             gap_m: (joints[0] - obstacle).abs(),
             neighbour: 2,
             neighbour_age_ns: 0,
+            retreat_gain_m: 0.,
             watched_pose: None,
         };
         assert_eq!(motion::speed_scale(answer(&stationary)), 1.);

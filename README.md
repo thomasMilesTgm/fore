@@ -131,6 +131,8 @@ and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 
+Live viewing requires `--layout jobs` or `--layout five`; the bridge refuses
+startup without it because the layouts have distinct arm model identities.
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.

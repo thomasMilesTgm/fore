@@ -32,6 +32,11 @@ const MAX_OUTSTANDING_PINGS: usize = 4 * MAX_NEIGHBOURS;
 /// robots that have so far only answered pings.
 const MAX_HELD: usize = MAX_NEIGHBOURS + MAX_OUTSTANDING_PINGS;
 const NS_PER_MS: u64 = 1_000_000;
+// One interval to consume the reply and one to execute it. Include the clock
+// offset's possible drift during that span and conversion to the slower clock.
+const RETREAT_FUTURE_NS: u64 =
+    (2 * crate::motion::MAX_STEP_NS * (1_000_000 + clock::MAX_DRIFT_PPM))
+        .div_ceil(1_000_000 - clock::MAX_DRIFT_PPM);
 
 pub use crate::bounds::Shape;
 pub use crate::bounds::TwinError;
@@ -631,6 +636,73 @@ impl Snapshot {
         answer
     }
 
+    pub fn motion_clearance(
+        &self,
+        own_robot: u32,
+        current: Option<&bounds::OwnedState>,
+        plan: Option<&bounds::OwnedState>,
+    ) -> Answer {
+        self.motion_clearance_with_work(
+            own_robot,
+            current,
+            plan,
+            &mut bounds::RetreatWork::default(),
+        )
+    }
+
+    pub fn motion_clearance_with_work(
+        &self,
+        own_robot: u32,
+        current: Option<&bounds::OwnedState>,
+        plan: Option<&bounds::OwnedState>,
+        work: &mut bounds::RetreatWork,
+    ) -> Answer {
+        let mut answer = self.robot_clearance(own_robot, plan);
+        let (Some(current), Some(plan)) = (current, plan) else {
+            return Answer::Untrusted {
+                neighbour: own_robot,
+            };
+        };
+        if let Answer::Measured { retreat_gain_m, .. } = &mut answer {
+            let mut gain = f32::INFINITY;
+            for seen in &self.seen {
+                let Some((other, age)) = seen.geometry.as_deref().zip(seen.age_ns) else {
+                    return Answer::Untrusted {
+                        neighbour: seen.robot,
+                    };
+                };
+                let age = clock::seconds_up(age.saturating_add(RETREAT_FUTURE_NS));
+                let Some((before, after)) = current.gap(other, age).zip(plan.gap(other, age))
+                else {
+                    return Answer::Untrusted {
+                        neighbour: seen.robot,
+                    };
+                };
+                if !before.is_finite() || !after.is_finite() {
+                    return Answer::Untrusted {
+                        neighbour: seen.robot,
+                    };
+                }
+                if before.min(after) <= crate::motion::SLOW_DOWN_M {
+                    gain = gain.min(after - before);
+                }
+            }
+            if gain.is_finite() && gain > 0. {
+                for seen in &self.seen {
+                    let Some((other, age)) = seen.geometry.as_deref().zip(seen.age_ns) else {
+                        return answer;
+                    };
+                    let age = clock::seconds_up(age.saturating_add(RETREAT_FUTURE_NS));
+                    if current.retreat_path(plan, other, age, work).is_none() {
+                        return answer;
+                    }
+                }
+                *retreat_gain_m = gain;
+            }
+        }
+        answer
+    }
+
     pub fn robot_clearance(&self, own_robot: u32, own: Option<&bounds::OwnedState>) -> Answer {
         if let Some(neighbour) = self.unlisted {
             return Answer::Untrusted { neighbour };
@@ -669,6 +741,7 @@ impl Snapshot {
                         gap_m,
                         neighbour,
                         neighbour_age_ns,
+                        retreat_gain_m: 0.,
                         watched_pose: None,
                     },
                 ),
@@ -1238,6 +1311,272 @@ mod tests {
         assert_eq!(snapshot.view(), []);
     }
 
+    fn slider() -> Shape {
+        const LINKS: &[LinkSize] = &[
+            LinkSize::new("base", 0., 0., None),
+            LinkSize::new("ball", 0.005, 0.005, None),
+        ];
+        Shape::new(
+            Model::RebotArm,
+            r#"<robot name="slider"><link name="base"/><link name="ball">
+            <collision><geometry><sphere radius="0.005"/></geometry></collision></link>
+            <joint name="slide" type="prismatic"><parent link="base"/><child link="ball"/>
+            <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/>
+            </joint></robot>"#,
+            &Sizes {
+                base_height: 0.,
+                links: LINKS,
+            },
+            &Limits::of(Model::RebotArm),
+        )
+        .expect("prismatic sphere model")
+    }
+
+    #[test]
+    fn crossing_endpoint_gain_does_not_authorize_the_real_limiter() {
+        let shape = slider();
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let mut motion =
+            crate::motion::Motion::new(Model::RebotArm, shape.tree(), pose, "still", 0, 1.)
+                .expect("slider controller");
+        motion.target(pose, &[0.05]);
+        let mut table = synchronised(&[OTHER]);
+        table.state(received(OTHER, 1, ball(0.02, 0.005, 0.)));
+        let snapshot = table.snapshot(PING_NS);
+        let current = shape
+            .positioned(pose, motion.joints())
+            .expect("current sphere");
+        let plan = shape
+            .positioned(pose, &motion.plan())
+            .expect("endpoint sphere");
+        let other = ball(0.02, 0.005, 0.);
+        let gain = plan.gap(&other, 0.).expect("endpoint gap")
+            - current.gap(&other, 0.).expect("current gap");
+        assert!((gain - 0.01).abs() < 1e-6);
+        let mut unsafe_motion = motion.clone();
+        unsafe_motion.step(10_000_000, f64::from(gain / crate::motion::MARGIN_M));
+        assert!((unsafe_motion.joints()[0] - 0.002).abs() < 1e-6);
+        for _ in 1..4 {
+            unsafe_motion.step(10_000_000, f64::from(gain / crate::motion::MARGIN_M));
+        }
+        assert!(
+            shape
+                .positioned(pose, unsafe_motion.joints())
+                .expect("unsafe fourth step")
+                .gap(&other, 0.)
+                .expect("crossing gap")
+                < 0.
+        );
+        for _ in 0..20 {
+            let answer = snapshot.motion_clearance(OWN, Some(&current), Some(&plan));
+            assert_eq!(crate::motion::speed_scale(answer), 0.);
+            let scale = motion.speed_scale(answer);
+            motion.step(10_000_000, scale);
+            assert_eq!(motion.joints(), &[0.]);
+        }
+    }
+
+    #[test]
+    fn retreat_cannot_cross_a_cone_distant_at_both_endpoints() {
+        let current = ball(0., 0.005, 0.);
+        let plan = ball(1., 0.005, 0.);
+        let mut table = synchronised(&[OTHER, THIRD]);
+        table.state(received(OTHER, 1, ball(-0.03, 0.005, 0.)));
+        table.state(received(THIRD, 1, ball(0.5, 0.005, 0.)));
+        let answer = table
+            .snapshot(PING_NS)
+            .motion_clearance(OWN, Some(&current), Some(&plan));
+        assert!(matches!(
+            answer,
+            Answer::Measured {
+                retreat_gain_m: 0.,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn retreat_permission_locks_the_queried_corridor_and_expires() {
+        let shape = slider();
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let mut motion =
+            crate::motion::Motion::new(Model::RebotArm, shape.tree(), pose, "still", 0, 1.)
+                .expect("slider controller");
+        motion.target(pose, &[-0.05]);
+        let mut table = synchronised(&[OTHER]);
+        table.state(received(OTHER, 1, ball(0.03, 0.005, 0.)));
+        let snapshot = table.snapshot(PING_NS);
+        let current = shape
+            .positioned(pose, motion.joints())
+            .expect("current sphere");
+        let plan = shape
+            .positioned(pose, &motion.plan())
+            .expect("planned sphere");
+        let answer = snapshot.motion_clearance(OWN, Some(&current), Some(&plan));
+        let scale = motion.speed_scale(answer);
+        assert!(scale > 0.);
+        motion.target(pose, &[0.05]);
+        motion.step(10_000_000, scale);
+        assert!(
+            motion.joints()[0] < 0.,
+            "a changed target cannot reuse permission"
+        );
+        assert!(!motion.expire_retreat(crate::motion::MAX_STEP_NS));
+        assert!(motion.expire_retreat(crate::motion::MAX_STEP_NS + 1));
+    }
+
+    #[test]
+    fn simultaneous_limited_retreats_do_not_enter_each_other() {
+        let shape = slider();
+        let mut motions = [0., 0.03].map(|x| {
+            crate::motion::Motion::new(
+                Model::RebotArm,
+                shape.tree(),
+                Pose { x, y: 0., yaw: 0. },
+                "still",
+                0,
+                1.,
+            )
+            .expect("slider controller")
+        });
+        for (motion, target) in motions.iter_mut().zip([-0.05, 0.05]) {
+            motion.target(motion.pose(), &[target]);
+        }
+        for _ in 0..5 {
+            let states = motions.each_ref().map(|m| {
+                std::sync::Arc::new(
+                    shape
+                        .positioned(m.pose(), m.joints())
+                        .expect("sphere state"),
+                )
+            });
+            let before = states[0].gap(&states[1], 0.).expect("pair gap");
+            assert!(before > 0.);
+            let answers = std::array::from_fn::<_, 2, _>(|i| {
+                let mut table = synchronised(&[OTHER]);
+                table.state(received(OTHER, 1, states[1 - i].clone()));
+                let plan = shape
+                    .positioned(motions[i].pose(), &motions[i].plan())
+                    .expect("plan");
+                table
+                    .snapshot(PING_NS)
+                    .motion_clearance(OWN, Some(&states[i]), Some(&plan))
+            });
+            for (motion, answer) in motions.iter_mut().zip(answers) {
+                let scale = motion.speed_scale(answer);
+                assert!(scale > 0.);
+                motion.step(10_000_000, scale);
+            }
+            let after = motions.each_ref().map(|m| {
+                shape
+                    .positioned(m.pose(), m.joints())
+                    .expect("executed sphere state")
+            });
+            assert!(after[0].gap(&after[1], 0.).expect("executed gap") >= before);
+        }
+    }
+
+    #[test]
+    fn overlap_refuses_then_fresh_separated_cone_allows_retreat_below_margin() {
+        // Reproduce H's 49.5 mm plan and an arm retreat whose plan is only 24 mm
+        // clear of the aged cone (current gap -57 mm). Refuse that certificate;
+        // a fresh separated cone is required before granting retreat.
+        let boundary = 4.
+            - ball(0., 0.5, 0.)
+                .gap(&ball(4., 0.5, 0.), 0.)
+                .expect("sphere gap");
+        let mut human_view = synchronised(&[OTHER]);
+        human_view.state(received(OTHER, 1, ball(boundary + 0.0495, 0.5, 0.)));
+        let human = ball(0., 0.5, 0.);
+        let held = human_view
+            .snapshot(PING_NS)
+            .motion_clearance(OWN, Some(&human), Some(&human));
+        assert_eq!(crate::motion::speed_scale(held), 0.);
+        let mut arm_view = synchronised(&[OTHER]);
+        arm_view.state(received(OTHER, 1, ball(boundary - 0.057, 0.5, 0.)));
+        let snapshot = arm_view.snapshot(PING_NS);
+        let current = ball(0., 0.5, 0.);
+        let retreat = ball(-0.081, 0.5, 0.);
+        assert_eq!(
+            crate::motion::speed_scale(snapshot.robot_clearance(OWN, Some(&retreat))),
+            0.
+        );
+        let refused = snapshot.motion_clearance(OWN, Some(&current), Some(&retreat));
+        assert_eq!(crate::motion::speed_scale(refused), 0.);
+        assert!(matches!(held, Answer::Measured { gap_m, .. } if (gap_m - 0.0495).abs() < 1e-5));
+        // Refresh the deliberately conservative fixture: the current cone now
+        // has 7 mm separation, while a 17 mm retreat still ends below margin.
+        arm_view.state(received(OTHER, 2, ball(boundary + 0.007, 0.5, 0.)));
+        let snapshot = arm_view.snapshot(PING_NS);
+        let retreat = ball(-0.017, 0.5, 0.);
+        let allowed = snapshot.motion_clearance(OWN, Some(&current), Some(&retreat));
+        assert!(crate::motion::speed_scale(allowed) > 0.);
+        assert!(
+            matches!(allowed, Answer::Measured { gap_m, retreat_gain_m, .. }
+            if (gap_m - 0.024).abs() < 1e-5 && retreat_gain_m > 0.016)
+        );
+        // Advance the retreat under the controller's permission, then publish each
+        // actual step to H. Without the gain rule the first step is zero forever.
+        let mut x = 0.;
+        let mut resumed = false;
+        for seq in 2..=1502 {
+            let current = ball(x, 0.5, 0.);
+            let plan = ball(x - 0.081, 0.5, 0.);
+            let permission = snapshot.motion_clearance(OWN, Some(&current), Some(&plan));
+            x -= 0.005 * crate::motion::speed_scale(permission) as f32;
+            human_view.state(received(OTHER, seq, ball(boundary + 0.0495 - x, 0.5, 0.)));
+            let answer =
+                human_view
+                    .snapshot(PING_NS)
+                    .motion_clearance(OWN, Some(&human), Some(&human));
+            if matches!(answer, Answer::Measured { gap_m, .. } if gap_m >= crate::motion::SLOW_DOWN_M)
+            {
+                resumed = true;
+                break;
+            }
+        }
+        assert!(
+            resumed,
+            "retreat must open H's restart clearance within 15 s"
+        );
+    }
+
+    #[test]
+    fn retreat_must_improve_every_close_neighbour_and_have_bounded_ages() {
+        let boundary = 4.
+            - ball(0., 0.5, 0.)
+                .gap(&ball(4., 0.5, 0.), 0.)
+                .expect("sphere gap");
+        let mut table = synchronised(&[OTHER, THIRD]);
+        table.state(received(OTHER, 1, ball(boundary + 0.02, 0.5, 0.)));
+        table.state(received(THIRD, 1, ball(-boundary - 0.10, 0.5, 0.)));
+        let current = ball(0., 0.5, 0.);
+        let retreat = ball(-0.01, 0.5, 0.);
+        let mut snapshot = table.snapshot(PING_NS);
+        let answer = snapshot.motion_clearance(OWN, Some(&current), Some(&retreat));
+        assert!(matches!(
+            answer,
+            Answer::Measured {
+                retreat_gain_m: 0.,
+                ..
+            }
+        ));
+        assert_eq!(crate::motion::speed_scale(answer), 0.);
+        snapshot.seen[1].age_ns = None;
+        assert!(matches!(
+            snapshot.motion_clearance(OWN, Some(&current), Some(&retreat)),
+            Answer::Untrusted { .. }
+        ));
+    }
+
     #[test]
     fn clearance_is_the_gap_to_the_nearest_cone_at_its_age() {
         const AGE_NS: u64 = 250_000_000;
@@ -1255,6 +1594,7 @@ mod tests {
                     .expect("gap"),
                 neighbour: OTHER,
                 neighbour_age_ns: AGE_NS,
+                retreat_gain_m: 0.,
                 watched_pose: None,
             }
         );
@@ -1285,6 +1625,7 @@ mod tests {
                 gap_m: gap_after_3_ns,
                 neighbour: OTHER,
                 neighbour_age_ns: 3,
+                retreat_gain_m: 0.,
                 watched_pose: None,
             }
         );

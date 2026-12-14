@@ -5,8 +5,14 @@ use fore::bounds::OwnedState;
 use fore::bounds::Shape;
 use fore::environment::Environment;
 use golf::clearance::MeshedFaces;
-use golf::clearance::{self};
 use golf::modelling_api::Part;
+
+// Physical acceptance margins: moving arm links clear fixtures by 20 mm;
+// the courier's narrow hand-over passage must retain 5 mm.
+#[allow(dead_code)]
+pub const ARM_CLEARANCE_M: f64 = 0.020;
+#[allow(dead_code)]
+pub const HUMAN_CLEARANCE_M: f64 = 0.005;
 
 pub fn faces(part: &Part) -> anyhow::Result<MeshedFaces<'static>> {
     Ok(MeshedFaces::of_part(Arc::new(part.snapshot()), None)?)
@@ -54,6 +60,9 @@ impl RobotMeshes {
     }
 }
 
+// Budget 64 f64 operations for transformed corners, coordinate subtraction and norm.
+const BOUNDS_ROUNDOFF_ULPS: f64 = 64.;
+
 pub struct Clearance {
     pub environment: Environment,
     fixtures: Vec<MeshedFaces<'static>>,
@@ -99,10 +108,10 @@ impl Clearance {
                 }));
                 let mut placed = None;
                 for (fixture, target) in self.environment.fixtures.iter().zip(&self.fixtures) {
-                    if cell.is_some_and(|cell| cell != fixture.cell) {
-                        continue;
-                    }
-                    if cell.is_some() && name == "base_link" && fixture.name == "platform" {
+                    if cell == Some(fixture.cell)
+                        && name == "base_link"
+                        && fixture.name == "platform"
+                    {
                         continue;
                     }
                     let b = target.mesh().bounds();
@@ -117,21 +126,39 @@ impl Clearance {
                         .sqrt();
                     // CAD bounding boxes only reject far pairs; all reported distances and
                     // all near-pair decisions come from golf clearance, in world coordinates.
-                    if lower > self.minimum.max(margin) * 1000. + 0.001 {
+                    let scale = (0..3)
+                        .flat_map(|i| {
+                            [
+                                world_bounds.min[i],
+                                world_bounds.max[i],
+                                b.min[i],
+                                b.max[i],
+                                bounds.min[i],
+                                bounds.max[i],
+                                location.pose().translation()[i],
+                            ]
+                        })
+                        .map(f64::abs)
+                        .fold(1_f64, f64::max);
+                    let roundoff = BOUNDS_ROUNDOFF_ULPS * f64::EPSILON * scale;
+                    if lower > self.minimum.max(margin) * 1000. + roundoff {
                         continue;
                     }
                     if placed.is_none() {
                         placed = Some(part.moved_by(location.pose())?);
                     }
-                    let placed = placed.as_ref().unwrap();
-                    let c = clearance::contacts(placed, target, margin * 1000.)?;
-                    let gap = c.nearest.distance / 1000.;
+                    let placed = placed
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("missing placed mesh for {name}"))?;
+                    // Robot collisions are STL triangles and fixtures have planar faces.
+                    // Query those placed surfaces with golf's BVH: the pinned analytic
+                    // refinement can escape trimmed faces and report a spurious zero.
+                    let gap = placed.mesh().distance(target.mesh()) / 1000.;
                     anyhow::ensure!(
-                        c.state == clearance::State::Gap && gap >= margin,
-                        "{name} / {} cell {}: state={:?}, gap={gap:.9} m, required={margin} m",
+                        gap >= margin,
+                        "{name} / {} cell {}: gap={gap:.9} m, required={margin} m",
                         fixture.name,
-                        fixture.cell,
-                        c.state
+                        fixture.cell
                     );
                     if gap < self.minimum {
                         self.minimum = gap;

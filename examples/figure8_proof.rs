@@ -89,9 +89,12 @@ fn scene() -> anyhow::Result<Scene> {
     ])?)
 }
 
-fn main() -> anyhow::Result<()> {
+fn run(seed: u64, stress: bool) -> anyhow::Result<()> {
     let scene = scene()?;
-    let mut sim = Simulation::demo(scene.clone(), 1, None)?;
+    let mut sim = Simulation::demo(scene.clone(), seed, None)?;
+    if stress {
+        sim.enable_qnx_jitter();
+    }
     let mut world = World::new(scene, 0, false);
     let mut transitions: [Vec<(f64, bool)>; 4] = std::array::from_fn(|_| Vec::new());
     let mut completions: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
@@ -324,7 +327,19 @@ fn main() -> anyhow::Result<()> {
                     age_range.1 as f64 / 1e6
                 );
                 println!("arm views checked={isolated_views}; cross-cell arm states=0");
-                anyhow::ensure!(targets_met, "timing or tuck-count target missed");
+                anyhow::ensure!(stress || targets_met, "timing or tuck-count target missed");
+                println!(
+                    "SEED {seed} cycles=3 longest_hold={:.2} deadlocks={deadlocks} violations={} beliefs={} coverage=12/12",
+                    *longest.iter().max().unwrap() as f64 * TICK_S,
+                    metrics.violations,
+                    metrics.belief_violations
+                );
+                println!("QUERY {seed}: {:?}", sim.query_timing());
+                anyhow::ensure!(
+                    sim.query_timing().meets_deadline(),
+                    "query deadline missed: {:?}",
+                    sim.query_timing()
+                );
                 return Ok(());
             }
         }
@@ -381,4 +396,26 @@ mod tests {
         );
         Ok(())
     }
+}
+
+fn main() -> anyhow::Result<()> {
+    let seeds: u64 = std::env::args()
+        .nth(1)
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(5);
+    anyhow::ensure!(seeds > 0, "need at least one seed");
+    let first: u64 = std::env::args()
+        .nth(2)
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(1);
+    let end = first.checked_add(seeds).context("seed range overflow")?;
+    if first == 1 {
+        run(1, false)?;
+    }
+    for seed in first..end {
+        run(seed, true)?;
+    }
+    Ok(())
 }

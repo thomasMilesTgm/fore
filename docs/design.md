@@ -294,7 +294,7 @@ This argument depends on all of the following, in addition to the cone and clock
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
   neighbour. Once established, ordinary clearance and explicit departures apply. The local query
-  protocol is version 7 (456-byte request, 64-byte reply); the reply includes readiness and the
+  protocol is version 8 (456-byte request, 64-byte reply); the reply includes readiness and the
   checked sample's sequence and time.
   The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
   without readiness reports startup failure on the status line and keeps holding; it never treats
@@ -449,7 +449,7 @@ no timing promise there, and a ticker's priority is ignored.
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
-  Both joint arrays have 48 fixed slots. IPC version 7 uses a 456-byte native request.
+  Both joint arrays have 48 fixed slots. IPC version 8 uses a 456-byte native request.
   The final native u64 `watch` is zero for the authoritative all-neighbour query, or robot id
   plus one for an advisory query restricted to that neighbour. All preceding offsets are
   unchanged, including the QNX message kind at offset zero. Unknown versions are refused.
@@ -905,9 +905,9 @@ hold motion. The production startup barrier remains enabled.
 
 Arm 1 waits in a separate anticipatory REACH pose: its gripper origin is 52 mm
 beyond the pick centre toward the aisle and 140 mm above it. This puts the arm
-in the incoming carrier's way. A watched-humanoid advisory starts a two-second
-timer only inside 1.30 m of the arm base. The humanoid's own clearance stops it
-short of the placement stance before the timer expires. The arm then turns to
+in the incoming carrier's way. A watched-humanoid advisory starts a 200 ms
+timer inside 1.50 m of the arm base, so retreat normally starts before its
+plan loses clearance. The arm then turns to
 READY, a sideways retreat that clears the spot; the humanoid's existing 0.15 m
 restart hysteresis releases its stop. Neither advisory proximity nor its timer
 authorizes movement: each changed target still needs the ordinary all-neighbour
@@ -916,8 +916,8 @@ clearance answer, including the retreat itself.
 After hearing the humanoid's placement event, arm 1 requests PICK immediately,
 even if the watch still says near. Its own clearance then holds the pick while
 the humanoid steps away. It publishes HeldArm only on actual arrival at contact.
-The watch resets outside 1.30 m; arm 2 retains the upright PARK pose. No shared
-scheduler, imposed humanoid dwell, speed-cap change or margin exception is used.
+The watch resets outside 1.50 m; arm 2 retains the upright PARK pose. No shared
+scheduler, imposed humanoid dwell, speed-cap change is used; the clearance-gain rule below permits retreat under the margin.
 
 Only the holder or last depositor publishes the optional sequenced cargo event
 in its STATE. A receiver accepts a newer event only from its stated owner. Each
@@ -960,14 +960,20 @@ with a view no older than 100 ms. Each pair must accumulate at least 100 views
 and 1,000 link checks. A negative test removes all views or one pair and verifies
 that acceptance fails. No robot may remain clearance-stopped longer than 15 s.
 Intentional idle job waiting is not a clearance stop. Every cycle must finish
-within 75 s. Each of the six incoming hand-overs must contain exactly one
-continuous humanoid stop of 1.5–4 s before placement, attributed to its receiving
-arm. Short fragmented stops cannot be summed. The receiving arm must subsequently
-record at least 0.10 s at speed zero with H as its measured blocker, and cannot
-complete the pick until H has stepped back to y ≤ −1.30 m. The proof continues
-past the third A1 placement to verify that final pick too. Negative tests reject
-short, fragmented, excessive and wrong-neighbour stops, missing arm holds, and
-picks before H clears the spot.
+within 75 s. All six incoming hand-overs must finish, including the final A1
+pick after the third placement. Picking before H steps back to y ≤ −1.30 m
+fails acceptance. The former choreographed 1.5–4 s stop target is superseded
+by early retreat: smooth safe passage need not include a stop. The default run
+checks 20 seeds, three cycles each, with randomized 0–20 ms state delivery (sampled ages around 10–30 ms,
+covering the QNX 8–30 ms regime at the host's 10 ms control resolution) and
+1% of frames delayed an additional 60 ms. Clock estimates and actual held-state
+ages still flow through the real neighbour table; delayed stale packets are
+handled by the normal sequence checks. `figure8_proof` uses the same stress
+profile over five seeds and three laps each, plus the original normal-profile
+run with its choreography timing assertions. Stress runs retain all safety,
+coverage and liveness assertions; timing windows designed for the normal
+network are reported rather than required under late frames. A positional argument changes the
+number of seeds for either proof. Both print a per-seed summary.
 
 The proof reports every hand-off's cycle-relative time, each robot's total and
 longest speed-zero interval, the responsible neighbour (0 means startup), and
@@ -977,7 +983,9 @@ of 0.04 m or more. A missing or out-of-order hand-off fails acceptance; a run
 that does not complete in 600 simulated seconds also fails. These are sampled
 host-run results, not an assertion that every network schedule is deadlock-free.
 
-Seed 1, final host run (14 December 2026), with 20.208–31.000 ms bounded view
+Historical pre-fix seed 1 run (14 December 2026), retained for comparison.
+This narrow timing profile passed while QNX later deadlocked; the multi-seed
+results below supersede it. With 20.208–31.000 ms bounded view
 ages: **PASS**, 3,188,416 link checks through the final A1 pick, zero claim/belief
 violations, zero invalid or unchecked samples. Every directed pair contributes
 9,059 views; checks against an arm contribute 181,160 link checks per pair and
@@ -1056,3 +1064,41 @@ fixture and parcel tessellations**, verifies platform recess triangles and heigh
 and checks that missing/blocked WASM leaves the environment and cargo visible.
 Screenshots show the parcel on its pick support, on the collection table, and
 carried across the aisle. No JavaScript exceptions occur in this fallback check.
+
+
+### Clearance-gain escape from mutual holds
+
+The QNX jobs failure was a liveness failure: H's plan had 49.5 mm clearance,
+while B1's retreat also fell below the 50 mm margin. Both controllers returned
+zero forever even though the retreat increased clearance. Early advisory yield
+makes the usual interaction smoother, but cannot guarantee timely retreat when
+frames arrive late.
+
+IPC version 8 reuses reply bytes 44–47 for `retreat_gain_m` (f32). The daemon
+computes current and planned geometry against the **same snapshot and ages**.
+For every neighbour whose current or planned gap is at most SLOW_DOWN_M, it
+computes planned minus current gap. Only a finite, strictly positive minimum
+over all such neighbours enables retreat; no close neighbours means zero gain.
+Unbounded ages, invalid geometry, missing startup peers and failed queries still
+hold motion. Advisory watched queries always return zero gain.
+
+Both arms and humanoids use max(ordinary clearance scale,
+min(1, retreat_gain_m / MARGIN_M)). Restart hysteresis also permits a certified
+retreat. The full speed cap and rate limiter still apply. Testing just the
+nearest neighbour is insufficient: a retreat from one must not approach another
+close cone. Including neighbours close at either endpoint also prevents an
+escape from approaching a previously distant cone inside the slow zone.
+
+This preserves the claim: cones are constructed from physical speed caps and
+ages, never from controller permission or a planned trajectory. Any permitted
+step remains rate limited by those caps. Moving strictly away from every close
+neighbour's cone increases the checked clearance, including when conservative
+cones already overlap. The comparison is between current and planned poses;
+it is not a continuous swept-path collision certificate, just as the original
+planned-pose controller was not one. The claim check and the per-control-step
+geometry/environment checks remain independent of that controller policy.
+
+The live bridge now refuses startup without `--layout five` or `--layout jobs`,
+with an explanation that model identities differ. Simulation retains its default
+`five` layout; replay needs no layout. This prevents an apparently healthy live
+bridge silently discarding all four elevated-arm models as unknown.

@@ -5,6 +5,14 @@ use golf::modelling_api::Part;
 
 use crate::jobs;
 
+#[derive(Debug, thiserror::Error)]
+pub enum EnvironmentError {
+    #[error("jobs CAD construction or tessellation failed: {0}")]
+    Cad(#[from] golf::modelling_api::ModelError),
+    #[error("jobs fixture {0} has an incomplete tessellation")]
+    Mesh(&'static str),
+}
+
 pub struct Fixture {
     pub name: &'static str,
     pub cell: u8,
@@ -17,7 +25,7 @@ pub struct Environment {
     pub parcel: Part,
 }
 
-fn cuboid(centre: [f32; 3], size: [f32; 3]) -> anyhow::Result<Part> {
+fn cuboid(centre: [f32; 3], size: [f32; 3]) -> Result<Part, EnvironmentError> {
     // This pinned modelling API centres cuboids; golf_ops itself starts at a corner.
     let at = centre.map(|v| f64::from(v) * 1000.);
     Ok(Part::cuboid(
@@ -29,7 +37,7 @@ fn cuboid(centre: [f32; 3], size: [f32; 3]) -> anyhow::Result<Part> {
 }
 
 impl Environment {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new() -> Result<Self, EnvironmentError> {
         let mut fixtures = Vec::new();
         for cell in 0..2 {
             let h = crate::model::JOBS_PLATFORM_HEIGHT;
@@ -70,7 +78,7 @@ impl Environment {
         })
     }
 
-    pub fn parcel_at(&self, spot: [f32; 3]) -> anyhow::Result<Part> {
+    pub fn parcel_at(&self, spot: [f32; 3]) -> Result<Part, EnvironmentError> {
         let mut parcel = self.parcel.fork()?;
         parcel.move_by(&Location::translation(
             f64::from(spot[0]) * 1000.,
@@ -81,33 +89,31 @@ impl Environment {
     }
 }
 
-/// Golf tessellation travels with the hello, including recordings. No browser-side dimensions.
 #[cfg(feature = "bridge")]
-pub fn fixtures() -> Vec<crate::bridge::frame::Fixture> {
-    static MESHES: std::sync::OnceLock<Vec<crate::bridge::frame::Fixture>> =
-        std::sync::OnceLock::new();
-    MESHES
-        .get_or_init(|| {
-            let environment = Environment::new().expect("jobs CAD");
-            environment
-                .fixtures
-                .iter()
-                .map(|f| (f.name, &f.part))
-                .chain(std::iter::once(("parcel", &environment.parcel)))
-                .map(|(name, part)| {
-                    let mesh = part.mesh(0.1, 15.).expect("jobs tessellation");
-                    assert!(mesh.issues.is_empty() && mesh.open_edges.is_empty());
-                    crate::bridge::frame::Fixture {
-                        name,
-                        points: mesh
-                            .points
-                            .iter()
-                            .map(|p| p.to_array().map(|v| v / 1000.))
-                            .collect(),
-                        triangles: mesh.triangles,
-                    }
-                })
-                .collect()
+pub fn fixtures() -> Result<Vec<crate::bridge::frame::Fixture>, EnvironmentError> {
+    // A tenth of a millimetre chord error is below the 5 mm environment margin.
+    const CHORD_MM: f64 = 0.1;
+    const ANGLE_DEG: f64 = 15.;
+    let environment = Environment::new()?;
+    environment
+        .fixtures
+        .iter()
+        .map(|f| (f.name, &f.part))
+        .chain(std::iter::once(("parcel", &environment.parcel)))
+        .map(|(name, part)| {
+            let mesh = part.mesh(CHORD_MM, ANGLE_DEG)?;
+            if !mesh.issues.is_empty() || !mesh.open_edges.is_empty() {
+                return Err(EnvironmentError::Mesh(name));
+            }
+            Ok(crate::bridge::frame::Fixture {
+                name,
+                points: mesh
+                    .points
+                    .iter()
+                    .map(|p| p.to_array().map(|v| v / 1000.))
+                    .collect(),
+                triangles: mesh.triangles,
+            })
         })
-        .clone()
+        .collect()
 }

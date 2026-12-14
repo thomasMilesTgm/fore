@@ -8,6 +8,13 @@ use fore::bounds::Shape;
 use fore::jobs::*;
 use fore::wire::Model;
 
+// Rounded f32 spot coordinates need at most 0.1 mm for contact classification.
+const SUPPORT_CONTACT_MM: f64 = 0.1;
+// Within 2.6 degrees of vertical identifies the opposing support faces.
+const SUPPORT_NORMAL_Z: f64 = 0.999;
+// The fingers may stop within 5 mm of the parcel surface.
+const GRASP_GAP_M: f64 = 0.005;
+
 #[test]
 fn cad_waypoints_and_supports() -> anyhow::Result<()> {
     let arm = Shape::load_urdf_with_sizes(
@@ -33,7 +40,7 @@ fn cad_waypoints_and_supports() -> anyhow::Result<()> {
                     &arm_meshes,
                     &arm.positioned(base(id), &q)?,
                     Some(cell),
-                    0.020,
+                    queries::ARM_CLEARANCE_M,
                 )?;
             }
         }
@@ -42,7 +49,7 @@ fn cad_waypoints_and_supports() -> anyhow::Result<()> {
             Model::RebotArm,
             base(1 + 2 * u32::from(cell)),
             &REACH,
-        );
+        )?;
         let spot = pick(cell);
         assert!((over[0] - spot[0]).abs() < 0.01);
         assert!((over[1] - spot[1]).abs() < 0.06);
@@ -51,7 +58,7 @@ fn cad_waypoints_and_supports() -> anyhow::Result<()> {
         for (spot, high) in [(tray(cell), false), (pick(cell), true)] {
             human_clear.check(
                 &human_meshes,
-                &human.positioned(stance(spot), &human_joints(human.tree(), high))?,
+                &human.positioned(stance(spot), &human_joints(human.tree(), high)?)?,
                 None,
                 0.005,
             )?;
@@ -92,18 +99,27 @@ fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
                 .iter()
                 .find(|f| f.cell == cell && f.name == surface)
                 .unwrap();
-            let c = clearance::contacts(&parcel, &queries::faces(&surface.part)?, 0.1)?;
+            let c =
+                clearance::contacts(&parcel, &queries::faces(&surface.part)?, SUPPORT_CONTACT_MM)?;
             largest_rest_gap = largest_rest_gap.max(c.nearest.distance / 1000.);
             // 0.1 mm contact tolerance accommodates f32 spot arithmetic. Require opposing
             // horizontal faces and an overlap no deeper than that tolerance.
-            assert!(c.nearest.distance <= 0.1, "rest gap: {:?}", c.nearest);
-            assert!(c.faces.iter().any(|f| matches!(f.how, clearance::How::Facing {normal, gap} if normal.z.abs() > 0.999 && gap.abs() <= 0.1)));
+            assert!(
+                c.nearest.distance <= SUPPORT_CONTACT_MM,
+                "rest gap: {:?}",
+                c.nearest
+            );
+            assert!(c.faces.iter().any(|f| matches!(
+                f.how,
+                clearance::How::Facing {normal, gap}
+                    if normal.z.abs() > SUPPORT_NORMAL_Z && gap.abs() <= SUPPORT_CONTACT_MM
+            )));
             match c.overlap {
                 Overlap::None => {}
                 Overlap::Volume { bounds, volume, .. } => {
                     let depth = bounds.map_or(0., |b| b.max.z - b.min.z);
                     deepest_rest_overlap = deepest_rest_overlap.max(depth / 1000.);
-                    assert!(volume <= 0.1 || depth <= 0.1)
+                    assert!(volume <= SUPPORT_CONTACT_MM || depth <= SUPPORT_CONTACT_MM)
                 }
                 other => panic!("unverified support overlap: {other:?}"),
             }
@@ -137,7 +153,7 @@ fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
                 &human,
                 &humans,
                 stance(tray(cell)),
-                human_joints(human.tree(), false),
+                human_joints(human.tree(), false)?,
                 tray(cell),
                 &["left_elbow_yaw_link"][..],
             ),
@@ -145,7 +161,7 @@ fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
                 &human,
                 &humans,
                 stance(pick(cell)),
-                human_joints(human.tree(), true),
+                human_joints(human.tree(), true)?,
                 pick(cell),
                 &["left_elbow_yaw_link"][..],
             ),
@@ -163,12 +179,13 @@ fn parcel_contacts_and_resting_surfaces() -> anyhow::Result<()> {
                 "cell {cell} gripper {:?} parcel gap={gap:.9} m",
                 model.model()
             );
-            assert!(gap <= 0.005, "gripper misses parcel");
+            assert!(gap <= GRASP_GAP_M, "gripper misses parcel");
             largest_gap = largest_gap.max(gap);
         }
     }
     println!(
-        "largest gripper/parcel gap={largest_gap:.9} m; rest gap={largest_rest_gap:.9} m; rest overlap depth={deepest_rest_overlap:.9} m; resting tolerance=0.0001 m"
+        "largest gripper/parcel gap={largest_gap:.9} m; rest gap={largest_rest_gap:.9} m; rest \
+        overlap depth={deepest_rest_overlap:.9} m; resting tolerance=0.0001 m"
     );
     Ok(())
 }
@@ -198,18 +215,26 @@ fn mounting_contact_and_collision_rejection() -> anyhow::Result<()> {
                 .into_iter()
                 .filter(|(name, _)| *name == "base_link")
             {
-                let c = golf::clearance::contacts(&part, &platform, 0.1)?;
-                assert!(c.nearest.distance <= 0.1);
+                let c = golf::clearance::contacts(&part, &platform, SUPPORT_CONTACT_MM)?;
+                assert!(c.nearest.distance <= SUPPORT_CONTACT_MM);
                 // The supplied base STL is an open surface, so a volume Boolean is
                 // unavailable. Golf's placed mesh bounds certify that the entire mounting
                 // surface is at or above the platform top within the contact tolerance.
-                assert!(part.mesh().bounds().min.z >= platform.mesh().bounds().max.z - 0.1);
+                assert!(
+                    part.mesh().bounds().min.z
+                        >= platform.mesh().bounds().max.z - SUPPORT_CONTACT_MM
+                );
             }
         }
     }
     // The former PARK pose really crosses the platform. This must fail the CAD check,
     // including after a valid state establishes a finite broad-phase rejection distance.
-    clear.check(&meshes, &arm.positioned(base(1), &PARK)?, Some(0), 0.020)?;
+    clear.check(
+        &meshes,
+        &arm.positioned(base(1), &PARK)?,
+        Some(0),
+        queries::ARM_CLEARANCE_M,
+    )?;
     let old_park = [0., -1.57, -0.1, 0., 0., 0., 0.04, -0.04];
     assert!(
         clear
@@ -217,7 +242,7 @@ fn mounting_contact_and_collision_rejection() -> anyhow::Result<()> {
                 &meshes,
                 &arm.positioned(base(1), &old_park)?,
                 Some(0),
-                0.020
+                queries::ARM_CLEARANCE_M,
             )
             .is_err()
     );

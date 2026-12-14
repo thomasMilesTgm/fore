@@ -153,3 +153,34 @@ LEAVE and state share a sequence counter. Copies sent to several cells share a s
 Repeated LEAVEs retain their original sequence and stamp. A receiver ignores a LEAVE older
 than the last state heard on that cell. Leaving the last heard cell discards the neighbour,
 including its clock and delayed states. Silence alone never discards a neighbour.
+
+
+## Local controller IPC version 8
+
+This native-endian same-host protocol is separate from UDP STATE. The request
+remains 456 bytes and the reply 64 bytes. Both start with a u16 kind (0x4651
+request, 0x4652 reply) and u16 version **8**. Version 7 peers are rejected.
+Request fields and offsets are unchanged (including current joints, plan and
+`watch` at byte 448).
+
+| Reply offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 2 | kind 0x4652 |
+| 2 | 2 | version 8 |
+| 4 | 4 | status |
+| 8 | 4 | planned gap, f32 |
+| 12 | 4 | nearest neighbour, u32 |
+| 16 | 8 | neighbour age, u64 ns |
+| 24 | 4 | server priority, i32 |
+| 28 | 4 | ready, u32 |
+| 32 | 8 | sampled_ns, u64 |
+| 40 | 4 | sample_seq, u32 |
+| 44 | 4 | retreat_gain_m, f32 (formerly reserved) |
+| 48 | 12 | watched pose x, y, yaw, f32 |
+| 60 | 4 | has_watched_pose, u32 |
+
+Gain is zero unless every neighbour within 0.15 m at either current or planned
+pose has strictly positive plan-minus-current clearance against the same aged
+cone; otherwise it is the minimum of those gains. Non-finite or negative gains
+are rejected. Watched advisory answers cannot grant retreat. There is no UDP
+wire change. Exact-byte local tests cover version, gain offset and rejection.

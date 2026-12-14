@@ -60,6 +60,17 @@ try {
     if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description);
     return result.result.value;
   };
+  const waitFor = async (expression, label, timeout = 60000) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (await evaluate(expression)) return;
+      await sleep(100);
+    }
+    throw Error(`Timed out waiting for ${label}`);
+  };
+  const ready = `document.documentElement.dataset.meshes === "ready" &&
+    document.documentElement.dataset.drawn === "true" &&
+    document.documentElement.dataset.state === "live"`;
   await call('Runtime.enable'); await call('Page.enable'); await call('Network.enable');
   await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await call('Network.setBlockedURLs', { urls: ['https://*'] });
@@ -68,8 +79,7 @@ try {
   await call('Page.addScriptToEvaluateOnNewDocument',
     { source: "localStorage.setItem('fore-viewer-intro-v1', 'seen')" });
   bridge = spawn('target/debug/fore-bridge', ['--simulate','--layout','jobs','--port',String(port+2),'--quiet'], {stdio:'ignore'});
-  await sleep(1000);
-  await sleep(1500);
+
   await call('Page.navigate', { url: `http://127.0.0.1:${port}/?live&geometry=meshes&ws=ws://127.0.0.1:${port+2}` });
   const shots = resolve(process.env.FORE_SCREENSHOT_DIR ?? 'target/meshes-shots');
   await mkdir(shots, { recursive: true });
@@ -102,14 +112,15 @@ try {
   const expectMeshes = process.env.FORE_EXPECT_MESHES === '1';
   assert.ok(await evaluate(`app.robots.list.every(r => r.capsuleOnly === ${!expectMeshes})`), 'expected geometry mode');
   await screenshot('jobs-golf-environment');
-  await sleep(12000);
+  await waitFor(`app.stage.world.children.some(c => c.isGroup && c.visible &&
+    c.children.some(m => m.name === 'parcel') && c.position.z > 1.25)`, 'raised carried parcel');
   await screenshot('jobs-carry');
   // The same golf environment remains visible when robot WASM cannot load.
   blockKernel = true;
   await call('Network.setCacheDisabled', {cacheDisabled:true});
   await call('Network.setBlockedURLs', {urls:['https://*', '*.wasm.gz', '*.wasm']});
   await call('Page.reload', {ignoreCache:true});
-  await sleep(6000);
+  await waitFor(ready, "fallback scene drawn");
   await evaluate('window.app = await import("./main.js"); undefined');
   await verifyEnvironment();
   assert.ok(await evaluate('app.robots.list.every(r => r.capsuleOnly)'), 'capsule fallback active');
