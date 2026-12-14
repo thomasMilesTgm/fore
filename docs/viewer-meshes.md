@@ -43,7 +43,7 @@ decompresses deterministic gzip WASM. Neither raw nor compressed WASM is committ
 scripts/build-viewer-vendor
 npm ci --prefix viewer --cache target/npm-cache
 npm test --prefix viewer
-cargo build --features bridge --bin fore-bridge --example viewer_placements
+cargo build -p fore-figure8 --features bridge --bin fore-figure8-bridge --example viewer_placements
 node viewer/test/browser/placements.mjs
 node viewer/test/browser/browser.mjs
 node viewer/test/browser/benchmark.mjs   # screenshots and measurements go to target/

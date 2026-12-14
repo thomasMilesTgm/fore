@@ -1,0 +1,119 @@
+{
+  "package": "fore-golf",
+  "controller": "fore-golf-robot",
+  "bridge": "fore-golf-bridge",
+  "config": "demos/golf/daemon.json",
+  "default_layout": "fore",
+  "nodes": [
+    "node1",
+    "node2"
+  ],
+  "layouts": {
+    "fore": [
+      {
+        "node": "node1",
+        "id": 20,
+        "model": "golfer",
+        "cell": 0,
+        "listen": [],
+        "base": "-0.24483505,-0.17275,0",
+        "script": "golf",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7520,
+        "bus_port": 7620,
+        "cpu": 3,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node1",
+        "id": 21,
+        "model": "golf-ball",
+        "cell": 0,
+        "listen": [],
+        "base": "0,0,0",
+        "script": "ball",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7521,
+        "bus_port": 7621,
+        "cpu": 2,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node2",
+        "id": 22,
+        "model": "target",
+        "cell": 0,
+        "listen": [],
+        "base": "16.5,0,3.1415927",
+        "script": "dodge",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7400,
+        "bus_port": 7401,
+        "cpu": null,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      }
+    ],
+    "fore-deaf": [
+      {
+        "node": "node1",
+        "id": 20,
+        "model": "golfer",
+        "cell": 0,
+        "listen": [],
+        "base": "-0.24483505,-0.17275,0",
+        "script": "golf",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7520,
+        "bus_port": 7620,
+        "cpu": 3,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node1",
+        "id": 21,
+        "model": "golf-ball",
+        "cell": 0,
+        "listen": [],
+        "base": "0,0,0",
+        "script": "ball",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7521,
+        "bus_port": 7621,
+        "cpu": 2,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node2",
+        "id": 22,
+        "model": "target",
+        "cell": 0,
+        "listen": [],
+        "base": "16.5,0,3.1415927",
+        "script": "dodge",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7400,
+        "bus_port": 7401,
+        "cpu": null,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": 21
+      }
+    ]
+  }
+}

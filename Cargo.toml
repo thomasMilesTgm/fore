@@ -1,5 +1,5 @@
 [workspace]
-members = ["demos/figure8", "demos/jobs", "demos/golf"]
+members = ["demos/figure8", "demos/jobs", "demos/golf", "launch"]
 resolver = "2"
 
 [package]

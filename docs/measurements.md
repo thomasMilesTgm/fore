@@ -294,7 +294,7 @@ checks, including margin formatting, claim wording and the historical recording'
 ## Hosted jobs recording (14 December 2026)
 
 The default hosted `viewer/recordings/demo.jsonl.gz` was recorded on two QNX nodes with
-`scripts/demo start jobs` and `fore-bridge --layout jobs --record ... --record-hz 20`.
+`cargo run -p fore-launch -- jobs start` and `fore-jobs-bridge --layout jobs --record ... --record-hz 20`.
 All five robots own their twins and decide locally; the bridge records, not coordinates.
 The file is 3,555,450 bytes gzip, 65,269,607 decoded bytes: one hello and 3,130 frames.
 Raw frame time runs from 0.263 to 156.70 s (156.437 s playback). Caption times subtract
@@ -391,8 +391,8 @@ Validation commands and final results:
 | `cargo test --features bridge` | 285 passed, 2 existing ignored tests |
 | `cargo test --features bridge --test ballistic -- --nocapture` | 12 passed |
 | `npm ci --prefix viewer`, then `npm test --prefix viewer` | 22 passed |
-| `cargo run --release --features bridge --example figure8_proof` | Normal run plus stress seeds 1–5; three laps each; pass |
-| `cargo run --release --features bridge --example jobs_proof` | Seeds 1–20; three complete cycles each; pass |
+| `cargo run -p fore-figure8 --release --features bridge --example figure8_proof` | Normal run plus stress seeds 1–5; three laps each; pass |
+| `cargo run -p fore-jobs --release --features bridge --example jobs_proof` | Seeds 1–20; three complete cycles each; pass |
 
 The ballistic suite checks 500 reproducible random trajectories, each with 150 varying-acceleration
 steps and three age intervals per step (225,000 analytic containment comparisons). It also
@@ -901,7 +901,7 @@ The dodge target has a bounded ball neighbor when it starts moving. The deaf
 target never has the ball in its neighbor list, although it hears the golfer.
 The claim concerns containment in listeners' beliefs, so the deaf collision does
 not itself violate it. The controller uses clearance-permitted 40 ms motion
-portions (`src/fore_scene.rs` and `src/bin/fore_robot.rs`). The 20 Hz recording
+portions (`demos/golf/src/scene.rs` and `demos/figure8/src/main.rs`). The 20 Hz recording
 shows motion and views, but contains no individual permission replies and cannot
 independently audit every 40 ms decision. Strike and dodge appearing in the same
 frame does not establish zero sensor-to-controller latency.

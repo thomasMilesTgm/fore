@@ -1,0 +1,102 @@
+{
+  "package": "fore-jobs",
+  "controller": "fore-jobs-robot",
+  "bridge": "fore-jobs-bridge",
+  "config": "demos/jobs/daemon.json",
+  "default_layout": "jobs",
+  "nodes": [
+    "node1",
+    "node2"
+  ],
+  "layouts": {
+    "jobs": [
+      {
+        "node": "node1",
+        "id": 1,
+        "model": "rebot-arm",
+        "cell": 0,
+        "listen": [],
+        "base": "-2.7,0,0",
+        "script": "jobs",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7501,
+        "bus_port": 7601,
+        "cpu": 3,
+        "urdf": "/data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node1",
+        "id": 2,
+        "model": "rebot-arm",
+        "cell": 0,
+        "listen": [],
+        "base": "-1.7,0,3.1415927",
+        "script": "jobs",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7502,
+        "bus_port": 7602,
+        "cpu": 2,
+        "urdf": "/data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node1",
+        "id": 10,
+        "model": "rpo",
+        "cell": 0,
+        "listen": [
+          1
+        ],
+        "base": "0,-1.6,1.5707964",
+        "script": "jobs",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7510,
+        "bus_port": 7610,
+        "cpu": 1,
+        "urdf": "/data/models/rpo/urdf/rpo.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node2",
+        "id": 3,
+        "model": "rebot-arm",
+        "cell": 1,
+        "listen": [],
+        "base": "1.7,0,0",
+        "script": "jobs",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7503,
+        "bus_port": 7603,
+        "cpu": 3,
+        "urdf": "/data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf",
+        "ignore": null
+      },
+      {
+        "node": "node2",
+        "id": 4,
+        "model": "rebot-arm",
+        "cell": 1,
+        "listen": [],
+        "base": "2.7,0,3.1415927",
+        "script": "jobs",
+        "seed": 0,
+        "yield_gap": null,
+        "restart_gap": null,
+        "port": 7504,
+        "bus_port": 7604,
+        "cpu": 2,
+        "urdf": "/data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf",
+        "ignore": null
+      }
+    ]
+  }
+}

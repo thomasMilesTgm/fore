@@ -44,9 +44,9 @@ cells, so robots exchange states where their reach overlaps.
 
 | Piece | Job |
 | --- | --- |
-| `fore-robot` | Simulated robot and controller; sends joints and asks whether its plan is clear. |
+| `fore-{figure8,jobs,golf}-robot` | Simulated robot and controller; sends joints and asks whether its plan is clear. |
 | `fored` | QNX twin daemon; publishes states, tracks neighbors and answers clearance queries. |
-| `fore-bridge` | Host observer; checks sampled ground truth and records frames for the viewer. |
+| Demo bridge binaries / `fore-bridge --replay` | Host observer; checks sampled ground truth and records frames for the viewer. |
 | `viewer/` | Shows meshes, held states, cones and recorded check results. |
 
 The bridge is demo instrumentation, not a coordinator. Robots do not depend on it.
@@ -108,18 +108,18 @@ The QNX target is **`x86_64-pc-qnx`**, linked by SDP's `qcc`.
 After loading your SDP environment and creating the two nodes as described in [SETUP.md](SETUP.md):
 
 ```bash
-cargo qnx-x86 --release
+cargo run -p fore-launch -- jobs build
 scripts/fetch-models
-scripts/demo push
-scripts/demo start jobs
-scripts/viewer --layout jobs
+cargo run -p fore-launch -- jobs push
+cargo run -p fore-launch -- jobs start
+cargo run -p fore-launch -- jobs viewer
 # When finished:
-scripts/demo stop
+cargo run -p fore-launch -- jobs stop
 ```
 
 The `five` demo sends the humanoid around a figure eight through both cells' arm gaps. Cell A's
 arms yield late, so the humanoid stops and then passes; cell B's arms tuck early so it passes at
-full speed. Each controller decides from its own twin's answers. Run `scripts/viewer --simulate`
+full speed. Each controller decides from its own twin's answers. Run `cargo run -p fore-launch -- five viewer --simulate`
 for the same controller demo on the host, without QNX. The host simulation releases motion
 after 100 ms; it does not use the production startup barrier. The humanoid joins both cells
 and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the humanoid.
@@ -133,8 +133,7 @@ reaches over that spot, stopping the incoming courier for 1.5–4 s before yield
 aside. The courier places and steps back before arm 1 completes its pick.
 The arm's approach remains subject to its own clearance gate.
 No crouching or hand-to-hand clearance exception is used. Try
-`scripts/viewer --simulate --layout jobs` on the host. Both `fored` and
-`fore-robot` use `--layout jobs`; `scripts/demo start jobs` supplies the full
+`cargo run -p fore-launch -- jobs viewer --simulate` on the host. `fored` loads `demos/jobs/daemon.json`, and `fore-jobs-robot` owns the jobs controller; `cargo run -p fore-launch -- jobs start` supplies the full
 fleet configuration.
 
 The `jobs` demo requires restarting all five robots together. A lone holder restart can lose
@@ -142,26 +141,24 @@ the only published parcel state, and a lone A1 restart can reseed it. Parcel own
 persisted; restart recovery would require a durable ownership protocol. Coordinated restart
 is the supported demo operation.
 
-`cargo test --release --features bridge --test jobs_environment` verifies the golf
+`cargo test -p fore-jobs --release --features bridge --test jobs_environment` verifies the golf
 environment, robot waypoint clearances and parcel contacts.
-`cargo run --example jobs_reach` additionally checks the FK attachment points.
-`cargo run --release --features bridge --example jobs_proof` checks three full
+`cargo run -p fore-jobs --example jobs_reach` additionally checks the FK attachment points.
+`cargo run -p fore-jobs --release --features bridge --example jobs_proof` checks three full
 cycles under 75 s, each hand-over’s continuous humanoid stop and pick after the
 humanoid steps clear, box continuity, complete pair coverage, no clearance stop longer than 15 s,
 and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 
-Live viewing requires an explicit `--layout` (`jobs`, `five`, `arms`, `fore`, or
-`fore-deaf`); the bridge refuses startup without it because layouts have distinct model identities.
-For live viewing, `scripts/viewer` fetches models and builds the host bridge with
-`cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
-a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.
+Live viewing selects a demo crate through the launcher. For example,
+`cargo run -p fore-launch -- jobs viewer` fetches models, builds `fore-jobs-bridge` and starts
+it with the page server. `FORE_BRIDGE_BIN` can select an already-built host binary.
 
-Replay locally with Python 3, without QNX or a Rust build:
+Replay locally with the small Rust launcher and Python 3, without QNX or model downloads:
 
 ```bash
-scripts/viewer --replay viewer/recordings/demo.jsonl.gz
+cargo run -p fore-launch -- five viewer --replay viewer/recordings/demo.jsonl.gz
 ```
 
 Open the printed URL. Replay has pause, seek and speed controls. Choose **Visual + claim overlay**
@@ -210,8 +207,8 @@ of a top-speed blob. It now includes deterministic quadratic drag, bounded
 integration error, 0.2 m/s² residual uncertainty, and a passive-contact envelope.
 Club strikes and unknown or energy-adding contacts retain conservative fallback.
 
-Run `scripts/viewer --simulate --layout fore` for the golf scene, or use `--layout fore-deaf`
-to see the target hit and topple. `scripts/demo start fore` and `fore-deaf` run the three
+Run `cargo run -p fore-launch -- fore viewer --simulate` for the golf scene, or use `--layout fore-deaf`
+to see the target hit and topple. `cargo run -p fore-launch -- fore start` and `fore-deaf` run the three
 controllers across the two nodes. The golfer's attached club strikes a ball toward a target
 16.5 m away. As with the arms' watched-robot advisory, the predicted flight chooses a sidestep;
 only positive clearance over a 40 ms portion grants movement, refreshed every 20 ms through
@@ -221,6 +218,6 @@ cones. The trajectory tube shows the held ball state’s predicted flight and gr
 radius through ground contact, in each listener’s view and in ground truth when
 the target holds one. The yellow
 ball halo is a visibility marker, not collision geometry. Run
-`cargo run --release --features bridge --example fore_proof` for 20 seeds of each take,
+`cargo run -p fore-golf --release --features bridge --example fore_proof` for 20 seeds of each take,
 including IPC deadlines, containment and all listening pairs. See the
 [scene contract](docs/design.md#fore-golf-scene) and [measurements](docs/measurements.md).

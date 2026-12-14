@@ -29,11 +29,11 @@ runs the twin.
 
 ## Architecture
 
-One Rust crate, three binaries, one web viewer.
+A Cargo workspace: the `fore` library and daemon, three demo crates, a Rust launcher, and one web viewer.
 
 | Piece | Runs on | Job |
 | --- | --- | --- |
-| `fore-robot` | QNX VM | Stand-in for the robot and its controller. Simulates motion (`golf_simulation` for arms, path playback for the humanoid), emits joint states, asks `fored` whether its planned path is clear and slows or stops if not. |
+| `fore-{figure8,jobs,golf}-robot` | QNX VM | Stand-in for the robot and its controller. Simulates motion (`golf_simulation` for arms, path playback for the humanoid), emits joint states, asks `fored` whether its planned path is clear and slows or stops if not. |
 | `fored` | QNX VM | The twin daemon. Joint states in, pose and cone out. Publishes on a QNX timer at fixed priority, tracks neighbors, answers local queries over native message passing, runs geometry on low-priority worker threads. |
 | `fore-bridge` | Linux host | Passive observer. Collects ground truth and every robot's view, serves them to the viewer over WebSocket, checks the claim, records and replays runs. |
 | `viewer/` | Browser | 3D view (golf enclosures today; real meshes through golf_js next). Ground truth, per-robot view, latency control, live metrics. Plays a committed recording with no other setup. |
@@ -67,7 +67,7 @@ Each one ends with something that runs, committed.
 - [x] Settle two unknowns: timer resolution for a 1 kHz loop, and multicast across the VM bridge.
 - [x] Script that fetches the arm and humanoid meshes from their upstream repos
   (`scripts/fetch-models`). Uses the DM arm: the RS arm's original model has no upstream licence.
-- [x] Viewer: five robots from the bridge, live or simulated (`viewer/`, `scripts/viewer`).
+- [x] Viewer: five robots from the bridge, live or simulated (`viewer/`, `cargo run -p fore-launch -- five viewer`).
   Ground truth, neighbor views and cap and belief checks share the same stream.
 
 ### M1: two arms, live (Sunday)
@@ -80,7 +80,7 @@ Each one ends with something that runs, committed.
   by name, shared UDP sockets (`src/rt.rs`, `src/local.rs`, `src/net.rs`), proven on the VMs by
   `examples/qnx_ipc.rs`. Reviewed; the controller always gets control back within its timeout.
 - [x] `fored` publishing, receiving and answering queries; `fore-robot` driving one arm per VM
-  (`scripts/demo start`). Arms slow and stop as the gap closes; a robot whose daemon dies holds
+  (`cargo run -p fore-launch -- arms start`). Arms slow and stop as the gap closes; a robot whose daemon dies holds
   position. Reviewed; all review fixes folded in.
 - [x] `fore-bridge` checking the claim and feeding the viewer; viewer showing one robot's view
   (`src/bridge/`, `viewer/`). Reviewed; the cap check runs on each robot's own clock.
@@ -204,3 +204,11 @@ Never cut: the claim checker, the viewer, the video, Tuesday's freeze.
 - [ ] Video under three minutes, public on YouTube, no third-party trademarks or copyrighted music
 - [ ] Category selected: Robotics & Medical
 - [ ] Tutorial URL entered in the codelab field
+
+## Workspace restructure (15 Dec)
+
+- [x] Extract controller connection/publication API and standalone figure8, jobs and golf crates.
+- [x] Configure the demo-agnostic daemon with JSON; use demo-owned bridge inputs.
+- [x] Replace deployment/viewer shell wrappers with a tested Rust command planner and launcher.
+- [x] Complete final proof comparison, host/browser checks and QNX cross-build; proof comparison noted in `docs/measurements.md`.
+- [x] Tom: run the QNX deployment trials. Golf, jobs and figure eight built, pushed, started and stopped through the launcher with node overrides; zero violations.
