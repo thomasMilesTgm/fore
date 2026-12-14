@@ -20,6 +20,18 @@ fog, because an arm never hears the other cell.
 Robot models and renderer are credited below; this is a rendered still, not redistributed mesh
 data.
 
+The two QNX golf takes are also available: [dodge](https://thomasmilestgm.github.io/fore/?recording=fore)
+and [deaf target](https://thomasmilestgm.github.io/fore/?recording=fore-deaf). The listening target
+sidesteps; the deaf target is hit and falls. Both report zero claim violations.
+The viewer's link row switches between Jobs and the two takes; Jobs stays the default.
+See [timings, sampled mesh gaps and counter scope](docs/measurements.md#hosted-golf-recordings-14-december-2026).
+
+[![The full golf flight from golfer to stepped-aside target at 4.800 seconds](docs/images/golf/fore-key.png)](https://thomasmilestgm.github.io/fore/?recording=fore)
+
+Dodge close-up at 4.800 s, with the target selected and Visual geometry. The yellow ball
+marker is enlarged for visibility; the measured mesh gap is 0.248 m. Models and renderer
+are credited below.
+
 ## How it works
 
 A robot publishes joint positions, base pose and a model hash. Its neighbors reconstruct the

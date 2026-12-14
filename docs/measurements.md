@@ -837,3 +837,94 @@ violations. The runs performed 80,958 and 80,036 cap checks respectively;
 The 5 ms flight substeps and per-sample physical-contact ingestion prevent the
 20 ms publisher from skipping the mesh impact. These are host measurements,
 not a measured QNX scheduling bound. No VM files or paths were inspected.
+
+## Hosted golf recordings (14 December 2026)
+
+The committed two-node QNX takes are selectable at `?recording=fore` (dodge) and
+`?recording=fore-deaf` (deaf). Jobs remains the hosted default. The headers identify
+three robots, `simulated: false`, 20 Hz and `golf_displacement` checks. These are
+recordings of the robot plant on QNX, not footage of physical robots.
+
+All times below are playback seconds: frame time minus the first frame time.
+The dodge starts at stored time 0.000; the deaf take starts at 0.049. The takes
+contain 209 and 204 frames, spanning 10.400 and 10.151 playback seconds respectively.
+Poses are rounded to millimetres and joint angles to three decimal places.
+
+| Observation | Dodge | Deaf |
+| --- | --- | --- |
+| First airborne ball frame (strike evidence) | 3.551 s, following the tee frame at 3.500 s | 3.500 s, following the tee frame at 3.451 s |
+| First target sidestep | 3.600 s, y = 0.023 m; 49 ms after first airborne frame | None; y stays 0 |
+| Target displacement at first ball frame beyond x = 16.5 m | 0.458 m at 4.800 s | Ball rebounds before crossing |
+| Closest sampled ball surface to target collision mesh | 0.247763938 m at 4.800 s | 0.003811341 m at 4.751 s |
+| Contact evidence | No fall or backward rebound | Fall first becomes 0.030 rad at 4.751 s; backward ball motion appears at 4.800 s |
+| Fully fallen | Never; fall remains 0 | 1.571 rad at 5.800 s |
+| Final cumulative claim checks / cap passes | 58,298 / 58,298 | 56,754 / 56,754 |
+| Claim checks added between first and last retained frames | 53,794 | 52,170 |
+| Final belief passes / uncertain | 58,056 / 242 | 56,641 / 113 |
+| Claim violations / belief violations | 0 / 0 | 0 / 0 |
+| Worst reported claim margin | 12.198487411491211 mm | 6.351134863121222 mm |
+
+Every retained frame has zero violations, belief violations, unchecked samples,
+invalid samples and dropped samples; both final cap-uncertain counts are zero.
+The closing captions quote the real final cumulative counters, as the jobs caption
+does. Trimming did not reset counters: the first retained frames already contain
+4,504 and 4,584 checks. Thus the closing totals include checks before the trim.
+The worst margins are the recorded claim margins, not physical miss distances.
+
+The dodge target has a bounded ball neighbor when it starts moving. The deaf target
+never has the ball in its neighbor list: it still hears the golfer. The ball's IMU
+state and trajectory cone explain the difference; the claim is about containment
+in listeners' beliefs, so the deaf collision does not itself violate that claim.
+The controller uses clearance-permitted 40 ms motion portions (`src/fore_scene.rs`
+and the projected-clearance path in `src/bin/fore_robot.rs`). The 20 Hz recording
+shows the resulting motion and views, but does not contain individual permission
+replies and cannot independently audit every 40 ms decision. Likewise, the 49 ms
+sample-to-sample response is not an exact sensor-to-controller latency.
+
+Mesh gaps are reproducible without simulation or QNX access:
+
+```sh
+cargo run --features bridge --example recording_golf_gap -- \
+  viewer/recordings/fore.jsonl.gz viewer/recordings/fore-deaf.jsonl.gz
+```
+
+This reconstructs each retained ball and target pose against the same collision
+meshes used by the plant's narrow-phase contact test. It clamps the rounded final
+fall angle from 1.571 to its actual π/2 joint limit. The minimum is over recorded
+frames only; it is not a continuous minimum. In particular, the deaf contact falls
+between samples: the first falling frame already has a small positive mesh gap.
+The rebound and growing fall joint establish impact without inventing a zero-gap
+sample. The dodge's 0.458 m sidestep is distinct from its 0.248 m sampled mesh miss.
+
+`fore-recording-captions.mjs` and `fore-deaf-recording-captions.mjs` share event
+assertions for address/backswing, strike, reception, immediate dodge, passing,
+contact/rebound, fall, caption order and all frame violations. Mutation checks used
+temporary copies: delaying caption 2 by 0.5 s in each take, removing each strike,
+injecting a belief violation in each take, removing the dodge, and removing the
+deaf fall. All eight invocations failed with exit 1; originals remained unchanged.
+
+Validation: all 27 viewer test entries passed, `cargo fmt --all -- --check` and
+`cargo clippy --all-targets --features bridge -- -D warnings` passed. No jobs or
+figure-eight proofs were rerun. The browser test loads both committed takes through
+their public query selectors, checks local meshes, default framing, captions,
+dodge/fall and console errors. The key screenshots use the default elevated side camera in ground truth: `docs/images/golf/fore-key.png` at 4.800 s and
+`docs/images/golf/fore-deaf-key.png` at 5.200 s (rebound and falling target).
+
+The first browser run exposed slider rounding of 4.751 s to 4.750 s; the impact
+capture now uses 4.800 s. A later end-pose check exposed the rounded 1.571 rad fall
+exceeding the renderer joint limit. `poseInputs` now absorbs only the half-milliradian
+rounding interval above π/2 for `fall`; larger invalid angles still reach kernel
+validation. A unit regression and the browser's final-pose mesh assertion cover it.
+Both key images were opened and inspected; the dodge image is in the README.
+
+Camera follow-up: both golf selectors default to solid meshes in ground truth, so
+all three robots remain visible even when the deaf target hears no ball. The
+side camera shows the flight from left to right, and Reset view restores it.
+Golf fog starts beyond the scene. A yellow marker and the last two seconds of
+recorded ball positions make the small ball and its arc readable; this trail is
+observed ground truth, not a predicted cone, and reconstructs on seeking or looping.
+Jobs keeps its existing camera and overlay default. Browser checks cover all three
+robots at the key moment, left-to-right separation, reset, and trail framing at
+backswing/apex and after a backward seek. All 27 viewer tests and both recorded-take
+browser cases passed again; no Rust changed, so fmt/clippy were not repeated.
+Unreferenced `fore.png` and `fore-deaf.png` captures were removed.

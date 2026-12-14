@@ -146,6 +146,8 @@ Each one ends with something that runs, committed.
   humanoid → A1. At each hand-off the humanoid's clearance stops it until arm 1 pulls back.
   Environment modelled with golf. Recorded on QNX: 156.4 s, four hand-offs, 0 certificate
   failures in 2,714,396 claim checks, 0 missed queries.
+- [x] Hosted both QNX golf takes with event-checked captions, recording links, golf framing,
+  browser captures and measured gaps; Jobs remains the default.
 - [x] Devpost text, video script and recording checklist drafted for Tom's review.
 - [ ] Tom: record, edit and upload the video (public YouTube, under three minutes).
 - [ ] Tom: decide the open-source entry, eligibility and form questions; paste the text; submit.
