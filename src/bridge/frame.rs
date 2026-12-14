@@ -61,6 +61,8 @@ pub struct Robot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Frame {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_event: Option<crate::wire::BoxEvent>,
     pub t: f64,
     pub truth: Vec<Truth>,
     pub twins: Vec<Twin>,

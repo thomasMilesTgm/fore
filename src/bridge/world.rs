@@ -54,6 +54,7 @@ const NS_PER_MS: f64 = 1e6;
 const MS_PER_SECOND: f64 = 1e3;
 
 pub struct World {
+    box_event: Option<crate::wire::BoxEvent>,
     scene: Scene,
     models: bounds::Models,
     start_ns: u64,
@@ -183,6 +184,7 @@ impl World {
             heard: scene.robots.iter().map(|_| Heard::default()).collect(),
             models: bounds::Models::new(scene.models.clone()),
             scene,
+            box_event: None,
             start_ns,
             tally: Tally::default(),
             coverage: BTreeMap::new(),
@@ -373,6 +375,13 @@ impl World {
                 });
         });
 
+        if let Some(event) = state.box_event
+            && event.owner == robot
+            && event.check().is_ok()
+            && event.newer_than(self.box_event.as_ref())
+        {
+            self.box_event = Some(event);
+        }
         self.heard[index].truth = Some(Arrived {
             at_ns: now_ns,
             what: state,
@@ -715,6 +724,7 @@ impl World {
         });
 
         frame::Frame {
+            box_event: self.box_event,
             t: seconds(now_ns),
             truth: truth.collect(),
             twins: twins.collect(),
@@ -763,6 +773,75 @@ mod tests {
     use crate::bridge::scene::fixtures::two_spinners;
     use crate::wire::Model;
     use crate::wire::Pose;
+
+    #[test]
+    fn cargo_comes_only_from_newest_authoritative_truth() {
+        use crate::wire::BoxEvent;
+        use crate::wire::BoxPhase;
+        let mut world = World::new(two_spinners(), 0, false);
+        let event = BoxEvent {
+            seq: 2,
+            owner: 1,
+            phase: BoxPhase::Pick,
+            cell: 0,
+            position: [0., 0., 0.86],
+        };
+        let sample = |box_event| State {
+            box_event: Some(box_event),
+            ..state(0., 0.)
+        };
+        world.apply(
+            Event::Published {
+                robot: 1,
+                seq: 1,
+                sent_ns: 0,
+                state: sample(event),
+            },
+            0,
+        );
+        assert!(world.frame(0).box_event.is_none());
+        world.apply(
+            Event::Truth {
+                robot: 1,
+                sent_ns: 0,
+                state: sample(event),
+            },
+            0,
+        );
+        assert_eq!(world.frame(0).box_event, Some(event));
+        for invalid in [
+            BoxEvent { seq: 1, ..event },
+            BoxEvent {
+                seq: 3,
+                owner: 2,
+                ..event
+            },
+        ] {
+            world.apply(
+                Event::Truth {
+                    robot: 1,
+                    sent_ns: 1,
+                    state: sample(invalid),
+                },
+                1,
+            );
+            assert_eq!(world.frame(1).box_event, Some(event));
+        }
+        let next = BoxEvent {
+            seq: 3,
+            position: [0.1, 0., 0.86],
+            ..event
+        };
+        world.apply(
+            Event::Truth {
+                robot: 1,
+                sent_ns: 2,
+                state: sample(next),
+            },
+            2,
+        );
+        assert_eq!(world.frame(2).box_event, Some(next));
+    }
 
     const MS: u64 = 1_000_000;
 

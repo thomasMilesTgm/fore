@@ -60,6 +60,12 @@ export function createStage() {
   world.scale.setScalar(1000);
   scene.add(world);
 
+  const cargo = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12),
+    new THREE.MeshStandardMaterial({ color: 0xf5ba55, roughness: 0.7 }));
+  cargo.visible = false;
+  cargo.castShadow = true;
+  world.add(cargo);
+
   const cells = new THREE.Group();
   world.add(cells);
   const outlines = new Map();
@@ -91,6 +97,14 @@ export function createStage() {
 
   return {
     cinema, renderer, scene, get camera() { return cinema.three.camera; }, world, resetView,
+
+    // Cargo is display-only and is deliberately absent from robot cones.
+    setBox(before, after, t) {
+      cargo.visible = Boolean(after);
+      if (!after) return;
+      const a = before?.position ?? after.position;
+      cargo.position.set(...after.position.map((value, i) => a[i] + (value - a[i]) * t));
+    },
 
     // Draws the outline and name of each cell: [{ id, name, x, y, w, d }].
     async setCells(list) {

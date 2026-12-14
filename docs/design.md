@@ -841,3 +841,9 @@ alone would be incorrect. This choice is pending. The preflight is not `jobs_pro
 no cycle, deadlock or clearance acceptance result. `five` remains the demo and `arms` is unchanged.
 The new FK helper is compared with golf world placements for both loaded models across five
 joint configurations; scripts still must verify their actual contact waypoints.
+
+The bridge retains the newest valid cargo event from accepted ground truth whose sender matches
+its owner, and includes it as optional `box_event` in viewer frames. Published twins alone do
+not move the displayed box. Frames with no cargo omit the field, preserving existing recording
+fixtures. The viewer draws a 0.12 m cube and interpolates its reported position; this drawing
+adds no collision or claim geometry. Platform drawing and the jobs controller remain unimplemented.
