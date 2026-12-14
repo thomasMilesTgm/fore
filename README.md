@@ -114,19 +114,24 @@ The `jobs` demo circulates a 0.16 m parcel between elevated arms and a humanoid
 courier. Arm 2 knocks it from a 1.10 m platform into a 0.75 m collection tray;
 the humanoid picks it up and places it at the other cell's platform edge. Arm 1
 reaches over that spot, stopping the incoming courier for 1.5–4 s before yielding
-aside. The courier places and steps back; arm 1's own clearance holds its pick
-until the courier moves clear.
+aside. The courier places and steps back before arm 1 completes its pick.
+The arm's approach remains subject to its own clearance gate.
 No crouching or hand-to-hand clearance exception is used. Try
 `scripts/viewer --simulate --layout jobs` on the host. Both `fored` and
 `fore-robot` use `--layout jobs`; `scripts/demo start jobs` supplies the full
-fleet configuration. Restart the whole fleet together for a fresh cargo sequence.
+fleet configuration.
+
+The `jobs` demo requires restarting all five robots together. A lone holder restart can lose
+the only published parcel state, and a lone A1 restart can reseed it. Parcel ownership is not
+persisted; restart recovery would require a durable ownership protocol. Coordinated restart
+is the supported demo operation.
 
 `cargo test --release --features bridge --test jobs_environment` verifies the golf
 environment, robot waypoint clearances and parcel contacts.
 `cargo run --example jobs_reach` additionally checks the FK attachment points.
 `cargo run --release --features bridge --example jobs_proof` checks three full
-cycles under 75 s, each hand-over’s continuous humanoid stop and arm clearance
-hold, box continuity, complete pair coverage, no clearance stop longer than 15 s,
+cycles under 75 s, each hand-over’s continuous humanoid stop and pick after the
+humanoid steps clear, box continuity, complete pair coverage, no clearance stop longer than 15 s,
 and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
