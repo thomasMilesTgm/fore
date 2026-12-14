@@ -141,6 +141,11 @@ Each one ends with something that runs, committed.
 - [x] Figure-eight demo (PRs #15, #16): the humanoid walks between each cell's arms. In cell A it
   stops until the arms tuck; in cell B the arms tuck early and it never slows. Arms hear only their
   own cell. Re-recorded on QNX: 155.4 s, 0 certificate failures in 2,695,886 claim checks.
+- [x] Jobs demo (PR #18), now the hosted recording; the figure eight stays at `?recording=figure8`
+  and in Tutorial Part 2. A parcel circulates A1 → A2 → tray → humanoid → B1 → B2 → tray →
+  humanoid → A1. At each hand-off the humanoid's clearance stops it until arm 1 pulls back.
+  Environment modelled with golf. Recorded on QNX: 156.4 s, four hand-offs, 0 certificate
+  failures in 2,714,396 claim checks, 0 missed queries.
 - [x] Devpost text, video script and recording checklist drafted for Tom's review.
 - [ ] Tom: record, edit and upload the video (public YouTube, under three minutes).
 - [ ] Tom: decide the open-source entry, eligibility and form questions; paste the text; submit.
