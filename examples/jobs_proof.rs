@@ -1,4 +1,6 @@
 //! Deterministic jobs acceptance, using real controllers and delayed twin answers.
+#[path = "../tests/support/job_environment.rs"]
+mod environment_queries;
 use std::path::Path;
 
 use fore::bounds::Shape;
@@ -66,10 +68,76 @@ fn expected_handoffs() -> [(u32, BoxPhase, u8); 12] {
     ]
 }
 
+/// One delivery starts with H lifting from the opposite tray and ends with the
+/// receiving arm's actual pick, including A1's pick just beyond a cycle boundary.
+#[derive(Default)]
+struct Handover {
+    cell: u8,
+    run: u64,
+    longest: u64,
+    neighbour: u32,
+    substantial_stops: u32,
+    placed: Option<f64>,
+    arm_held: u64,
+}
+impl Handover {
+    fn stopped(&mut self, answer: fore::local::Answer) -> anyhow::Result<()> {
+        let fore::local::Answer::Measured { neighbour, .. } = answer else {
+            anyhow::bail!("handover stop has no measured neighbour: {answer:?}");
+        };
+        anyhow::ensure!(neighbour == 1 + 2 * u32::from(self.cell), "wrong blocker");
+        self.run += 1;
+        if self.run == 150 {
+            self.substantial_stops += 1;
+        }
+        if self.run > self.longest {
+            self.longest = self.run;
+            self.neighbour = neighbour;
+        }
+        Ok(())
+    }
+    fn placed(&mut self, seconds: f64) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (150..=400).contains(&self.longest) && self.substantial_stops == 1,
+            "cell {}: expected one continuous 1.5–4 s H stop, got {} s ({} substantial stops)",
+            self.cell,
+            self.longest as f64 / 100.,
+            self.substantial_stops
+        );
+        self.placed = Some(seconds);
+        Ok(())
+    }
+    fn picked(&self, human_y: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(self.placed.is_some(), "pick before placement");
+        anyhow::ensure!(
+            self.arm_held >= 10,
+            "pick had no visible clearance hold by H"
+        );
+        anyhow::ensure!(
+            human_y <= -1.30,
+            "picked before H stepped clear: y={human_y}"
+        );
+        Ok(())
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let scene = scene()?;
     let mut sim = Simulation::jobs(scene.clone(), 1)?;
     let mut world = World::new(scene.clone(), 0, false);
+    let human_meshes = environment_queries::RobotMeshes::new(scene.geometry(Model::Rpo).unwrap())?;
+    let mut environment_clearance = environment_queries::Clearance::new()?;
+    // Seed the measured minimum with both high place stances before checking the routes.
+    for cell in 0..2 {
+        let shape = scene.geometry(Model::Rpo).unwrap();
+        let at = shape.positioned(
+            fore::jobs::stance(fore::jobs::pick(cell)),
+            &fore::jobs::human_joints(shape.tree(), true),
+        )?;
+        environment_clearance.check(&human_meshes, &at, None, 0.005)?;
+    }
+    let mut delivery: Option<Handover> = None;
+    let mut deliveries = 0;
     let mut previous = None;
     let mut last_phase = None;
     let mut cycle = 0;
@@ -141,6 +209,9 @@ fn main() -> anyhow::Result<()> {
                 .geometry(Model::Rpo)
                 .unwrap()
                 .positioned(h.pose(), h.joints())?;
+            environment_clearance
+                .check(&human_meshes, &hp, None, 0.005)
+                .map_err(|e| anyhow::anyhow!("at {seconds:.2}s: {e}"))?;
             for (i, (_, a, _)) in obs.iter().take(4).enumerate() {
                 let ap = scene
                     .geometry(Model::RebotArm)
@@ -152,6 +223,32 @@ fn main() -> anyhow::Result<()> {
             }
         }
         let frame = world.frame(now);
+        let (_, human, human_speed) = obs.iter().find(|(id, _, _)| *id == 10).unwrap();
+        if let Some(d) = &mut delivery {
+            let arm_id = 1 + 2 * u32::from(d.cell);
+            if d.placed.is_none() {
+                // Only the incoming approach to this pick spot counts, not the source tray.
+                let near = (human.pose().x - fore::jobs::stance(fore::jobs::pick(d.cell)).x).abs()
+                    < 0.05
+                    && human.pose().y > -1.4;
+                if near && *human_speed == 0. {
+                    d.stopped(answers.iter().find(|(id, _)| *id == 10).unwrap().1)?;
+                    anyhow::ensure!(human.pose().y < -1.0, "H stopped on the placement stance");
+                } else {
+                    d.run = 0;
+                }
+            } else {
+                let (_, _, speed) = obs.iter().find(|(id, _, _)| *id == arm_id).unwrap();
+                if *speed == 0.
+                    && matches!(
+                        answers.iter().find(|(id, _)| *id == arm_id).unwrap().1,
+                        fore::local::Answer::Measured { neighbour: 10, .. }
+                    )
+                {
+                    d.arm_held += 1;
+                }
+            }
+        }
         if let Some(e) = frame.box_event {
             if let Some(old) = previous {
                 max_step = max_step.max(fore::jobs::distance(e.position, old));
@@ -164,6 +261,35 @@ fn main() -> anyhow::Result<()> {
             previous = Some(e.position);
             let phase = (e.owner, e.phase, e.cell);
             if last_phase != Some(phase) {
+                if e.owner == 10 && e.phase == BoxPhase::HeldHuman {
+                    anyhow::ensure!(delivery.is_none(), "overlapping deliveries");
+                    delivery = Some(Handover {
+                        cell: 1 - e.cell,
+                        ..Handover::default()
+                    });
+                }
+                if e.owner == 10 && e.phase == BoxPhase::Pick {
+                    let d = delivery.as_mut().expect("delivery before placement");
+                    anyhow::ensure!(d.cell == e.cell, "wrong placement cell");
+                    d.placed(seconds)?;
+                }
+                if e.phase == BoxPhase::HeldArm
+                    && e.owner % 2 == 1
+                    && let Some(d) = delivery.take()
+                {
+                    anyhow::ensure!(e.cell == d.cell, "wrong picking arm");
+                    d.picked(human.pose().y)?;
+                    deliveries += 1;
+                    println!(
+                        "handover cycle={} arm={} H_longest_stop={:.2}s neighbour={} arm_clearance_held_after_place={:.2}s place_to_pick={:.2}s pick_at={seconds:.2}s",
+                        (deliveries + 1) / 2,
+                        e.owner,
+                        d.longest as f64 / 100.,
+                        d.neighbour,
+                        d.arm_held as f64 / 100.,
+                        seconds - d.placed.unwrap()
+                    );
+                }
                 if phase != (1, BoxPhase::Pick, 0) {
                     anyhow::ensure!(
                         expected_handoffs().get(hands.len()) == Some(&phase),
@@ -192,6 +318,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     println!("holds by (robot, neighbour): {reasons:?} ticks");
                     anyhow::ensure!(longest.iter().all(|t| *t <= 1500), "deadlock");
+                    anyhow::ensure!(seconds - started <= 75., "cycle exceeds 75 s");
                     anyhow::ensure!(
                         frame.metrics.violations == 0
                             && frame.metrics.belief_violations == 0
@@ -204,22 +331,6 @@ fn main() -> anyhow::Result<()> {
                         hands.len() == 12 && gaps.iter().all(|g| g.is_finite() && *g > 0.),
                         "missing handoff or overlapping robots"
                     );
-                    if cycle == 3 {
-                        println!("pair observer/neighbour views link_checks");
-                        for pair in PAIRS {
-                            let c = &world.coverage()[&pair];
-                            println!("{pair:?} {} {}", c.views, c.checks);
-                        }
-                        println!(
-                            "PASS: 3 cycles; all handoffs; max box step={max_step:.6} m/10 ms; ages={:.3}..{:.3} ms; checked={}; invalid={}; unchecked={}",
-                            ages.0 as f64 / 1e6,
-                            ages.1 as f64 / 1e6,
-                            frame.metrics.checked,
-                            frame.metrics.invalid,
-                            frame.metrics.unchecked
-                        );
-                        return Ok(());
-                    }
                     started = seconds;
                     hands.clear();
                     longest = [0; 5];
@@ -229,6 +340,34 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        if cycle == 3 && deliveries == 6 {
+            anyhow::ensure!(
+                frame.metrics.violations == 0
+                    && frame.metrics.belief_violations == 0
+                    && frame.metrics.invalid == 0
+                    && frame.metrics.unchecked == 0,
+                "final pick claim check failed"
+            );
+            require_coverage(&world, now, 100, 1000)?;
+            println!("pair observer/neighbour views link_checks");
+            for pair in PAIRS {
+                let c = &world.coverage()[&pair];
+                println!("{pair:?} {} {}", c.views, c.checks);
+            }
+            println!(
+                "PASS: 3 cycles; 6 negotiated handovers and their completed picks; all handoffs; max box step={max_step:.6} m/10 ms; ages={:.3}..{:.3} ms; checked={}; invalid={}; unchecked={}",
+                ages.0 as f64 / 1e6,
+                ages.1 as f64 / 1e6,
+                frame.metrics.checked,
+                frame.metrics.invalid,
+                frame.metrics.unchecked
+            );
+            println!(
+                "human/environment minimum={:.9} m: {}; every 10 ms control step, margin=0.005 m",
+                environment_clearance.minimum, environment_clearance.witness
+            );
+            return Ok(());
+        }
     }
     anyhow::bail!("did not complete three cycles in 600 simulated seconds")
 }
@@ -236,6 +375,55 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn three_cycles_clear_the_environment_at_every_control_step() -> anyhow::Result<()> {
+        main()
+    }
+
+    #[test]
+    fn handover_rejects_short_fragmented_long_or_wrong_neighbour_stops() -> anyhow::Result<()> {
+        let answer = fore::local::Answer::Measured {
+            gap_m: 0.04,
+            neighbour: 1,
+            neighbour_age_ns: 30_000_000,
+            watched_pose: None,
+        };
+        let mut d = Handover::default();
+        for _ in 0..149 {
+            d.stopped(answer)?;
+        }
+        assert!(d.placed(1.).is_err());
+        d.run = 0;
+        for _ in 0..149 {
+            d.stopped(answer)?;
+        }
+        assert!(d.placed(2.).is_err(), "fragmented stops cannot be summed");
+        d.stopped(answer)?;
+        d.placed(3.)?;
+        assert!(
+            d.picked(-1.6).is_err(),
+            "arm must be held by its own clearance"
+        );
+        d.arm_held = 10;
+        assert!(d.picked(-0.97).is_err(), "human must leave the spot");
+        d.picked(-1.6)?;
+        for _ in 0..251 {
+            d.stopped(answer)?;
+        }
+        assert!(d.placed(4.).is_err(), "stop exceeds four seconds");
+        let mut wrong = Handover {
+            cell: 1,
+            ..Handover::default()
+        };
+        assert!(wrong.stopped(answer).is_err());
+        assert!(
+            wrong
+                .stopped(fore::local::Answer::Untrusted { neighbour: 3 })
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn missing_views_and_missing_pair_fail_acceptance() -> anyhow::Result<()> {
         let scene = scene()?;

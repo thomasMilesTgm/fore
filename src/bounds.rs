@@ -235,6 +235,23 @@ impl Shape {
         })
     }
 
+    /// Collision CAD in link-local coordinates, for offline environment verification.
+    pub fn collision_parts(&self) -> Vec<(String, Vec<golf::modelling_api::Part>)> {
+        self.robot
+            .as_ref()
+            .expect("loaded robot")
+            .robot
+            .links()
+            .iter()
+            .map(|link| {
+                (
+                    link.name().to_owned(),
+                    link.parts().iter().map(|p| p.snapshot()).collect(),
+                )
+            })
+            .collect()
+    }
+
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
@@ -420,6 +437,11 @@ pub struct OwnedState {
 }
 
 impl OwnedState {
+    /// Golf link placements in millimetres, for offline CAD queries.
+    pub fn placements(&self) -> Result<&[Location], TwinError> {
+        Ok(self.borrow_dependent().placements()?)
+    }
+
     pub fn sampled_pose(&self) -> Option<Pose> {
         self.sample.as_ref().map(|(pose, _)| *pose)
     }
