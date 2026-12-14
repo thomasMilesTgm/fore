@@ -9,6 +9,7 @@ const ACCENT = 0x6fcf9b;
 const HOME = { position: [0, 2.8, 5.0], target: [0, 0.55, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
+const JOBS_HOME = { position: [0, 3.8, 7.5], target: [0, 0.8, 0.1] };
 
 export function createStage() {
   cinema.on("error", error => console.error("fore viewer: Cinema render failed", error));
@@ -60,12 +61,14 @@ export function createStage() {
   world.scale.setScalar(1000);
   scene.add(world);
 
-  const cargo = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12),
+  const cargo = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16),
     new THREE.MeshStandardMaterial({ color: 0xf5ba55, roughness: 0.7 }));
   cargo.visible = false;
   cargo.castShadow = true;
   world.add(cargo);
 
+  const fixtures = new THREE.Group();
+  world.add(fixtures);
   const cells = new THREE.Group();
   world.add(cells);
   const outlines = new Map();
@@ -74,9 +77,10 @@ export function createStage() {
   cinema.camera.filmOffset = 0;
 
   const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
-  function resetView(view = HOME) {
+  let home = HOME;
+  function resetView(view = home) {
     cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 0, 1],
-      position: millimetres(view === HOME ? (() => {
+      position: millimetres(view === home ? (() => {
         const rect = document.getElementById('scene').getBoundingClientRect();
         const scale = Math.max(1, 1.35 / (rect.width / rect.height));
         return view.position.map((x, i) => view.target[i] + (x - view.target[i]) * scale);
@@ -107,6 +111,19 @@ export function createStage() {
     },
 
     // Draws the outline and name of each cell: [{ id, name, x, y, w, d }].
+    setFixtures(list) {
+      home = list.length ? JOBS_HOME : HOME;
+      for (const mesh of [...fixtures.children]) {
+        mesh.geometry.dispose(); mesh.material.dispose(); fixtures.remove(mesh);
+      }
+      for (const fixture of list) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(...fixture.size),
+          new THREE.MeshStandardMaterial({ color: fixture.name === "collection tray" ? 0x758b91 : 0x394c46, roughness: 0.85 }));
+        mesh.position.set(...fixture.centre);
+        mesh.receiveShadow = true; mesh.castShadow = true;
+        fixtures.add(mesh);
+      }
+    },
     async setCells(list) {
       // The names are painted to a canvas, which needs the font first. A blocked font host must
       // not stop the page.

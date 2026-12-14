@@ -278,6 +278,7 @@ struct Simulated {
     scene_index: usize,
     script: Script,
     motion: Option<crate::motion::Motion>,
+    job: Option<crate::jobs::Job>,
     speed: f64,
     answer: crate::local::Answer,
     seq: u32,
@@ -330,6 +331,7 @@ impl Simulation {
                     scene_index,
                     script,
                     motion: None,
+                    job: None,
                     speed: 0.,
                     answer: crate::local::Answer::NoNeighbours,
                     seq: 0,
@@ -474,6 +476,47 @@ impl Simulation {
         Ok(simulation)
     }
 
+    pub fn jobs(scene: Scene, seed: u64) -> Result<Self, SimError> {
+        let scripts = scene
+            .robots
+            .iter()
+            .map(|r| {
+                let tree = &scene
+                    .geometry(r.model)
+                    .ok_or(SimError::NoGeometry(r.id))?
+                    .tree;
+                Ok((
+                    r.id,
+                    if r.id == 10 {
+                        Script::humanoid(r.id, tree)?
+                    } else {
+                        Script::arm(r.id, tree, crate::jobs::base(r.id), 0.)?
+                    },
+                ))
+            })
+            .collect::<Result<Vec<_>, SimError>>()?;
+        let mut sim = Self::new(scene, scripts, seed)?;
+        for r in &mut sim.robots {
+            let robot = &sim.scene.robots[r.scene_index];
+            let shape = sim
+                .scene
+                .geometry(robot.model)
+                .ok_or(SimError::NoGeometry(robot.id))?;
+            let mut motion = crate::motion::Motion::new(
+                robot.model,
+                &shape.tree,
+                crate::jobs::base(robot.id),
+                "still",
+                0,
+                1.,
+            )?;
+            r.job = Some(crate::jobs::Job::new(robot.id, &shape.tree, &mut motion));
+            r.workspace = crate::bounds::Workspace::for_shape(shape)?;
+            r.motion = Some(motion);
+        }
+        Ok(sim)
+    }
+
     pub fn controllers(&self) -> Vec<(u32, &crate::motion::Motion, f64)> {
         self.robots
             .iter()
@@ -559,7 +602,7 @@ impl Simulation {
             })
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
-            box_event: None,
+            box_event: simulated.job.as_ref().and_then(crate::jobs::Job::event),
             model: scene.robots[simulated.scene_index].model,
             cell: moment.cell,
             pose: moment.pose,
@@ -725,6 +768,20 @@ impl Simulation {
                 let shape = scene
                     .geometry(robot.model)
                     .ok_or(SimError::NoGeometry(robot.id))?;
+                if let Some(job) = &mut simulated.job {
+                    let watch = motion.plan();
+                    let own = simulated
+                        .workspace
+                        .planned(shape, motion.pose(), &watch)
+                        .ok()
+                        .flatten();
+                    let watched = simulated
+                        .neighbours
+                        .snapshot(now_ns)
+                        .watched_clearance(robot.id, own, 11);
+                    job.watch(now_ns, watched);
+                    job.update(motion, TICK_NS, simulated.speed);
+                }
                 let plan = motion.plan();
                 let own = simulated
                     .workspace
@@ -755,6 +812,9 @@ impl Simulation {
                 }
                 for _ in 0..simulated.script.speed_up as usize {
                     motion.step(TICK_NS, simulated.speed);
+                    if let Some(job) = &mut simulated.job {
+                        job.sync_holder(motion);
+                    }
                 }
             }
             if self.tick.is_multiple_of(TICKS_PER_VIEW) {
@@ -812,6 +872,9 @@ impl Simulated {
                 } => {
                     if !self.membership.cells.contains(&cell) {
                         continue;
+                    }
+                    if let Some(job) = &mut self.job {
+                        job.receive(robot, state.box_event);
                     }
                     let known = self.neighbours.contains(robot);
                     let Ok(heard) = crate::twin::ingest(

@@ -140,6 +140,8 @@ const handlers = {
     ui.setScene(scene);
     labels.reset(scene.robots);
     stage.setCells(scene.cells ?? []);
+    stage.setFixtures(scene.fixtures ?? []);
+    if (scene.fixtures?.length && !params.has("cam")) stage.resetView();
     stage.setBox(null, null, 0);
     const wanted = params.get("select");
     const start = scene.robots.find((robot) => robot.name === wanted || String(robot.id) === wanted);

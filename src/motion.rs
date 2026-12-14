@@ -276,6 +276,8 @@ struct Yield {
 /// A robot following a script within its limits and rate caps.
 #[derive(Clone, Debug)]
 pub struct Motion {
+    target: Option<(Pose, Vec<f64>)>,
+    target_gait: Option<(Vec<usize>, f64)>,
     yielding: Option<Yield>,
     restart_gap: Option<f32>,
     stopped: bool,
@@ -396,6 +398,8 @@ impl Motion {
             .map(|(target, (lower, upper))| (*target as f32).clamp(*lower, *upper))
             .collect();
         Ok(Self {
+            target: None,
+            target_gait: None,
             yielding: None,
             restart_gap: None,
             stopped: false,
@@ -413,7 +417,11 @@ impl Motion {
     }
 
     pub fn set_restart_gap(&mut self, gap: f32) -> Result<(), MotionError> {
-        if !matches!(self.script, Script::Walk { .. }) || !gap.is_finite() || gap < SLOW_DOWN_M {
+        if !(matches!(self.script, Script::Walk { .. })
+            || (self.target.is_some() && self.limits.base_speed > 0.))
+            || !gap.is_finite()
+            || gap < SLOW_DOWN_M
+        {
             return Err(MotionError::BadRestartGap(gap));
         }
         self.restart_gap = Some(gap);
@@ -558,6 +566,43 @@ impl Motion {
         })
     }
 
+    /// Reuse the walking leg gait while preserving the courier's scripted carrying arm.
+    pub fn enable_target_gait(&mut self, tree: &Tree) -> Result<(), MotionError> {
+        let moving = tree.moving_joints();
+        let places = GAIT[..4]
+            .iter()
+            .map(|swing| {
+                moving
+                    .iter()
+                    .position(|(joint, _)| joint.name == swing.joint)
+                    .ok_or(MotionError::NoJoint {
+                        script: "jobs",
+                        joint: swing.joint,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.target_gait = Some((places, 0.));
+        Ok(())
+    }
+
+    /// A jobs waypoint uses the same limiter and prediction as the existing scripts.
+    pub fn target(&mut self, pose: Pose, joints: &[f32]) {
+        self.target = Some((pose, joints.iter().map(|v| f64::from(*v)).collect()));
+    }
+
+    /// Initial configuration, before any state is published.
+    pub fn start_at(&mut self, pose: Pose, joints: &[f32]) {
+        self.pose = pose;
+        self.joints = joints.to_vec();
+        self.target(pose, joints);
+    }
+
+    pub fn arrived(&self) -> bool {
+        self.target.as_ref().is_some_and(|(pose, joints)| {
+            self.pose == *pose && self.joints.iter().zip(joints).all(|(a, b)| *a == *b as f32)
+        })
+    }
+
     pub fn joints(&self) -> &[f32] {
         &self.joints
     }
@@ -588,10 +633,22 @@ impl Motion {
         };
         self.script
             .advance(dt_s, self.rate_scale, allowed, &self.limits);
-        let targets = match &self.yielding {
-            Some(yielding) if yielding.tucking => yielding.tuck.clone(),
-            _ => self.script.targets(self.joints.len()),
+        let mut targets = if let Some((_, joints)) = &self.target {
+            joints.clone()
+        } else {
+            match &self.yielding {
+                Some(yielding) if yielding.tucking => yielding.tuck.clone(),
+                _ => self.script.targets(self.joints.len()),
+            }
         };
+        let before_pose = self.pose;
+        if let (Some((goal, _)), Some((indices, walked))) = (&self.target, &self.target_gait)
+            && *goal != self.pose
+        {
+            for (swing, index) in GAIT[..4].iter().zip(indices) {
+                targets[*index] = swing.at(*walked * TAU / STRIDE_M);
+            }
+        }
         self.joints
             .iter_mut()
             .zip(targets)
@@ -600,7 +657,18 @@ impl Motion {
                 let target = (target as f32).clamp(*lower, *upper);
                 *joint = limited(*joint, target, rate * allowed * dt_s);
             });
-        if let Script::Walk { x, y, yaw, .. } = self.script {
+        let base_target = self
+            .target
+            .as_ref()
+            .map(|(p, _)| (f64::from(p.x), f64::from(p.y), f64::from(p.yaw)))
+            .or({
+                if let Script::Walk { x, y, yaw, .. } = self.script {
+                    Some((x, y, yaw))
+                } else {
+                    None
+                }
+            });
+        if let Some((x, y, yaw)) = base_target {
             let (walk, turn) = (self.limits.base_speed, self.limits.base_turn_rate);
             // Limit the Euclidean displacement, including f32 rounding on both axes.
             let dx = x - f64::from(self.pose.x);
@@ -634,6 +702,12 @@ impl Motion {
                 );
             }
             self.pose.yaw = limited(self.pose.yaw, yaw as f32, turn * allowed * dt_s);
+        }
+        if let Some((_, walked)) = &mut self.target_gait {
+            *walked += (f64::from(self.pose.x) - f64::from(before_pose.x))
+                .hypot(f64::from(self.pose.y) - f64::from(before_pose.y))
+                + (f64::from(self.pose.yaw) - f64::from(before_pose.yaw)).abs()
+                    * TURN_STRIDE_M_PER_RAD;
         }
     }
 

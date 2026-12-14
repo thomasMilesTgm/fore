@@ -5,6 +5,7 @@
 #   scripts/viewer                the robots on the QNX nodes, heard through the VM bridge
 #
 #   --replay FILE       play a recording without building or starting the bridge
+#   --layout five|jobs  choose the robot layout (default five)
 #   --simulate          simulate the demo's robots instead of listening to the network
 #   --fault ID          with --simulate: robot ID breaks its speed cap, so the claim check fails
 #   --port N            the page's port (default 8123, or $FORE_VIEWER_PORT)
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
         --replay) [ $# -ge 2 ] || die "--replay needs a file"; replay=$2; shift ;;
         --simulate) simulate=1; bridge_args+=(--simulate) ;;
         --verbose) quiet= ;;
-        --fault | --interface)
+        --fault | --interface | --layout)
             [ $# -ge 2 ] || die "$1 needs a value (scripts/viewer --help)"
             bridge_args+=("$1" "$2"); shift ;;
         --port) [ $# -ge 2 ] || die "--port needs a value"; port=$2; shift ;;

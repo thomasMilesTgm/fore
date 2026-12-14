@@ -10,6 +10,7 @@ pub mod bridge;
 pub mod cells;
 pub mod cli;
 pub mod clock;
+pub mod jobs;
 pub mod joints;
 pub mod local;
 pub mod model;

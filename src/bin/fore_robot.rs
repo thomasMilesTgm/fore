@@ -32,7 +32,8 @@ use fore::wire::State;
 const PROGRAM: &str = "fore-robot";
 const USAGE: &str = "\
 fore-robot --id <n> --model rebot-arm|rpo --cell <n> --base <x>,<y>,<yaw> --urdf <file>
-           --script still|reach|walk|figure8
+           --script still|reach|walk|figure8|jobs
+           [--layout jobs|five|arms] mounting layout
            [--restart-gap <metres>]  walker restart hysteresis
            [--yield-to <id> --yield-gap <metres>]  tuck for a watched robot
            [--seed <n>]             makes an arm's cycle longer, so arms drift out of step
@@ -209,6 +210,17 @@ fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     }
+    let jobs = args
+        .optional::<String>("--layout")?
+        .map(|v| {
+            anyhow::ensure!(
+                v == "jobs" || v == "five" || v == "arms",
+                "unknown layout {v}"
+            );
+            Ok(v == "jobs")
+        })
+        .transpose()?
+        .unwrap_or(false);
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
@@ -238,8 +250,27 @@ fn main() -> anyhow::Result<()> {
     let urdf = std::fs::read_to_string(&urdf_path)
         .with_context(|| format!("reading the URDF {urdf_path}"))?;
     let tree = Tree::from_urdf(&urdf).with_context(|| format!("in {urdf_path}"))?;
-    let model_id = fore::bounds::file_model_id(std::path::Path::new(&urdf_path), model)?;
-    let mut motion = Motion::new(model, &tree, base, &script, seed, rate_scale)?;
+    let model_id = fore::bounds::file_model_id_with_sizes(
+        std::path::Path::new(&urdf_path),
+        model,
+        if jobs && model == Model::RebotArm {
+            &fore::model::JOBS_ARM
+        } else {
+            fore::model::Sizes::of(model)
+        },
+    )?;
+    anyhow::ensure!(
+        (script == "jobs") == jobs,
+        "jobs needs --layout jobs and --script jobs together"
+    );
+    let mut motion = Motion::new(
+        model,
+        &tree,
+        base,
+        if jobs { "still" } else { &script },
+        seed,
+        rate_scale,
+    )?;
     anyhow::ensure!(
         yield_gap.is_finite() && yield_gap > 0.,
         "--yield-gap must be positive and finite"
@@ -254,6 +285,34 @@ fn main() -> anyhow::Result<()> {
         );
         motion.enable_yield(&tree, yield_gap as f32)?;
     }
+    if jobs {
+        anyhow::ensure!(
+            (robot == 10 && model == Model::Rpo)
+                || ((1..=4).contains(&robot)
+                    && model == Model::RebotArm
+                    && cell == ((robot - 1) / 2) as u8),
+            "jobs requires arm ids 1..4 in their home cells and humanoid id 10"
+        );
+        anyhow::ensure!(
+            base == fore::jobs::base(robot),
+            "jobs base must match the shared layout"
+        );
+    }
+    let mut job = jobs.then(|| fore::jobs::Job::new(robot, &tree, &mut motion));
+    // Cargo observes the same cell multicast as the twin, never the truth observer channel.
+    let cargo_socket = if jobs {
+        let cells = if robot == 10 { vec![0, 1] } else { vec![cell] };
+        let groups = cells
+            .into_iter()
+            .map(net::cell_group)
+            .collect::<Result<Vec<_>, _>>()?;
+        let s = net::listener(net::STATE_PORT, &groups, interface)?;
+        s.set_nonblocking(true)?;
+        Some(s)
+    } else {
+        None
+    };
+    let mut cargo_bytes = [0u8; wire::MAX_DATAGRAM];
     let socket = net::sender(interface)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);
     let truth = SocketAddrV4::new(net::TRUTH_GROUP, net::TRUTH_PORT);
@@ -293,9 +352,25 @@ fn main() -> anyhow::Result<()> {
         let elapsed_ns = sampled_ns
             .replace(now_ns)
             .map_or(0, |before| now_ns - before);
+        if let (Some(job), Some(socket)) = (&mut job, &cargo_socket) {
+            // Bound work per tick even under an input flood.
+            for _ in 0..64 {
+                let Ok((len, _)) = socket.recv_from(&mut cargo_bytes) else {
+                    break;
+                };
+                if let Ok(message) = Message::decode(&cargo_bytes[..len])
+                    && let wire::Body::State(state) = message.body
+                {
+                    job.receive(message.robot, state.box_event);
+                }
+            }
+        }
         let plan = startup.sample(&mut motion, elapsed_ns, speed_scale, ignore_twin);
+        if let Some(job) = &mut job {
+            job.sync_holder(&motion);
+        }
         let state = State {
-            box_event: None,
+            box_event: job.as_ref().and_then(fore::jobs::Job::event),
             model,
             cell,
             pose: motion.pose(),
@@ -371,6 +446,31 @@ fn main() -> anyhow::Result<()> {
                 .map_or(Answer::Untrusted { neighbour: watched }, |r| r.answer);
             if motion.observe(now_ns, watched_answer) {
                 speed_scale = 0.;
+            }
+        }
+        if let Some(job) = &mut job {
+            if robot < 10 && robot % 2 == 1 {
+                let mut advisory = request;
+                advisory.watch = 11;
+                let watched = twin
+                    .ask(now_ns, advisory, quiet)
+                    .and_then(Result::ok)
+                    .map_or(Answer::Untrusted { neighbour: 10 }, |r| r.answer);
+                job.watch(now_ns, watched);
+            }
+            let before = motion.plan();
+            job.update(&mut motion, elapsed_ns, speed_scale);
+            if before != motion.plan() {
+                // Query the new plan using the current sampled pose before its first step.
+                let mut revised = request;
+                revised.plan[..revised.joint_count as usize].copy_from_slice(&motion.plan());
+                speed_scale = twin
+                    .ask(now_ns, revised, quiet)
+                    .and_then(Result::ok)
+                    .map_or(0., |r| motion.speed_scale(r.answer));
+                if !startup.released {
+                    speed_scale = 0.;
+                }
             }
         }
         status.slowest = status.slowest.min(speed_scale);

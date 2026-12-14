@@ -64,6 +64,9 @@ impl Scene {
             model,
             cell,
         };
+        let jobs = models.iter().any(|g| {
+            g.model == Model::RebotArm && g.base_height == crate::model::JOBS_PLATFORM_HEIGHT
+        });
         Ok(Self {
             models,
             robots: vec![
@@ -73,7 +76,11 @@ impl Scene {
                 robot(4, "arm-b2", Model::RebotArm, 1),
                 robot(10, "humanoid-1", Model::Rpo, 0),
             ],
-            cells: crate::cells::demo()?,
+            cells: if jobs {
+                crate::cells::jobs()?
+            } else {
+                crate::cells::demo()?
+            },
         })
     }
 

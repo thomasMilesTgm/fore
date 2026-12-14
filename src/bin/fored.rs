@@ -71,6 +71,7 @@ const INGEST_POLL_MS: libc::c_int = 20;
 const PROGRAM: &str = "fored";
 const USAGE: &str = "\
 fored --id <n> --model rebot-arm|rpo --cell <n> --urdf <file>
+      [--layout jobs|five|arms]        mounting layout (default five)
       [--arm-urdf <file>]              other arm model (default models/ or /data on QNX)
       [--humanoid-urdf <file>]         other humanoid model
       [--listen-cell <n>]...           another cell whose states to hear
@@ -266,6 +267,17 @@ fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     }
+    let jobs = args
+        .optional::<String>("--layout")?
+        .map(|v| {
+            anyhow::ensure!(
+                v == "jobs" || v == "five" || v == "arms",
+                "unknown layout {v}"
+            );
+            Ok(v == "jobs")
+        })
+        .transpose()?
+        .unwrap_or(false);
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
@@ -310,8 +322,16 @@ fn main() -> anyhow::Result<()> {
         cpus - 1
     );
 
-    let shape = Shape::load_urdf(model, std::path::Path::new(&urdf_path))
-        .with_context(|| format!("in {urdf_path}"))?;
+    let shape = Shape::load_urdf_with_sizes(
+        model,
+        std::path::Path::new(&urdf_path),
+        if jobs && model == Model::RebotArm {
+            &fore::model::JOBS_ARM
+        } else {
+            fore::model::Sizes::of(model)
+        },
+    )
+    .with_context(|| format!("in {urdf_path}"))?;
     let models = [Model::RebotArm, Model::Rpo]
         .into_iter()
         .map(|kind| {
@@ -324,10 +344,19 @@ fn main() -> anyhow::Result<()> {
                     .as_deref()
                     .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
             };
-            Shape::load_urdf(kind, std::path::Path::new(path)).with_context(|| format!("in {path}"))
+            Shape::load_urdf_with_sizes(
+                kind,
+                std::path::Path::new(path),
+                if jobs && kind == Model::RebotArm {
+                    &fore::model::JOBS_ARM
+                } else {
+                    fore::model::Sizes::of(kind)
+                },
+            )
+            .with_context(|| format!("in {path}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let regions = cells::demo()?;
+    let regions = if jobs { cells::jobs()? } else { cells::demo()? };
     let expected = expected_neighbours(robot, &expected, &models, &regions, &listen_cells)?;
     let models = fore::bounds::Models::new(models);
     let group = net::cell_group(cell)?;

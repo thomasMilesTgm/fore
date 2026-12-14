@@ -34,7 +34,16 @@ pub struct Hello {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fixture {
+    pub name: &'static str,
+    pub centre: [f32; 3],
+    pub size: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Scene {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<Fixture>,
     pub claim_check: &'static str,
     pub models: BTreeMap<&'static str, Model>,
     pub robots: Vec<Robot>,

@@ -49,6 +49,7 @@ usage: fore-bridge [options]
   --robot ID@ADDR[:PORT] where robot ID takes set-delay messages; repeatable. By default it
                          is the address the robot's states come from
   --port N               the viewer's WebSocket port, on 127.0.0.1 (default 8124)
+  --layout five|jobs    layout (default five)
   --arm-urdf PATH        default models/rebot_arm/urdf/ReBot_Arm_DM.urdf
   --humanoid-urdf PATH   default models/rpo/urdf/rpo.urdf
   --record FILE          record served frames as gzip JSON lines
@@ -71,6 +72,7 @@ const LOG_PERIOD_NS: u64 = NANOSECONDS_PER_SECOND;
 
 struct Options {
     simulate: bool,
+    jobs: bool,
     fault: Option<u32>,
     seed: u64,
     interface: Ipv4Addr,
@@ -89,6 +91,7 @@ impl Options {
     fn parse(mut arguments: impl Iterator<Item = String>) -> anyhow::Result<Option<Self>> {
         let mut options = Self {
             simulate: false,
+            jobs: false,
             fault: None,
             seed: DEFAULT_SEED,
             interface: DEFAULT_INTERFACE,
@@ -111,6 +114,13 @@ impl Options {
                 "--record" => options.record = Some(value()?.into()),
                 "--replay" => options.replay = Some(value()?.into()),
                 "--record-hz" => options.record_hz = parsed(&flag, &value()?)?,
+                "--layout" => {
+                    options.jobs = match value()?.as_str() {
+                        "jobs" => true,
+                        "five" => false,
+                        other => bail!("unknown layout {other}; expected five or jobs"),
+                    }
+                }
                 "--simulate" => options.simulate = true,
                 "--quiet" => options.quiet = true,
                 "--help" | "-h" => return Ok(None),
@@ -200,7 +210,17 @@ fn run() -> anyhow::Result<()> {
         (fore::wire::Model::Rpo, &options.humanoid_urdf),
     ]
     .into_iter()
-    .map(|(model, path)| fore::bounds::Shape::load_urdf(model, path))
+    .map(|(model, path)| {
+        fore::bounds::Shape::load_urdf_with_sizes(
+            model,
+            path,
+            if options.jobs && model == fore::wire::Model::RebotArm {
+                &fore::model::JOBS_ARM
+            } else {
+                fore::model::Sizes::of(model)
+            },
+        )
+    })
     .collect::<Result<_, _>>()?;
     let scene = Scene::with_models(models)?;
     const INPUT_CAPACITY: usize = 4096;
@@ -213,7 +233,15 @@ fn run() -> anyhow::Result<()> {
 
     let mut source = match options.simulate {
         true => {
-            let simulation = Simulation::demo(scene.clone(), options.seed, options.fault)?;
+            let simulation = if options.jobs {
+                anyhow::ensure!(
+                    options.fault.is_none(),
+                    "jobs does not support fault injection"
+                );
+                Simulation::jobs(scene.clone(), options.seed)?
+            } else {
+                Simulation::demo(scene.clone(), options.seed, options.fault)?
+            };
             eprintln!(
                 "fore-bridge: simulating {} robots{}",
                 scene.robots.len(),
