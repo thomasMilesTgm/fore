@@ -95,8 +95,8 @@ After loading your SDP environment and creating the two nodes as described in [S
 cargo qnx-x86 --release
 scripts/fetch-models
 scripts/demo push
-scripts/demo start five
-scripts/viewer
+scripts/demo start jobs
+scripts/viewer --layout jobs
 # When finished:
 scripts/demo stop
 ```
@@ -110,11 +110,20 @@ and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the
 LEAVE is sent when a robot moves beyond a cell's departure threshold, which this route never
 does. The two-arm layout remains available.
 
-The proposed `jobs` box-circulation layout is not runnable yet. For the currently drawn 0.12 m cube,
-floor pickup requires a humanoid crouch or a raised collection spot: the current fixed-height
-humanoid cannot reach that box on the floor. A taller parcel is another unverified option. `cargo run --example jobs_reach` reproduces the reach preflight;
-see [the design constraint](docs/design.md#jobs-floor-pickup-preflight). Continue using `five`
-for the demo and the figure-eight layout in Tutorial Part 2.
+The `jobs` demo circulates a 0.16 m parcel between elevated arms and a humanoid
+courier. Arm 2 knocks it from a 1.10 m platform into a 0.75 m collection tray;
+the humanoid picks it up and places it at the other cell's platform edge.
+No crouching or hand-to-hand clearance exception is used. Try
+`scripts/viewer --simulate --layout jobs` on the host. Both `fored` and
+`fore-robot` use `--layout jobs`; `scripts/demo start jobs` supplies the full
+fleet configuration. Restart the whole fleet together for a fresh cargo sequence.
+
+`cargo run --example jobs_reach` verifies all contact waypoints by FK.
+`cargo run --release --features bridge --example jobs_proof` checks three full
+cycles, every hand-off, box continuity, complete pair coverage, no clearance
+stop longer than 15 s, and zero claim/belief violations.
+See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
+`five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
