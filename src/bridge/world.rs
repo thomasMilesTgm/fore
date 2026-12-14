@@ -299,7 +299,7 @@ impl World {
         let geometry = self.models.get(&state.model_id).filter(|geometry| {
             geometry.model == self.scene.robots[index].model && geometry.model == state.model
         })?;
-        let positioned = geometry.positioned(state.pose, &state.joints).ok()?;
+        let positioned = geometry.positioned_state(&state).ok()?;
 
         let views = self.heard.iter().zip(&self.scene.robots);
         let checks = views
@@ -455,7 +455,7 @@ impl World {
         if geometry.model != state.model {
             return None;
         }
-        let geometry = geometry.positioned(state.pose, &state.joints).ok()?;
+        let geometry = geometry.positioned_state(&state).ok()?;
         let capsules = geometry.capsules(0.).ok()?;
         let heard = &mut self.heard[index];
         if heard
@@ -644,7 +644,9 @@ impl World {
                 pose: frame::Pose {
                     x: state.pose.x,
                     y: state.pose.y,
-                    z: geometry.base_height,
+                    z: state
+                        .ballistic
+                        .map_or(geometry.base_height, |ball| ball.position[2]),
                     yaw: state.pose.yaw,
                 },
                 joints: frame::Joints(
@@ -800,6 +802,7 @@ mod tests {
             position: [0., 0., 0.86],
         };
         let sample = |box_event| State {
+            ballistic: None,
             box_event: Some(box_event),
             ..state(0., 0.)
         };
@@ -861,6 +864,7 @@ mod tests {
     /// A spinner's state with its base at `x` and `y` and its arm along X.
     fn state(x: f32, y: f32) -> State {
         State {
+            ballistic: None,
             box_event: None,
             model: Model::RebotArm,
             cell: 0,
@@ -1562,6 +1566,7 @@ mod tests {
             0,
         );
         let wrong_model = State {
+            ballistic: None,
             box_event: None,
             model: Model::Rpo,
             ..state(3., 0.)

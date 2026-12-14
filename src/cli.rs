@@ -64,7 +64,7 @@ impl OptionValue for Ipv4Addr {
 }
 
 impl OptionValue for Model {
-    const EXPECTED: &'static str = "rebot-arm or rpo";
+    const EXPECTED: &'static str = "rebot-arm, rpo or golf-ball";
 }
 
 impl OptionValue for Pose {
@@ -152,7 +152,7 @@ impl Args {
     }
 }
 
-/// A robot model by its command-line name: `rebot-arm` or `rpo`.
+/// A robot model by its command-line name: `rebot-arm`, `rpo` or `golf-ball`.
 impl FromStr for Model {
     type Err = Unreadable;
 
@@ -160,6 +160,7 @@ impl FromStr for Model {
         match name {
             "rebot-arm" => Ok(Self::RebotArm),
             "rpo" => Ok(Self::Rpo),
+            "golf-ball" => Ok(Self::GolfBall),
             _ => Err(Unreadable(Self::EXPECTED)),
         }
     }

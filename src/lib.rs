@@ -4,6 +4,7 @@
 //! where it could be. Neighbors turn that into a cone: every place the robot could have reached
 //! since the update was sent.
 
+pub mod ballistic;
 pub mod bounds;
 #[cfg(feature = "bridge")]
 pub mod bridge;

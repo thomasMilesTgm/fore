@@ -224,6 +224,10 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(false);
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
+    anyhow::ensure!(
+        model != Model::GolfBall,
+        "golf-ball needs a controller publishing position and velocity samples"
+    );
     let cell: u8 = args.required("--cell")?;
     let base: Pose = args.required("--base")?;
     let urdf_path: String = args.required("--urdf")?;
@@ -373,6 +377,7 @@ fn main() -> anyhow::Result<()> {
             job.sync_holder(&motion)?;
         }
         let state = State {
+            ballistic: None,
             box_event: job.as_ref().and_then(fore::jobs::Job::event),
             model,
             cell,

@@ -184,3 +184,27 @@ pose has strictly positive plan-minus-current clearance against the same aged
 cone; otherwise it is the minimum of those gains. Non-finite or negative gains
 are rejected. Watched advisory answers cannot grant retreat. There is no UDP
 wire change. Exact-byte local tests cover version, gain offset and rejection.
+
+## Ballistic STATE version 3
+
+Existing arm/walker messages are still encoded as version 2, byte for byte, and remain accepted.
+Only ball STATE uses header version 3 and model tag 2. Old readers refuse version 3; they cannot
+safely join a golf fleet. Version 3 is not a silent reinterpretation of an old robot's packet.
+The common header, model hash and pose fields keep their offsets. For a ball, J=0, flags=0,
+pose x/y equal the sample position x/y, yaw=0, no box event. Append these 32 bytes at offset 76:
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 76 | 12 | p0 x/y/z, finite f32 metres |
+| 88 | 12 | v0 x/y/z, finite f32 metres/second |
+| 100 | 4 | free_until, finite nonnegative f32 seconds from sample time |
+| 104 | 1 | contact, exactly 0 or 1 |
+| 105 | 3 | reserved, must be zero |
+
+A ball STATE is exactly 108 bytes before any ignored trailing data. The original `sent_ns` is
+the position **and velocity** sample time. Norm error bounds and gravity are hash-bound model
+constants, not independently changeable packet fields. Velocity norm plus sigma_v must not
+exceed the 40 m/s global cap. Ball packets without the extension, v2 ball packets, v3 articulated
+STATEs, invalid flags, inconsistent x/y, joints, box events, and truncated extensions are refused.
+STATE's existing sequence/restart/late-packet rules also order contact and fresh flight samples.
+`free_until` and the contact fallback contract are specified in design.md.

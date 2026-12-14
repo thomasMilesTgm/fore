@@ -483,6 +483,7 @@ impl Simulation {
                         Script::arm(id, tree, pose, *phase)?
                     }
                     Model::Rpo => Script::humanoid(id, tree)?,
+                    Model::GolfBall => return Err(SimError::NoGeometry(id)),
                 };
                 Ok((
                     id,
@@ -668,6 +669,7 @@ impl Simulation {
             })
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
+            ballistic: None,
             box_event: simulated.job.as_ref().and_then(crate::jobs::Job::event),
             model: scene.robots[simulated.scene_index].model,
             cell: moment.cell,
@@ -1358,6 +1360,7 @@ mod tests {
                     seq,
                     sent_ns: 0,
                     state: State {
+                        ballistic: None,
                         box_event: None,
                         model: Model::RebotArm,
                         model_id,
@@ -1407,6 +1410,7 @@ mod tests {
                 seq,
                 sent_ns: at_ns,
                 state: State {
+                    ballistic: None,
                     box_event: None,
                     model: Model::RebotArm,
                     model_id: two_spinners().models[0].model_id,

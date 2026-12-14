@@ -45,6 +45,7 @@ impl Sizes {
         match model {
             Model::RebotArm => &REBOT_ARM,
             Model::Rpo => &RPO,
+            Model::GolfBall => &GOLF_BALL,
         }
     }
 }
@@ -164,6 +165,11 @@ impl Limits {
                 base_speed: 0.,
                 base_turn_rate: 0.,
                 joint_turn_rate: REBOT_ARM_JOINT_RATE,
+            },
+            Model::GolfBall => Self {
+                base_speed: crate::ballistic::SPEED_CAP,
+                base_turn_rate: 0.,
+                joint_turn_rate: 0.,
             },
             Model::Rpo => Self {
                 base_speed: RPO_WALKING_SPEED,
@@ -303,3 +309,8 @@ fn stretch(joint: &Joint) -> f64 {
 fn double(point: [f32; 3]) -> Vector3 {
     Vector3::from_array(point.map(f64::from))
 }
+
+pub const GOLF_BALL: Sizes = Sizes {
+    base_height: 0.,
+    links: &[LinkSize::new("ball", 0.021335, 0.021335, None)],
+};

@@ -78,6 +78,7 @@ impl Shape {
         let path = match model {
             Model::RebotArm => ARM_URDF_PATH,
             Model::Rpo => HUMANOID_URDF_PATH,
+            Model::GolfBall => ".",
         };
         let directory = Path::new(path).parent().unwrap_or(Path::new("."));
         let robot = Robot::from_urdf(urdf, |name| std::fs::read(directory.join(name)))?;
@@ -124,6 +125,18 @@ impl Shape {
         robot: Robot,
         model_id: wire::ModelId,
     ) -> Result<Self, TwinError> {
+        if model == Model::GolfBall
+            && (urdf != crate::ballistic::URDF
+                || sizes != &crate::model::GOLF_BALL
+                || *limits != Limits::of(Model::GolfBall))
+        {
+            return Err(TwinError::ModelMismatch);
+        }
+        let model_id = if model == Model::GolfBall {
+            crate::ballistic::identity(crate::bounds::model_id(urdf, sizes, limits))
+        } else {
+            model_id
+        };
         let tree = Tree::from_urdf(urdf)?;
         let mut shape = Self {
             model,
@@ -204,6 +217,7 @@ impl Shape {
                     model.robot.state(&values, Location::IDENTITY)
                 })
                 .map(|geometry| OwnedState {
+                    ballistic: None,
                     geometry,
                     sample: None,
                 })
@@ -266,11 +280,32 @@ impl Shape {
         let model = self.robot.as_ref().ok_or(TwinError::ModelMismatch)?;
         let (positions, base) = self.robot_inputs(pose, joints)?;
         Ok(OwnedState {
+            ballistic: None,
             geometry: GeometryState::try_new(model.clone(), |model| {
                 model.robot.state(&positions, base)
             })?,
             sample: Some((pose, joints.iter().copied().collect())),
         })
+    }
+
+    /// Reconstruct a wire sample, including three-dimensional ballistic position.
+    pub fn positioned_state(&self, state: &State) -> Result<OwnedState, TwinError> {
+        if self.model == Model::GolfBall || state.ballistic.is_some() {
+            state.check().map_err(|_| TwinError::ModelMismatch)?;
+        }
+        if state.model != self.model || state.model_id != self.id() {
+            return Err(TwinError::ModelMismatch);
+        }
+        let mut result = self.positioned(state.pose, &state.joints)?;
+        if let Some(ball) = state.ballistic {
+            let p = ball.position.map(|v| f64::from(v) * MM_PER_METRE);
+            let base = Location::translation(p[0], p[1], p[2])?;
+            result
+                .geometry
+                .with_dependent_mut(|_, state| state.update(&[], base))?;
+            result.ballistic = Some(ball);
+        }
+        Ok(result)
     }
 
     /// Validates model identity and joint limits. The plan is not checked.
@@ -286,6 +321,9 @@ impl Shape {
         }
         if state.model_id != self.model_id {
             return Err(TwinError::ModelMismatch);
+        }
+        if self.model == Model::GolfBall || state.ballistic.is_some() {
+            state.check().map_err(|_| TwinError::ModelMismatch)?;
         }
         self.robot_inputs(state.pose, &state.joints)?;
         Ok(state)
@@ -372,6 +410,7 @@ impl Workspace {
         // Only the ingest worker releases the last reference. A query snapshot never frees a state.
         self.retained.retain(|state| Arc::strong_count(state) > 1);
         let state = Arc::new(OwnedState {
+            ballistic: None,
             geometry: GeometryState::try_new(model.clone(), |model| {
                 model.robot.state(&positions, base)
             })?,
@@ -379,6 +418,20 @@ impl Workspace {
         });
         self.retained.push(state.clone());
         Ok(Some(state))
+    }
+
+    pub fn received_state(
+        &mut self,
+        shape: &Shape,
+        state: &State,
+    ) -> Result<Option<Arc<OwnedState>>, TwinError> {
+        if state.ballistic.is_none() && shape.model() != Model::GolfBall {
+            return self.robot_state(shape, state.pose, &state.joints);
+        }
+        self.retained.retain(|state| Arc::strong_count(state) > 1);
+        let result = Arc::new(shape.positioned_state(state)?);
+        self.retained.push(result.clone());
+        Ok(Some(result))
     }
 
     #[cfg(test)]
@@ -447,6 +500,7 @@ self_cell::self_cell! {
 }
 
 pub struct OwnedState {
+    pub(crate) ballistic: Option<crate::ballistic::Sample>,
     geometry: GeometryState,
     sample: Option<(Pose, arrayvec::ArrayVec<f32, { wire::MAX_JOINTS }>)>,
 }
@@ -480,7 +534,8 @@ impl std::fmt::Debug for OwnedState {
 
 impl PartialEq for OwnedState {
     fn eq(&self, other: &Self) -> bool {
-        self.borrow_owner() == other.borrow_owner()
+        self.ballistic == other.ballistic
+            && self.borrow_owner() == other.borrow_owner()
             && self.borrow_dependent().placements() == other.borrow_dependent().placements()
     }
 }
@@ -736,6 +791,7 @@ impl OwnedState {
             ))
             .ok()?;
             let at = OwnedState {
+                ballistic: None,
                 geometry: GeometryState::try_new(model.clone(), |m| {
                     m.robot.state(&positions, location)
                 })
@@ -761,6 +817,9 @@ impl OwnedState {
     fn gap_f64(&self, other: &Self, age_seconds: f32) -> Option<f64> {
         if !age_seconds.is_finite() || age_seconds < 0. {
             return None;
+        }
+        if other.ballistic.is_some() {
+            return self.projected_gap(other, 0., f64::from(age_seconds));
         }
         let model = other.borrow_owner();
         let growth = model
@@ -867,6 +926,19 @@ impl OwnedState {
 
 impl OwnedState {
     pub fn capsules(&self, age: f32) -> Result<Vec<Capsule>, TwinError> {
+        if let Some(ball) = self.ballistic {
+            let sphere = ball
+                .sphere(0., f64::from(age))
+                .ok_or(TwinError::ModelMismatch)?;
+            let a = sphere.centre.map(|v| v as f32);
+            let rounding = crate::ballistic::distance(a.map(f64::from), sphere.centre);
+            return Ok(vec![Capsule {
+                a,
+                b: a,
+                radius: joints::f32_at_least(sphere.radius + rounding),
+                speed: crate::ballistic::SPEED_CAP as f32,
+            }]);
+        }
         self.borrow_dependent()
             .enclosures()?
             .map(|enclosure| {
@@ -1357,6 +1429,7 @@ mod golf_tests {
         ] {
             for base in [false, true] {
                 let state = State {
+                    ballistic: None,
                     box_event: None,
                     model: Model::RebotArm,
                     model_id: shape.id(),
@@ -1492,5 +1565,89 @@ mod golf_tests {
                 ));
             }
         }
+    }
+}
+
+impl OwnedState {
+    /// Lower clearance to a neighbour throughout its possible age interval.
+    pub fn projected_gap(&self, other: &Self, lo: f64, hi: f64) -> Option<f64> {
+        if !lo.is_finite() || !hi.is_finite() || lo < 0. || hi < lo {
+            return None;
+        }
+        let Some(ball) = other.ballistic else {
+            return self.gap_f64(other, joints::f32_at_least(hi));
+        };
+        let sphere = ball.sphere(lo, hi)?;
+        let mut gap = f64::INFINITY;
+        for enclosure in self.borrow_dependent().enclosures().ok()? {
+            let [a, b] = enclosure.segment_mm.map(|p| p.map(|v| v / MM_PER_METRE));
+            let delta: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+            let square = delta.iter().map(|v| v * v).sum::<f64>();
+            let u = if square == 0. {
+                0.
+            } else {
+                (delta
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| (sphere.centre[i] - a[i]) * d)
+                    .sum::<f64>()
+                    / square)
+                    .clamp(0., 1.)
+            };
+            let point = std::array::from_fn(|i| a[i] + u * delta[i]);
+            let d = crate::ballistic::distance(point, sphere.centre);
+            let rounding = 128.
+                * f64::EPSILON
+                * (crate::ballistic::norm(a)
+                    + crate::ballistic::norm(b)
+                    + crate::ballistic::norm(sphere.centre)
+                    + d
+                    + 1.);
+            gap = gap.min(
+                (d - enclosure.radius_mm / MM_PER_METRE - sphere.radius - rounding).next_down(),
+            );
+        }
+        gap.is_finite().then_some(gap)
+    }
+
+    /// Enclosure point travel for linear interpolation of base x/y/yaw and all joints.
+    pub fn corridor_bound(&self, end: &Self) -> Option<f64> {
+        if self.borrow_owner() != end.borrow_owner()
+            || self.ballistic.is_some()
+            || end.ballistic.is_some()
+        {
+            return None;
+        }
+        let (a, aj) = self.sample.as_ref()?;
+        let (b, bj) = end.sample.as_ref()?;
+        let model = self.borrow_owner();
+        let mut rates = [0.; wire::MAX_JOINTS];
+        for link in model.robot.links() {
+            if let Some(index) = link.position_index() {
+                let wire = model.inputs[index];
+                let d = (f64::from(bj[wire]) - f64::from(aj[wire])).abs();
+                rates[index] = if link.joint()?.kind
+                    == golf_simulation::physics::robot::RobotJointKind::Prismatic
+                {
+                    d * MM_PER_METRE
+                } else {
+                    d.to_degrees()
+                };
+            }
+        }
+        let speeds = model
+            .robot
+            .speed_bounds_with(
+                BaseSpeed {
+                    translation_mm_s: (f64::from(b.x) - f64::from(a.x))
+                        .hypot(f64::from(b.y) - f64::from(a.y))
+                        * MM_PER_METRE,
+                    rotation_degrees_s: (f64::from(b.yaw) - f64::from(a.yaw)).abs().to_degrees(),
+                },
+                &rates[..model.robot.joint_count()],
+            )
+            .ok()?;
+        let bound = speeds.into_iter().fold(0., f64::max) / MM_PER_METRE;
+        bound.is_finite().then_some(bound.next_up())
     }
 }

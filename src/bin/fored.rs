@@ -70,7 +70,8 @@ const INGEST_POLL_MS: libc::c_int = 20;
 
 const PROGRAM: &str = "fored";
 const USAGE: &str = "\
-fored --id <n> --model rebot-arm|rpo --cell <n> --urdf <file>
+fored --id <n> --model rebot-arm|rpo|golf-ball --cell <n>
+      [--urdf <file>]                 required for arms/walkers; omitted for embedded golf-ball
       [--layout jobs|five|arms]        mounting layout (default five)
       [--arm-urdf <file>]              other arm model (default models/ or /data on QNX)
       [--humanoid-urdf <file>]         other humanoid model
@@ -281,7 +282,7 @@ fn main() -> anyhow::Result<()> {
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
-    let urdf_path: String = args.required("--urdf")?;
+    let urdf_path: Option<String> = args.optional("--urdf")?;
     let arm_urdf: Option<String> = args.optional("--arm-urdf")?;
     let humanoid_urdf: Option<String> = args.optional("--humanoid-urdf")?;
     let listen_cells: Vec<u8> = args.all("--listen-cell")?;
@@ -322,17 +323,29 @@ fn main() -> anyhow::Result<()> {
         cpus - 1
     );
 
-    let shape = Shape::load_urdf_with_sizes(
-        model,
-        std::path::Path::new(&urdf_path),
-        if jobs && model == Model::RebotArm {
-            &fore::model::JOBS_ARM
-        } else {
-            fore::model::Sizes::of(model)
-        },
-    )
-    .with_context(|| format!("in {urdf_path}"))?;
-    let models = [Model::RebotArm, Model::Rpo]
+    let shape = if model == Model::GolfBall {
+        anyhow::ensure!(
+            urdf_path.is_none(),
+            "golf-ball uses its embedded model; omit --urdf"
+        );
+        fore::ballistic::shape()?
+    } else {
+        let urdf_path = urdf_path
+            .as_deref()
+            .context("--urdf is required for articulated models")?;
+        Shape::load_urdf_with_sizes(
+            model,
+            std::path::Path::new(urdf_path),
+            if jobs && model == Model::RebotArm {
+                &fore::model::JOBS_ARM
+            } else {
+                fore::model::Sizes::of(model)
+            },
+        )
+        .with_context(|| format!("in {urdf_path}"))?
+    };
+    let urdf_path = urdf_path.as_deref().unwrap_or("embedded golf-ball");
+    let models = [Model::RebotArm, Model::Rpo, Model::GolfBall]
         .into_iter()
         .map(|kind| {
             if kind == model {
@@ -340,6 +353,7 @@ fn main() -> anyhow::Result<()> {
             }
             let path = match kind {
                 Model::RebotArm => arm_urdf.as_deref().unwrap_or(fore::bounds::ARM_URDF_PATH),
+                Model::GolfBall => return fore::ballistic::shape().context("golf-ball model"),
                 Model::Rpo => humanoid_urdf
                     .as_deref()
                     .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
@@ -1120,6 +1134,7 @@ mod handover_tests {
             seq: 10,
             sent_ns: 100,
             body: wire::Body::State(wire::State {
+                ballistic: None,
                 box_event: None,
                 model: Model::RebotArm,
                 cell: 0,
@@ -1203,6 +1218,7 @@ mod handover_tests {
             ping_seq: AtomicU32::new(0),
         };
         let state = wire::State {
+            ballistic: None,
             box_event: None,
             model: Model::RebotArm,
             cell: 0,

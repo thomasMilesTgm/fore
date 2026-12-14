@@ -23,6 +23,50 @@ pub fn claims(
     elapsed_ns: u64,
     belief_age: f32,
 ) -> Result<Vec<Claim>, TwinError> {
+    if let Some(ball) = held.ballistic {
+        let actual = truth.ballistic.ok_or(TwinError::ModelMismatch)?;
+        let t = elapsed_ns as f64 / 1e9;
+        let drift = crate::clock::MAX_DRIFT_PPM as f64 / 1e6;
+        let lo = (t / (1. + drift)).next_down().max(0.);
+        let hi = (t / (1. - drift)).next_up();
+        let p = actual.position.map(f64::from);
+        let margin = |sphere: crate::ballistic::Sphere| {
+            sphere.radius - crate::ballistic::RADIUS - crate::ballistic::distance(p, sphere.centre)
+        };
+        let sphere = ball.sphere(lo, hi).ok_or(TwinError::ModelMismatch)?;
+        let mut upper = margin(sphere);
+        let first = ball.sphere(lo, lo).ok_or(TwinError::ModelMismatch)?;
+        let travel = if ball.contact || lo > f64::from(ball.free_until) {
+            0.
+        } else {
+            (crate::ballistic::norm(ball.velocity.map(f64::from))
+                + crate::ballistic::norm(crate::ballistic::GRAVITY) * hi)
+                * (hi - lo)
+        };
+        let mut lower = (margin(first) - travel).next_down();
+        // Crossing the expiry changes the centre; do not certify every possible clock age.
+        if !ball.contact && lo <= f64::from(ball.free_until) && hi > f64::from(ball.free_until) {
+            lower = f64::NEG_INFINITY;
+        }
+        // A new contact cannot retroactively revoke the old sample's free-flight promise.
+        if actual.contact && !ball.contact && hi < f64::from(ball.free_until) {
+            lower = -1.;
+            upper = -1.;
+        }
+        let belief = if belief_age == f32::INFINITY {
+            f64::INFINITY
+        } else {
+            margin(
+                ball.sphere(0., f64::from(belief_age))
+                    .ok_or(TwinError::ModelMismatch)?,
+            )
+        };
+        return Ok(vec![Claim {
+            cap: (Margin { metres: lower }, Margin { metres: upper }),
+            belief: Margin { metres: belief },
+            speed: crate::ballistic::SPEED_CAP,
+        }]);
+    }
     let model = held.borrow_owner();
     let mut displacement = [0.; MAX_BOUND_CAPSULES];
     let displacement = &mut displacement[..model.speeds.len()];

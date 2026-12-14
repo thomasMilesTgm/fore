@@ -1496,3 +1496,111 @@ tests and the jobs browser regression with capsule fallback and no browser
 exceptions. Existing ignored tests remain ignored. That host verification did not
 include a QNX run; the subsequent [hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
 captures the deadline-bounded code on two QNX nodes.
+
+## Ballistic cones (round 1)
+
+The claim remains **"a robot is always inside the space its neighbors think it could be in"**.
+Arms and walkers retain their existing speed-cap geometry and identities. `Model::GolfBall`
+selects a second motion model. `ballistic::shape()` builds a golf_simulation robot from the
+embedded sphere URDF: diameter 42.67 mm, no joints, world position supplied in three dimensions.
+There is no golfer, swing, dodge policy or golf scene in this round.
+
+For a sample `(p0,v0)`, let the actual initial centre and velocity differ by at most
+`sigma_p` and `sigma_v` in Euclidean norm. Throughout certified free flight assume
+`p''(t) = g + a(t)`, with `||a(t)|| <= a_max`. Integrating twice gives
+
+`p(t) - (p0 + v0*t + g*t²/2) = e_p + e_v*t + integral_0^t (t-s)*a(s) ds`.
+
+The triangle inequality bounds the norm by `sigma_p + sigma_v*t + a_max*t²/2`.
+Adding the body's radius therefore encloses the entire sphere, not just its centre.
+The bound allows acceleration to vary arbitrarily with time; it does not assume constant drag.
+
+The constants in `src/ballistic.rs` are **simulation assumptions**, not measured sensor
+specifications: `sigma_p = 0.005 m`, `sigma_v = 0.05 m/s`, `a_max = 0.5 m/s²`,
+and known world gravity `(0,0,-9.80665) m/s²`. The diameter is the round's specified
+42.67 mm. Position/velocity errors include estimator bias, integration and STATE quantization;
+they are deterministic norm bounds, not Gaussian standard deviations or confidence intervals.
+Round 2 must enforce/verify them against simulator truth. Real IMU drift, stronger spin/drag,
+incorrect gravity or a larger ball requires different constants and a different model identity.
+
+The ball id is SHA-256 over `fore-ballistic-v1\0`, the legacy geometry digest (using the exact
+embedded URDF, ball sizes and limits), the ASCII pinned golf_simulation revision, then these
+f64 little-endian values: radius, sigma_p, sigma_v, a_max, gravity x/y/z, and fallback speed cap.
+Only the embedded sphere geometry and its exact sizes/limits may use this motion model.
+Its `Model::GolfBall` tag is 2; the hash, not the tag, establishes compatibility.
+
+### Age uncertainty and contacts
+
+An upper age bound is insufficient to place a moving sphere at one exact age: it might already
+have passed the true ball. `Sample::sphere(lo,hi)` encloses all ages in the interval. During
+free flight it uses the nominal centre at the midpoint and adds
+`(||v0|| + ||g||*hi)*(hi-lo)/2` to the error radius at `hi`. This bounds nominal centre travel
+by integrating its speed. Ordinary receiver clearance and the bridge belief check use `[0,age]`.
+Projection uses `[future_lo, age + future_hi]`, with clock drift included. Thus the bound follows
+flight without mistaking an age upper bound for an exact age. Numeric operations include outward
+rounding allowances; non-finite bounds refuse the query.
+
+An impulse/contact violates the bounded-acceleration premise. Every ball sample therefore also
+publishes `free_until`, a guaranteed contact-free duration measured from that sample, and a
+`contact` flag. Zero duration or a contact sample selects fallback. If **any** age in the queried
+interval exceeds that duration, use a sphere at the old sampled position of radius
+`r_body + sigma_p + 40 m/s * hi`. The simulator must enforce this global centre speed cap,
+including after impulses, and cannot teleport the ball. At a bounce/hit publish a new sample
+with `contact=true`, then a newer free-flight estimate when valid. Ordinary STATE sequences
+reject delayed/duplicate packets; no separate contact sequence is needed.
+
+Crucially, publishing a contact flag alone cannot repair an old, already delivered flight promise:
+the contact packet can be lost. Round 2 must certify `free_until` no later than the earliest
+possible contact (or publish zero when it cannot). Receivers expire the promise independently of
+packet delivery and retain the fallback indefinitely during silence. An unexpected earlier
+contact is a model violation, explicitly detected by the bridge when truth reports it. This
+contract is a simulation assumption, not a guarantee that arbitrary real-world impacts can be
+predicted. No finite narrow ballistic tube can contain an arbitrary unannounced impulse.
+
+The bridge reconstructs the ball's three-dimensional state through the same `positioned_state`
+path as ingestion. Its cap check compares the true centre to the held model's sphere at elapsed
+sample time, with a clock-rate uncertainty band; its belief check uses the receiver's interval
+sphere. Speed-cap checks are unchanged. Tests inject extra lateral acceleration and verify that
+the World records a cap violation, rather than treating a failed check as missing geometry.
+
+### Forward-projected controller API
+
+Round 2 can use the in-process API `Snapshot::projected_clearance(own_robot, poses, work)`.
+Prepare `TimedPose { offset_ns, geometry: &OwnedState }` entries with `Shape::positioned`:
+first offset zero, strictly increasing times, last at most 1.5 s, at least two and at most
+129 poses. The authoritative snapshot must come from the neighbour table at the start of the
+plan; readiness/expected-peer checks still apply. `Sample::state(&ball_shape, cell)` creates
+ball STATEs; use `Shape::positioned_state` or the ordinary ingest worker to reconstruct them.
+`fored` now registers the embedded ball alongside the arm and humanoid.
+
+The controller must execute linear interpolation of the supplied base x/y/yaw and joints
+between consecutive poses. Golf's `speed_bounds_with`, with each corridor delta as a rate,
+bounds all enclosure-point travel over the whole segment, including simultaneous base and joint
+motion. At each segment's start, compute clearance to the neighbour's cone covering that whole
+future age interval, then subtract the entire own-point travel bound. A positive lower gap
+certifies separation everywhere in the segment by the distance function's Lipschitz property.
+This conservative whole-segment certificate avoids an unjustified dense-sampling heuristic.
+Smaller segments can improve the answer; the query never silently resamples or retries.
+For speed-cap neighbours the existing golf gap computation simply uses the larger future age.
+Ball neighbours use the flight interval sphere. Every held neighbour participates.
+
+`ProjectedWork` reports query count, exhaustion and wall time. The request shares a limit of
+128 geometry queries across **all** segments and neighbours. Invalid paths, model mismatches,
+missing geometry, unbounded clocks, unlisted publishers, non-finite arithmetic and exhausted
+work return `Answer::Untrusted`; no positive permission survives partial work. A 4 ms wall-time
+guard is checked before geometry work and before returning the answer, reserving 1 ms of the
+existing 5 ms host deadline. An individual geometry operation is not preemptible; the external
+controller must still enforce its deadline. `Measured.gap_m > 0` means the certified tube is
+separated; a nonpositive result does not assert a physical collision. `NoNeighbours` is still
+only absence of heard neighbours, not discovery readiness.
+
+This round exposes projection through the Rust controller/twin API used by the simulation.
+The existing two-process IPC remains version 8 and its bytes and ordinary arm/walker control
+remain unchanged; it does not transport arbitrary waypoint arrays. A round-2 controller using
+this API owns its neighbour snapshot directly. A separate-process waypoint controller would
+need a versioned transport extension before using this certificate through `fored`.
+
+A ball publisher can use `fored --model golf-ball` with the usual id, cell, fleet and socket
+options; omit `--urdf` for its embedded model. The existing `fore-robot` script runner explicitly
+refuses this family: the round-2 ball controller must publish `Sample::state` on the bus with
+position and velocity sampled together. It cannot reuse an arm/walker motion script.
