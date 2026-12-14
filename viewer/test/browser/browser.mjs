@@ -1,15 +1,18 @@
 // Real-time Chrome regression tests. Requires local models, built WASM, fore-bridge and /opt/google/chrome/chrome.
 // Run from the repository root: node viewer/test/browser/browser.mjs
+// Host cones: FORE_RECORD_DIR=target/trajectory-recordings node scripts/test-fore-live.mjs
+// then FORE_TEST_GOLF_ONLY=1 FORE_TEST_HOST_RECORDINGS=1 node viewer/test/browser/browser.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { gunzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 
 const port = Number(process.env.FORE_TEST_PORT ?? 18551), debug = port + 1;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await mkdir('target', { recursive: true });
 const profile = await mkdtemp(resolve('target/fore-browser-test-'));
-const server = spawn('python3', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', resolve('viewer')],
+const server = spawn('python3', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', resolve(process.env.FORE_TEST_HOST_RECORDINGS ? '.' : 'viewer')],
   { stdio: 'ignore' });
 const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--use-angle=swiftshader',
   '--enable-unsafe-swiftshader', `--remote-debugging-port=${debug}`,
@@ -236,15 +239,53 @@ try {
     await screenshot('live-local-models');
     assert.deepEqual(errors, []);
   }
-  for (const layout of ['fore', 'fore-deaf']) {
+  // One take per invocation also supports slow software-rendered CI hosts.
+  for (const layout of (process.env.FORE_TEST_GOLF_TAKE ? [process.env.FORE_TEST_GOLF_TAKE] : ['fore', 'fore-deaf'])) {
     const started = Date.now();
-    await call('Page.navigate', { url: `http://127.0.0.1:${port}/?recording=${layout}` });
+    await call('Page.navigate', { url: process.env.FORE_TEST_HOST_RECORDINGS
+      ? `http://127.0.0.1:${port}/viewer/?recording=${layout}&replay=/target/trajectory-recordings/${layout}.jsonl.gz`
+      : `http://127.0.0.1:${port}/?recording=${layout}` });
     while (!await evaluate('document.documentElement.dataset.state === "live" && document.documentElement.dataset.meshes === "ready"')) {
       assert.ok(Date.now() - started < 300000, `${layout} loads`);
       await sleep(100);
     }
     await evaluate('window.app=await import("./main.js");undefined');
     assert.equal(await evaluate('app.robots.list.every(r=>!r.capsuleOnly)'), true, `${layout} meshes`);
+    if (process.env.FORE_TEST_HOST_RECORDINGS) {
+      const frames = gunzipSync(await readFile(`target/trajectory-recordings/${layout}.jsonl.gz`))
+        .toString().trim().split('\n').map(JSON.parse).filter(f => f.truth);
+      const phases = [0.1, 8, 15.8].map(x => frames.find(f => f.truth.find(r => r.id === 21)?.pose.x >= x));
+      assert.ok(phases.every(Boolean), 'host recording contains strike, mid-flight and encounter');
+      const twoFrames = 'await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
+      await evaluate(`document.querySelector('#replay-play').click()`);
+      for (const [i, frame] of phases.entries()) {
+        const next = frames[Math.min(frames.indexOf(frame) + 1, frames.length - 1)];
+        for (const [button, name] of [[0, 'truth'], [3, 'target'], [1, 'golfer']]) {
+          const owner = name === 'golfer' ? 20 : 22;
+          const expected = next.views.find(v => v.viewer === owner)?.neighbors.some(n => n.bounded && n.trajectory_cone) ?? false;
+          if (i < 2) assert.equal(expected, layout === 'fore' || name === 'golfer');
+          await evaluate(`document.querySelectorAll('#robot-list button')[${button}].click();
+            document.querySelector('#replay-time').value=${frame.t - frames[0].t};
+            document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+          assert.equal(await evaluate('app.stage.trajectory.mesh.visible'),
+            expected, `${layout} ${name} trajectory at phase ${i}`);
+          if (expected) {
+            assert.match(await evaluate('document.querySelector("#trajectory-label").textContent'),
+              name === 'golfer' ? /golfer/ : /target/);
+            if (i === 0) {
+              await evaluate('window.savedTrajectoryGeometry=app.stage.trajectory.mesh.geometry');
+              await evaluate(twoFrames);
+              assert.equal(await evaluate('savedTrajectoryGeometry === app.stage.trajectory.mesh.geometry'), true,
+                'paused animation frames reuse trajectory geometry');
+            }
+          }
+          await screenshot(`${layout}-${['strike','mid-flight','encounter'][i]}-${name}`);
+        }
+      }
+      assert.deepEqual(errors, []);
+      continue;
+    }
+
     assert.equal(await evaluate(`await (async () => {
       const { THREE } = await import('./runtime.js');
       return [20, 22].every(id => {
@@ -270,7 +311,21 @@ try {
     assert.ok(positions.every(p => Math.abs(p[0]) < 0.9 && Math.abs(p[1]) < 0.9), 'golfer, ball and target in frame');
     assert.ok(positions[2][0] - positions[0][0] > 0.8, 'flight reads left to right');
     assert.equal(await evaluate('app.stage.world.getObjectByName("ball-trail").visible'), true, 'ground truth ball trail survives seeking');
+    await screenshot(`${layout}-encounter`);
+    // The full predicted tube is clearest just after strike. Deaf ground truth
+    // deliberately has no target cone; select the golfer who actually holds it.
+    await evaluate(`document.querySelector('#replay-time').value=3.55;
+      document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+    assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), layout === 'fore', 'only listening target supplies ground-truth cone');
+    if (layout === 'fore-deaf') {
+      await evaluate(`document.querySelectorAll('#robot-list button')[3].click();${twoFrames}`);
+      assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), false, 'deaf target has no cone');
+      await evaluate(`document.querySelectorAll('#robot-list button')[1].click();${twoFrames}`);
+    }
+    assert.equal(await evaluate('app.stage.trajectory.mesh.visible'), true, 'key image shows trajectory');
+    assert.match(await evaluate('document.querySelector("#trajectory-label").textContent'), layout === 'fore' ? /target/ : /golfer/);
     await screenshot(`${layout}-key`);
+    await evaluate(`document.querySelectorAll('#robot-list button')[0].click();${twoFrames}`);
     for (const time of [3.2, 4.2, 1]) {
       await evaluate(`document.querySelector('#replay-time').value=${time};
         document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
@@ -296,7 +351,7 @@ try {
     await screenshot(layout);
     assert.deepEqual(errors, []);
   }
-  console.log(process.env.FORE_TEST_GOLF_ONLY ? 'browser: both recorded golf takes passed' : 'browser: assemblies, tree selection, 9 capsule assertions, 19 lifecycle assertions, controls, captions, corrupt STL, mesh/kernel fallback live local meshes and both recorded golf takes passed');
+  console.log(process.env.FORE_TEST_GOLF_ONLY ? `browser: ${process.env.FORE_TEST_GOLF_TAKE ?? 'both'} recorded golf takes passed` : 'browser: assemblies, tree selection, 9 capsule assertions, 19 lifecycle assertions, controls, captions, corrupt STL, mesh/kernel fallback live local meshes and both recorded golf takes passed');
 } finally {
   ws?.close();
   for (const process of [chrome, server, bridge].filter(Boolean)) {

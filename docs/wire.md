@@ -254,6 +254,19 @@ proof and is never serialized into STATE or bridge beliefs.
 The golf controller uses the existing local IPC **v9** waypoint bytes unchanged.
 The `fore` daemon selects the trusted ground-only scene contract locally; no
 client field can activate receiver-only exclusion. Short permission portions
-expire on their original sampled timeline, including the dispatch hold. An
-advisory arc is a viewer-only optional `advisory_arc` array on target 22's held
-ball entry; it is not a wire promise or a permission reply.
+expire on their original sampled timeline, including the dispatch hold. The bridge's optional `trajectory_cone` replaces `advisory_arc` on any viewer's
+held airborne ballistic neighbour. Its format is
+`{"samples": [[age_s, x, y, z, radius], ...], "end": "ground"}`.
+All spatial values are world-frame metres, rounded to three decimals. Ages are
+seconds since the held STATE sample, including receiver age, also rounded to
+three decimals. Samples begin at current age, advance by 25 ms, and include a
+refined nominal ground-contact endpoint (centre at ball radius). At most 401
+samples are sent; `end: "limit"` denotes the 10 s display cap instead of contact.
+The conditional `Sample::sphere(t,t)` supplies both centre and radius, including
+drag integration error and residual acceleration. This extends only the display's
+contact-free assumption, never the sender's promise or a permission reply.
+No passive-contact segment is drawn: the actual passive bound can start before
+nominal ground contact (including at sample time), so a small disc at nominal
+contact would misrepresent it. The current-time receiver cone remains separate.
+Resting, unbounded, missing and already-landed predictions omit the field. Older
+recordings without it remain valid and simply have no flight tube.

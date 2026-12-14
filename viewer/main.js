@@ -309,6 +309,7 @@ function drawCapsules(now, before, t, color, alpha) {
 
 const point = new THREE.Vector3();
 const coneColor = new THREE.Color();
+const trajectoryLabel = document.getElementById("trajectory-label");
 
 function draw(now, dt) {
   capsules.begin();
@@ -324,7 +325,14 @@ function draw(now, dt) {
     stage.setBallTrail(recent);
     const view = selected === null ? undefined : to.viewsByViewer.get(selected);
     const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
-    stage.setAdvisoryArc(selected === 22 && params.get("arc") === "1" ? view?.byId.get(21)?.advisory_arc : null);
+    const trajectoryOwner = selected ?? 22;
+    const trajectoryView = to.viewsByViewer.get(trajectoryOwner);
+    const trajectoryHeld = trajectoryView?.neighbors?.find(n => n.trajectory_cone);
+    stage.trajectory.set(trajectoryHeld?.bounded ? trajectoryHeld.trajectory_cone : null);
+    const trajectoryText = stage.trajectory.mesh.visible
+      ? `${robots.byId.get(trajectoryOwner)?.name ?? trajectoryOwner}'s trajectory cone · conditional flight ${trajectoryHeld.trajectory_cone.end === "ground" ? "to ground" : "(display limit)"}`
+      : "";
+    if (trajectoryLabel.textContent !== trajectoryText) trajectoryLabel.textContent = trajectoryText;
     litCells.clear();
     for (const robot of robots.list) {
       if (!robot.heard) continue;
@@ -341,7 +349,7 @@ function draw(now, dt) {
       const held = view?.byId.get(robot.id);
       if (held?.bounded && held.capsules.length > 0) {
         robots.dress(robot, "ghost");
-        if (["overlay", "capsules"].includes(robots.mode)) drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(coneAge(held), coneColor), CONE_ALPHA);
+        if (["overlay", "capsules"].includes(robots.mode) || held.trajectory_cone) drawCapsules(held, viewBefore?.byId.get(robot.id), t, ageColor(coneAge(held), coneColor), CONE_ALPHA);
       } else {
         robots.dress(robot, "faint");
         fog.add(robot.x, robot.y, robot.height);

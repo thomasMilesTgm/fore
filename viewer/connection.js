@@ -56,6 +56,11 @@ const model = v => object(v) &&
 export const coneAge = held => Object.hasOwn(held, "envelope_age_ms")
   ? held.envelope_age_ms : held.age_ms;
 
+const trajectory = v => v === undefined || (object(v) &&
+  ['ground', 'limit'].includes(v.end) && Array.isArray(v.samples) &&
+  v.samples.length >= 2 && v.samples.length <= 401 &&
+  v.samples.every(s => Array.isArray(s) && s.length === 5 && s.every(number) && s[0] >= 0 && s[4] >= 0));
+
 const neighbor = v => object(v) &&
   uint(v.id) &&
   uint(v.seq) &&
@@ -65,7 +70,8 @@ const neighbor = v => object(v) &&
   nullable(v.delay_ms) &&
   positive(v.injected_ms) &&
   nullable(v.gap_mm) &&
-  capsules(v.capsules);
+  capsules(v.capsules) &&
+  trajectory(v.trajectory_cone);
 const view = v => object(v) &&
   uint(v.viewer) &&
   neighbors(v.neighbors);

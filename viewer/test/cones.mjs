@@ -27,3 +27,23 @@ test('capsules interpolate positions while retaining the larger frame radius', (
     }
   }
 });
+
+import { Trajectory } from '../trajectory.js';
+
+test('trajectory loft is cached between frames, coloured by prediction age and clears for legacy/fog', () => {
+  const trajectory = new Trajectory(new THREE.Group());
+  const cone = { samples: [[0.02, 0, 0, 1, 0.03], [0.045, 1, 0, 2, 0.04], [0.8, 10, 0, 0.021, 0.13]], end: 'ground' };
+  trajectory.set(cone);
+  const geometry = trajectory.mesh.geometry;
+  assert.equal(trajectory.mesh.visible, true);
+  assert.equal(geometry.attributes.position.count, 48);
+  assert.notDeepEqual([...geometry.attributes.color.array.slice(0, 3)], [...geometry.attributes.color.array.slice(-3)]);
+  trajectory.set(cone);
+  assert.equal(trajectory.mesh.geometry, geometry);
+  trajectory.set({ ...cone });
+  assert.notEqual(trajectory.mesh.geometry, geometry);
+  trajectory.set(undefined);
+  assert.equal(trajectory.mesh.visible, false);
+  trajectory.set(cone);
+  assert.equal(trajectory.mesh.visible, true);
+});

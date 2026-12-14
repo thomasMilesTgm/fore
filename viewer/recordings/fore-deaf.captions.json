@@ -4,19 +4,19 @@
     "text": "The golfer addresses the ball. This target does not hear the ball."
   },
   {
-    "t": 3.5,
-    "text": "The golfer strikes. The ball shares its IMU state on fore, but the target hears nothing from it."
+    "t": 3.55,
+    "text": "The golfer strikes. Only the golfer holds the ball’s trajectory cone; the deaf target has none. Select the golfer to see it."
   },
   {
-    "t": 4.751,
+    "t": 4.8,
     "text": "The target is hit. The ball bounces back as the target starts to fall."
   },
   {
-    "t": 5.8,
+    "t": 5.85,
     "text": "The target has fallen. The claim still holds for every robot that is listening."
   },
   {
     "t": 7.5,
-    "text": "Zero certificate failures in 56,754 claim checks in this recording."
+    "text": "Zero certificate failures in 56,411 claim checks in this recording."
   }
 ]

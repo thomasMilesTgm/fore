@@ -22,14 +22,17 @@ data.
 
 The two QNX golf takes are also available: [dodge](https://thomasmilestgm.github.io/fore/?recording=fore)
 and [deaf target](https://thomasmilestgm.github.io/fore/?recording=fore-deaf). The listening target
-sidesteps; the deaf target is hit and falls. Both report zero claim violations.
+sidesteps out of its predicted ball trajectory cone; the deaf target has no ball
+cone and is hit and falls. Select the golfer to see its cone in the deaf take.
+Both report zero claim violations.
 The viewer's link row switches between Jobs and the two takes; Jobs stays the default.
-See [timings, sampled mesh gaps and counter scope](docs/measurements.md#hosted-golf-recordings-14-december-2026).
+See [timings, sampled mesh gaps and counter scope](docs/measurements.md#hosted-golf-recordings-15-december-2026).
 
-[![The full golf flight from golfer to stepped-aside target at 4.800 seconds](docs/images/golf/fore-key.png)](https://thomasmilestgm.github.io/fore/?recording=fore)
+[![The target’s predicted ball trajectory cone just after strike at 3.550 seconds](docs/images/golf/fore-key.png)](https://thomasmilestgm.github.io/fore/?recording=fore)
 
-Dodge close-up at 4.800 s, with the target selected and Visual geometry. The yellow ball
-marker is enlarged for visibility; the measured mesh gap is 0.248 m. Models and renderer
+Dodge at 3.550 s in ground truth, showing the target’s predicted trajectory cone.
+The yellow ball marker is enlarged for visibility; the later closest sampled mesh
+gap is 0.253 m. Models and renderer
 are credited below.
 
 ## How it works
@@ -214,7 +217,9 @@ controllers across the two nodes. The golfer's attached club strikes a ball towa
 only positive clearance over a 40 ms portion grants movement, refreshed every 20 ms through
 local IPC v9. The joke has a real point: a fast object can share its trajectory model, and a
 robot can choose against its predicted arc while checking permission against conservative
-cones. Select target 22 and add `&arc=1` to show its conditional free-flight advisory. The yellow
+cones. The trajectory tube shows the held ball state’s predicted flight and growing
+radius through ground contact, in each listener’s view and in ground truth when
+the target holds one. The yellow
 ball halo is a visibility marker, not collision geometry. Run
 `cargo run --release --features bridge --example fore_proof` for 20 seeds of each take,
 including IPC deadlines, containment and all listening pairs. See the

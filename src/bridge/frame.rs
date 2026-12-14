@@ -142,7 +142,7 @@ pub struct View {
 pub struct Neighbor {
     /// Conditional free-flight advice, never a permission envelope.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub advisory_arc: Option<Vec<[f32; 3]>>,
+    pub trajectory_cone: Option<TrajectoryCone>,
     pub id: u32,
     pub seq: u32,
     pub bounded: bool,
@@ -258,5 +258,110 @@ mod tests {
         assert_eq!(millimetres(-0.5), Some(-500.));
         assert_eq!(millimetres(f64::INFINITY), None);
         assert_eq!(millimetres(f64::NAN), None);
+    }
+}
+
+/// Conditional flight, sampled from the held state's current age. Display only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrajectoryCone {
+    /// Seconds since the state sample, then world x/y/z and radius in metres.
+    pub samples: Vec<[f64; 5]>,
+    pub end: &'static str,
+}
+
+pub fn trajectory_cone(ball: crate::ballistic::Sample, age: f64) -> Option<TrajectoryCone> {
+    if ball.contact || !age.is_finite() || age < 0. {
+        return None;
+    }
+    // Like projected clearance, evaluate the conditional contact-free sphere. This
+    // visualization is not an extension of the sender's contact-free promise.
+    let flight = crate::ballistic::Sample {
+        free_until: f32::MAX,
+        ..ball
+    };
+    let round = |v: f64| (v * 1000.).round() / 1000.;
+    let mut samples = Vec::new();
+    for i in 0..=400 {
+        let mut t = age + f64::from(i) * 0.025;
+        let mut sphere = flight.sphere(t, t)?;
+        // An observation exactly at launch height is not the returning ground contact.
+        let launching = i == 0 && age == 0. && ball.velocity[2] > 0.;
+        if sphere.centre[2] <= crate::ballistic::RADIUS && !launching {
+            if i == 0 {
+                return None;
+            }
+            let mut lo = t - 0.025;
+            let mut hi = t;
+            for _ in 0..16 {
+                let mid = (lo + hi) / 2.;
+                if flight.sphere(mid, mid)?.centre[2] > crate::ballistic::RADIUS {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            t = hi;
+            sphere = flight.sphere(t, t)?;
+            samples.push([
+                round(t),
+                round(sphere.centre[0]),
+                round(sphere.centre[1]),
+                round(sphere.centre[2]),
+                round(sphere.radius),
+            ]);
+            return Some(TrajectoryCone {
+                samples,
+                end: "ground",
+            });
+        }
+        samples.push([
+            round(t),
+            round(sphere.centre[0]),
+            round(sphere.centre[1]),
+            round(sphere.centre[2]),
+            round(sphere.radius),
+        ]);
+    }
+    Some(TrajectoryCone {
+        samples,
+        end: "limit",
+    })
+}
+
+#[cfg(test)]
+mod trajectory_tests {
+    use super::*;
+
+    #[test]
+    fn trajectory_uses_aged_ballistic_spheres_and_reaches_ground() {
+        let ball = crate::ballistic::Sample {
+            position: [0., 0., 0.1],
+            velocity: [15., 0., 5.],
+            free_until: -0.,
+            contact: false,
+        };
+        let cone = trajectory_cone(ball, 0.1).unwrap();
+        assert_eq!(cone.end, "ground");
+        assert!(cone.samples.len() < 401);
+        let flight = crate::ballistic::Sample {
+            free_until: f32::MAX,
+            ..ball
+        };
+        for sample in &cone.samples[..cone.samples.len() - 1] {
+            let sphere = flight.sphere(sample[0], sample[0]).unwrap();
+            assert!((sample[1] - sphere.centre[0]).abs() <= 0.0005);
+            assert!((sample[4] - sphere.radius).abs() <= 0.0005);
+        }
+        assert_eq!(cone.samples[0][0], 0.1);
+        assert_eq!(cone.samples[1][0], 0.125);
+        assert_eq!(cone.samples.last().unwrap()[3], 0.021);
+        assert!(cone.samples.last().unwrap()[4] > cone.samples[0][4]);
+        assert!(trajectory_cone(crate::ballistic::Sample::resting([0.; 3]), 0.).is_none());
+        assert!(trajectory_cone(ball, 10.).is_none());
+        let launch = crate::ballistic::Sample {
+            position: [0., 0., crate::ballistic::RADIUS as f32],
+            ..ball
+        };
+        assert!(trajectory_cone(launch, 0.).unwrap().samples.len() > 2);
     }
 }
