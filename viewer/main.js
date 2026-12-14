@@ -372,9 +372,18 @@ canvas.addEventListener("pointerup", (event) => {
   const id = robotUnder(event);
   if (id !== null) select(id);
 }, true);
-canvas.addEventListener("pointermove", (event) => {
-  if (event.buttons === 0) canvas.classList.toggle("pick", robotUnder(event) !== null);
-});
+// Cinema picks every mesh under the pointer on each plain move (its face hover), which stalls the
+// page on robot meshes. Plain moves stop above the scene; drags still reach Cinema's controls.
+let hover = null;
+canvas.parentElement.addEventListener("pointermove", (event) => {
+  if (event.buttons !== 0 || !canvas.contains(event.target)) return;
+  event.stopImmediatePropagation();
+  if (hover === null) requestAnimationFrame(() => {
+    canvas.classList.toggle("pick", robotUnder(hover) !== null);
+    hover = null;
+  });
+  hover = event;
+}, true);
 
 let last = performance.now();
 let failed = false;
