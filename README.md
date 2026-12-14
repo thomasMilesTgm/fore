@@ -112,16 +112,22 @@ does. The two-arm layout remains available.
 
 The `jobs` demo circulates a 0.16 m parcel between elevated arms and a humanoid
 courier. Arm 2 knocks it from a 1.10 m platform into a 0.75 m collection tray;
-the humanoid picks it up and places it at the other cell's platform edge.
+the humanoid picks it up and places it at the other cell's platform edge. Arm 1
+reaches over that spot, stopping the incoming courier for 1.5–4 s before yielding
+aside. The courier places and steps back; arm 1's own clearance holds its pick
+until the courier moves clear.
 No crouching or hand-to-hand clearance exception is used. Try
 `scripts/viewer --simulate --layout jobs` on the host. Both `fored` and
 `fore-robot` use `--layout jobs`; `scripts/demo start jobs` supplies the full
 fleet configuration. Restart the whole fleet together for a fresh cargo sequence.
 
-`cargo run --example jobs_reach` verifies all contact waypoints by FK.
+`cargo test --release --features bridge --test jobs_environment` verifies the golf
+environment, robot waypoint clearances and parcel contacts.
+`cargo run --example jobs_reach` additionally checks the FK attachment points.
 `cargo run --release --features bridge --example jobs_proof` checks three full
-cycles, every hand-off, box continuity, complete pair coverage, no clearance
-stop longer than 15 s, and zero claim/belief violations.
+cycles under 75 s, each hand-over’s continuous humanoid stop and arm clearance
+hold, box continuity, complete pair coverage, no clearance stop longer than 15 s,
+and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 

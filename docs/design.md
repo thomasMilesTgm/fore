@@ -829,8 +829,9 @@ permission gates the path's progress. There is no dynamics or balancing simulati
 `jobs::base`, `pick`, `transfer`, `tray` and `stance` define the shared layout in
 metres. Arm bases are (-2.7, 0), (-1.7, 0), (1.7, 0), (2.7, 0); second arms face
 backwards. Each pair is 1 m apart. The courier uses an aisle at y = -1.6 and
-approaches each spot from the front, facing +Y. Aisle travel turns toward the
-next leg and reuses the existing walking leg gait while retaining the carrying
+turns in place in the aisle before approaching each spot from the front, facing
++Y. Turning and approach are separate job stages so the forearm does not sweep
+through the pick ledge. Aisle travel turns toward the next leg and reuses the existing walking leg gait while retaining the carrying
 arm pose. Gait joints settle at arrival before a hand-off. Its base height stays
 at 0.754 m.
 `cells::jobs` conservatively retains both subscriptions over the entire aisle and
@@ -840,15 +841,50 @@ bounds remain disjoint across cells, checked when constructing the fleet.
 
 ### Contact verification and mounting
 
-`cargo run --example jobs_reach` verifies every contact with `joints::Tree` FK and
-checks joint limits against the loaded URDFs. The tolerance is 0.001 m. The arm
+`src/environment.rs` builds the platforms, pick ledges, collection tables and parcel
+as golf B-rep parts, using the job spot functions, parcel size and mounting height.
+It uses the existing Cargo.toml DesignOnce revision, `9798e36b8a101e2a6dfa9b11adf74aa9f1098850`.
+Each platform has a 400 mm square gripper recess around a 120 mm square transfer
+support. The 60 mm wide pick cantilever keeps the parcel centre 15 mm behind its
+front edge while clearing the humanoid forearm. The collection tray is a 40 mm
+thick tabletop on a 100 mm square pedestal, leaving room for the feet. These
+features replace the old solid viewer boxes. The jobs-only PARK pose is upright:
+the former folded pose crossed the platform.
+
+`cargo test --release --features bridge --test jobs_environment -- --nocapture`
+queries the loaded robot collision CAD against these parts with `golf::clearance`.
+It verifies every scripted arm waypoint, including REACH and READY, against its
+own platform, ledge and tray,
+with a **20 mm** minimum; the measured minimum is **29.343565 mm**, between the
+right gripper finger and platform at transfer. The bolted base/platform interface
+is checked separately as contact within 0.1 mm. Its supplied STL is an open
+surface, so golf's placed bounds establish no penetration below the platform top
+beyond that tolerance; a volume Boolean is unavailable for that mounting mesh.
+A negative test verifies that the former PARK pose fails even after a clear pose
+has established the broad-phase rejection distance.
+
+Both humanoid stances and **every 10 ms control step of all three cycles** are
+checked against every fixture. This includes turns, walking gait, approaches,
+lifting, placement and retreat. The required margin is **5 mm**; the measured
+minimum is **9.344515 mm**, at the left distal arm and pick ledge. The full route
+check also runs as a host test in `examples/jobs_proof.rs`. CAD bounds reject far
+pairs; near pairs and reported minima use golf clearance queries in world space.
+No manually placed viewer bounds serve as contact evidence.
+
+The gripper/hand CAD meets the golf parcel at all ten contact waypoints (five per
+cell); measured surface gaps round to **0.000000000 m**, below the allowed 5 mm.
+All six resting parcel placements contact their support within **0.1 mm**, with
+horizontal opposing faces. The maximum measured resting gap is 0.000045 mm and
+intersection depth is 0.000034 mm, both below that tolerance.
+This is kinematic contact verification, not a grasp-force or stability simulation.
+
+`cargo run --example jobs_reach` remains a supplementary check of the job's FK
+attachment point and joint limits. Its tolerance is 0.001 m. The arm
 contact is `end_link`'s gripper origin; the humanoid contact is the distal tip
 (0.138, -0.005, 0.025) in `left_elbow_yaw_link`, from the model's hand segment.
 Both cells verify arm-1 pick, arm-1 transfer, arm-2 contact, humanoid tray pickup
 and humanoid platform placement. Parcel-centre heights are 0.83 m and 1.18 m.
-The fixed humanoid base cannot put any hand point below 0.529402 m; the tray
-surface is 0.220598 m above that bound. Actual reach is established by FK, not
-by that loose lower bound. The humanoid never crouches.
+The humanoid never crouches.
 
 `model::JOBS_PLATFORM_HEIGHT` is the single fixed mounting height. `JOBS_ARM`
 participates in the model hash; floor-mounted and elevated arm models cannot be
@@ -867,11 +903,21 @@ rate limiter. Prediction uses the same limiter. Every changed plan goes through
 the all-neighbour twin query before movement. Untrusted or unanswered queries
 hold motion. The production startup barrier remains enabled.
 
-An arm-1 watched-humanoid advisory triggers withdrawal after a 0.5-second near
-interval; it releases when the humanoid has withdrawn beyond 1.55 m. This chooses
-a target only; the ordinary clearance answer still gates every step. The
-humanoid reuses restart hysteresis at 0.15 m. Arm and humanoid clearance holds
-are visible during delivery, without a hand-to-hand exception to the margin.
+Arm 1 waits in a separate anticipatory REACH pose: its gripper origin is 52 mm
+beyond the pick centre toward the aisle and 140 mm above it. This puts the arm
+in the incoming carrier's way. A watched-humanoid advisory starts a two-second
+timer only inside 1.30 m of the arm base. The humanoid's own clearance stops it
+short of the placement stance before the timer expires. The arm then turns to
+READY, a sideways retreat that clears the spot; the humanoid's existing 0.15 m
+restart hysteresis releases its stop. Neither advisory proximity nor its timer
+authorizes movement: each changed target still needs the ordinary all-neighbour
+clearance answer, including the retreat itself.
+
+After hearing the humanoid's placement event, arm 1 requests PICK immediately,
+even if the watch still says near. Its own clearance then holds the pick while
+the humanoid steps away. It publishes HeldArm only on actual arrival at contact.
+The watch resets outside 1.30 m; arm 2 retains the upright PARK pose. No shared
+scheduler, imposed humanoid dwell, speed-cap change or margin exception is used.
 
 Only the holder or last depositor publishes the optional sequenced cargo event
 in its STATE. A receiver accepts a newer event only from its stated owner. Each
@@ -887,15 +933,21 @@ The [wire extension](wire.md#optional-box-event-32-bytes) keeps old non-cargo
 packets byte-for-byte unchanged. Phase 2 is now named `Tray`; its numeric value
 is unchanged. The bridge retains the newest valid owner cargo event from accepted
 ground truth and includes it in viewer frames. Published twins alone cannot move
-the displayed parcel. The hello message includes six optional static fixtures:
-two platforms, two platform-height pick extensions and two collection trays.
-Older layouts omit fixtures and cargo, preserving existing recording fixtures.
+the displayed parcel. The hello carries golf tessellations of six fixtures and an
+origin-centred parcel: `points` in metres and indexed `triangles`. Cinema's Three.js
+interop draws these meshes without reconstructing boxes or duplicating dimensions.
+The parcel group follows interpolated recorded cargo truth. The same CAD meshes
+remain visible when robot assemblies fall back to capsules because WASM is absent.
+Older `five` and `arms` layouts omit fixtures and cargo.
 
-**The parcel, platforms and trays are not robot claim geometry or cones.** Like
-the existing floor, fixtures are presentation geometry. Cargo motion does not
-change a robot's bounds, rate caps or clearance permission. Claim acceptance
-concerns robot movement, not simulated payload dynamics or environmental collision
-certification.
+**The parcel, platforms and trays are not robot claim geometry or cones.** Cargo
+motion does not change a robot's bounds, rate caps or clearance permission.
+Environment clearances are verified **offline by the host tests above, not at
+runtime**. The bridge constructs/tessellates CAD for display; neither controllers
+nor the claim checker query the environment. The claim remains robot-to-robot.
+Arm environment acceptance covers scripted waypoints; it does not certify the
+continuous swept arm trajectory or payload dynamics. Humanoid acceptance samples
+every control step rather than claiming continuous-time collision certification.
 
 ### Jobs host acceptance
 
@@ -907,7 +959,15 @@ After one second of discovery every expected directed pair must remain present
 with a view no older than 100 ms. Each pair must accumulate at least 100 views
 and 1,000 link checks. A negative test removes all views or one pair and verifies
 that acceptance fails. No robot may remain clearance-stopped longer than 15 s.
-Intentional idle job waiting is not a clearance stop.
+Intentional idle job waiting is not a clearance stop. Every cycle must finish
+within 75 s. Each of the six incoming hand-overs must contain exactly one
+continuous humanoid stop of 1.5–4 s before placement, attributed to its receiving
+arm. Short fragmented stops cannot be summed. The receiving arm must subsequently
+record at least 0.10 s at speed zero with H as its measured blocker, and cannot
+complete the pick until H has stepped back to y ≤ −1.30 m. The proof continues
+past the third A1 placement to verify that final pick too. Negative tests reject
+short, fragmented, excessive and wrong-neighbour stops, missing arm holds, and
+picks before H clears the spot.
 
 The proof reports every hand-off's cycle-relative time, each robot's total and
 longest speed-zero interval, the responsible neighbour (0 means startup), and
@@ -918,63 +978,81 @@ that does not complete in 600 simulated seconds also fails. These are sampled
 host-run results, not an assertion that every network schedule is deadlock-free.
 
 Seed 1, final host run (14 December 2026), with 20.208–31.000 ms bounded view
-ages: **PASS**, 2,757,568 link checks, zero claim/belief violations, zero invalid
-or unchecked samples. Every directed pair contributes 7,835 views; each
-arm-neighbour check contributes 156,680 link checks and each humanoid-neighbour
-check 376,032. No pair disappears after discovery. Maximum parcel displacement
-is 0.023849 m per tick, including the descent.
+ages: **PASS**, 3,188,416 link checks through the final A1 pick, zero claim/belief
+violations, zero invalid or unchecked samples. Every directed pair contributes
+9,059 views; checks against an arm contribute 181,160 link checks per pair and
+checks against H contribute 434,784. No pair disappears after discovery.
+Maximum parcel displacement is 0.023849 m per tick, including the descent.
 
 | Cycle | Duration (s) | Longest clearance stop (s) | Minimum arm–humanoid gap (m) | Claim / belief violations |
 |---|---:|---:|---:|---:|
-| 1 | 52.15 | 1.26 | 0.180658 | 0 / 0 |
-| 2 | 52.07 | 1.24 | 0.180253 | 0 / 0 |
-| 3 | 52.48 | 1.68 | 0.178924 | 0 / 0 |
+| 1 | 62.16 | 3.36 | 0.150916 | 0 / 0 |
+| 2 | 59.05 | 2.56 | 0.177767 | 0 / 0 |
+| 3 | 58.77 | 2.40 | 0.177876 | 0 / 0 |
+
+Every incoming delivery has its own report; the initial parcel already on A1's
+spot is not counted as a humanoid delivery. A1's completed pick falls just after
+the cycle boundary. Arm held time below counts only speed-zero answers naming H
+between placement and pick; it excludes motion time and the earlier approach hold.
+
+| Cycle | Receiving arm / H blocker | H longest continuous stop (s) | Arm held after placement (s) | Placement to pick (s) |
+|---|---|---:|---:|---:|
+| 1 | B1 (3) | 3.36 | 0.27 | 1.22 |
+| 1 | A1 (1) | 2.36 | 0.27 | 1.21 |
+| 2 | B1 (3) | 2.56 | 0.27 | 1.18 |
+| 2 | A1 (1) | 2.36 | 0.25 | 1.21 |
+| 3 | B1 (3) | 2.34 | 0.27 | 1.21 |
+| 3 | A1 (1) | 2.40 | 0.29 | 1.20 |
 
 Times below are seconds from each cycle's start. The initial parcel is already
 on A1's pick spot; a cycle ends when H places it back there.
 
 | Actual event | Cycle 1 | Cycle 2 | Cycle 3 |
 |---|---:|---:|---:|
-| A1 picks | 1.88 | 2.95 | 2.93 |
-| A1 places at A2 spot | 5.30 | 6.37 | 6.35 |
-| A2 contacts / knocks | 7.15 | 8.22 | 8.20 |
-| Parcel lands in A tray | 7.95 | 9.02 | 9.00 |
-| H picks from A tray | 12.92 | 12.88 | 12.84 |
-| H places at B1 spot | 24.94 | 24.74 | 25.13 |
-| B1 picks | 27.87 | 27.68 | 28.07 |
-| B1 places at B2 spot | 31.29 | 31.10 | 31.49 |
-| B2 contacts / knocks | 33.14 | 32.95 | 33.34 |
-| Parcel lands in B tray | 33.94 | 33.75 | 34.14 |
-| H picks from B tray | 37.78 | 37.61 | 38.07 |
-| H places at A1 spot | 52.15 | 52.07 | 52.48 |
+| A1 picks | 2.49 | 1.21 | 1.21 |
+| A1 places at A2 spot | 6.12 | 4.84 | 4.84 |
+| A2 contacts / knocks | 8.27 | 6.98 | 6.99 |
+| Parcel lands in A tray | 9.07 | 7.78 | 7.79 |
+| H picks from A tray | 15.43 | 13.01 | 13.01 |
+| H places at B1 spot | 30.86 | 27.54 | 27.23 |
+| B1 picks | 32.08 | 28.72 | 28.44 |
+| B1 places at B2 spot | 35.71 | 32.35 | 32.07 |
+| B2 contacts / knocks | 37.86 | 34.50 | 34.21 |
+| Parcel lands in B tray | 38.66 | 35.30 | 35.01 |
+| H picks from B tray | 43.89 | 40.54 | 40.37 |
+| H places at A1 spot | 62.16 | 59.05 | 58.77 |
 
 Speed-zero times below are total / longest continuous seconds. Startup accounts
-for 0.10 s per robot in cycle 1. Every other stop is B1 held by H or H held by B1;
-the remaining arms are permitted to move or intentionally waiting on their job.
+for 0.10 s per robot in cycle 1. Other stops are A1 or B1 held by H, or H held by
+the receiving arm. The remaining arms are permitted to move or waiting on their job.
 
 | Robot | Cycle 1 | Cycle 2 | Cycle 3 |
 |---|---:|---:|---:|
-| A1 (1) | 0.10 / 0.10 | 0.00 / 0.00 | 0.00 / 0.00 |
+| A1 (1) | 1.66 / 0.10 | 2.38 / 1.05 | 1.83 / 0.07 |
 | A2 (2) | 0.10 / 0.10 | 0.00 / 0.00 | 0.00 / 0.00 |
-| B1 (3) | 0.94 / 0.10 | 0.85 / 0.09 | 1.12 / 0.05 |
+| B1 (3) | 3.31 / 1.83 | 1.93 / 0.07 | 1.77 / 0.05 |
 | B2 (4) | 0.10 / 0.10 | 0.00 / 0.00 | 0.00 / 0.00 |
-| H (10) | 1.48 / 1.26 | 1.24 / 1.24 | 1.68 / 1.68 |
+| H (10) | 5.82 / 3.36 | 4.92 / 2.56 | 4.74 / 2.40 |
 
 | Geometry pair minimum (m) | Cycle 1 | Cycle 2 | Cycle 3 |
 |---|---:|---:|---:|
-| A1–H | 0.384737 | 0.386839 | 0.384737 |
+| A1–H | 0.181245 | 0.185091 | 0.185538 |
 | A2–H | 0.395284 | 0.395284 | 0.395284 |
-| B1–H | 0.180658 | 0.180253 | 0.178924 |
+| B1–H | 0.150916 | 0.177767 | 0.177876 |
 | B2–H | 0.395284 | 0.395284 | 0.395284 |
 
-Regression checks: the unchanged figure-eight proof completes all three laps
-with zero claim/belief violations and complete coverage. Host library/binary/
-integration tests, both proof negative tests, viewer unit tests and Clippy pass.
-The live-browser smoke check verifies five robots, six fixtures, correct heights,
-a visible parcel and no JavaScript exceptions. This checkout lacks the optional
-golf WASM binary, so that check renders the existing capsule fallback.
+Regression checks: the unchanged figure-eight proof completes three laps in
+67.84, 65.74 and 66.08 s, with 3,513,664 claim checks, zero claim/belief violations,
+zero invalid/unchecked samples and complete coverage. Host tests include the
+three-cycle environment route test and the negative coverage tests.
 
-QNX execution is left to the orchestrator. Release cross-build and target-check
-attempts were interrupted while processing the unchanged `golf_simulation_physics`
-dependency; they produced no compiler diagnostic and did not reach the fore
-binaries. This run therefore does not claim QNX build or runtime validation.
+The local Rust 1.99.1 / wasm32 build was attempted twice. The host's `9798e36`
+revision builds golf_js but predates its `Robot` export. The existing viewer script's
+`1edfa308` revision fails in `golf_bind/src/robot.rs`: `Vec<Vec<u8>>` is not in the
+JavaScript argument type table and `unsendable` is an unknown class option. No
+DesignOnce source or dependency pin was changed. The original viewer bindings
+are retained. The browser check uses capsule robots with the **actual golf
+fixture and parcel tessellations**, verifies platform recess triangles and heights,
+and checks that missing/blocked WASM leaves the environment and cargo visible.
+Screenshots show the parcel on its pick support, on the collection table, and
+carried across the aisle. No JavaScript exceptions occur in this fallback check.
