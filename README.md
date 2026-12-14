@@ -188,3 +188,12 @@ See [SETUP.md](SETUP.md) to run the network and viewer.
 
 Robot models are fetched, never committed; they retain their upstream licences.
 Fore is licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The golf-ball motion model is the start of a “fore!” demo: a fast object shares
+its trajectory model so another robot can plan against a predicted cone instead
+of a top-speed blob. It now includes a bounded passive-contact envelope, with a
+conservative fallback for club strikes and unknown contacts. The golfer/target
+scene and `fore`/`fore-deaf` launch layouts are not yet available: the current
+feasibility probe refuses every tested dodge. Run
+`cargo run --release --example fore_probe` for the measured candidates; see the
+[contact proof and limits](docs/design.md#passive-post-contact-extension-and-precision-repair).

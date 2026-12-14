@@ -463,3 +463,99 @@ Validation ran serially, with no simultaneous proof/build workload:
 Together the existing proofs made 7,544,105 requests with no missed deadlines.
 The IPC test additionally checks invalid counts, clocks, holds, waypoint order,
 nonfinite geometry, exact bytes, expected-peer readiness and real transport.
+
+## Passive contacts and precision review, 14 December 2026
+
+The precision regression supplied by the reviewer is copied into
+`tests/review_precision.rs`. Certified Golf clearance replaces the raw enclosure
+query; the cancellation reproduction now returns a negative bound (about
+−100,000 m), rather than the unsound +0.0713 m separation. That large uncertainty
+is appropriate to the pathological intermediate placements; it is not a claim
+that the real parts penetrate by that amount.
+
+The passive-contact model and its assumptions are proved beside round 1 in
+`docs/design.md`. Twenty deterministic seeds check containment through ground
+bounces, with 1,500 samples per seed and three age intervals per sample. All pass.
+A bridge test injects a 30 m/s contact impulse into a 1 m/s held sample, at 1 ms
+elapsed and with unchanged position: its cap check fails, so displacement slack
+cannot hide that energy gain. A second case checks a resting ball launched at
+1 m/s by an elastic wall moving at the humanoid’s permitted 0.5 m/s: cap
+compliance of the contacting body does not establish passivity. Resting samples
+keep the unknown-contact fallback.
+
+`examples/fore_probe.rs` is a feasibility probe, **not** a completed scene or
+acceptance proof. It checks the real humanoid geometry against the passive ball
+cone, with 60 continuous corridor segments, 25 ms startup hold, and 0.5 m/s lateral
+speed. Distances are 12, 14, 16.5 and 18 m; horizontal speeds are 10, 13, 16 and
+20 m/s; horizons are 0.75, 1, 1.25 and 1.5 s, retaining only horizons containing
+the nominal encounter. Vertical launch speed targets z=1 m at that encounter.
+The conservative contact time accounts for a 0.6 m target extent, possible
+0.5 m/s approach, ballistic error, and ground contact. The probe includes only
+the ball neighbour; adding a golfer cannot turn a refused candidate into a clear
+one. No geometry/estimator bound or controller cap is reduced.
+
+| Distance | Horizontal / vertical speed | Encounter | Horizon | Stay gap | Left/right gap |
+|---|---|---|---|---|---|
+| 16.5 m | 13 / 6.9719 m/s | 1.2692 s | 1.5 s | −8.9841 m | −8.8969 m |
+| 12 m | 16 / 4.9442 m/s | 0.7500 s | 0.75 s | −0.9018 m | −0.9079 m |
+
+The 16.5 m probe launches at 14.7515 m/s and 28.2048 degrees, with nominal ground
+contact at 1.4260 s. Its earliest possible contact is conservatively 1.1415 s.
+At 1.5 s the passive envelope has radius about 10.5963 m, compared with the
+old 60.0263 m fallback. The target's 25 ms hold leaves at most 0.7375 m of lateral
+travel. The new bound is substantially narrower but still does not certify this
+candidate. These are probe parameters, not an implemented swing or measured take.
+
+All 105 tested candidates are refused. These results demonstrate failure of these
+candidate certificates, not impossibility of every possible policy or tighter
+sound enclosure. The release probe's worst query was 0.477 ms. An initial
+unoptimized dev run hit the work deadline and returned `Untrusted`; it was not
+counted as a successful measurement.
+
+The requested golfer, attached club, actual chip/contact simulation, dodge/deaf
+control takes, topple rendering, `fore`/`fore-deaf` layouts and `fore_proof.rs`
+remain **unimplemented**. The existing v9 projected IPC implementation remains
+available. There are no completed scene parameters, all-pair coverage results or
+query-deadline acceptance results for those takes.
+
+| Seeds | Passive bounce containment | Fore dodge take | Fore deaf take |
+|---|---|---|---|
+| 0–19 | Passed individually | Not run; scene absent | Not run; scene absent |
+
+Do not interpret the bounce seeds or the candidate grid as the requested two-take
+20-seed acceptance proof.
+
+Validation is serial. Both all-target clippy configurations use `-D warnings`.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | Passed |
+| `cargo clippy --all-targets -- -D warnings` | Passed |
+| `cargo clippy --all-targets --features bridge -- -D warnings` | Passed |
+| `cargo test -- --test-threads=1` | 218 passed |
+| `cargo test --features bridge -- --test-threads=1` | 295 passed |
+| Release figure-eight proof | Normal take and stress seeds 1–5 passed; 1,200,860 requests, worst 1.905536 ms, no deadline misses |
+| Release jobs proof | Seeds 1–20 passed; 6,343,245 requests, worst 2.176163 ms, no deadline misses |
+| `npm test --prefix viewer` | 22 passed |
+| `python3 scripts/test-viewer-server.py` | 2 passed |
+| Final ballistic and copied precision tests, without bridge | 15 passed |
+| Final ballistic and copied precision tests, with bridge | 20 passed |
+| Requested `fore_proof` and two scene takes | Not run: not implemented |
+
+The existing proofs made 7,544,105 requests with zero cap/belief violations,
+zero deadline misses, and full required 12/12 pair coverage in every run. Final
+focused tests also exercise the signed-zero passive contract and moving-wall
+counterexample. Fmt and both clippy configurations were repeated after those edits.
+
+| Final focused query workload | Worst |
+|---|---|
+| In-process projection, 200 × 75 intervals, without bridge | 0.870220 ms |
+| In-process projection, 200 × 75 intervals, with bridge | 0.868370 ms |
+| IPC v9, 200 × 60 intervals × two neighbours, without bridge | 2.771447 ms |
+| IPC v9, same workload with bridge | 3.111163 ms |
+| Release passive-contact feasibility probe | 0.476714 ms |
+
+IPC times include FK reconstruction and transport. These measured requests all
+met the 5 ms deadline. They are API regression timings, not golf-scene acceptance
+timings. The figure-eight and jobs proof sources, existing launch layouts and
+viewer implementation remain unchanged.
