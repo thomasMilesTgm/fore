@@ -45,6 +45,7 @@ const FIXED_ANSWER: Answer = Answer::Measured {
     gap_m: 0.5,
     neighbour: 2,
     neighbour_age_ns: 3_000_000,
+    watched_pose: None,
 };
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Allowed delay after a timeout in `late`, including timer rounding and scheduling delay.
@@ -132,6 +133,7 @@ fn client(priority: i32, queries: usize) -> anyhow::Result<()> {
     let own = rt::current_priority();
     let mut client = Client::connect(NAME, QUERY_TIMEOUT)?;
     let request = Request {
+        watch: 0,
         model_id: [0; 32],
         sample_seq: 0,
         sampled_ns: 0,
@@ -176,6 +178,7 @@ fn late(timeout: Duration) -> anyhow::Result<()> {
     let mut client = Client::connect(NAME, timeout)?;
     let sent = Instant::now();
     let result = client.query(Request {
+        watch: 0,
         model_id: [0; 32],
         sample_seq: 0,
         sampled_ns: 0,

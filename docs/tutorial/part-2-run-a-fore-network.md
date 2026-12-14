@@ -11,9 +11,10 @@ You also need Python 3 and Git for the model downloader.
 
 **Validation:** on 13 December 2026, these steps ran on this project's two QNX 8.0 VMs.
 Each VM had four cores, and the host was idle. The run covered model checks, host and QNX builds,
-deployment, both layouts, delay, daemon restart, hand-over, recording, replay and shutdown.
+deployment, both layouts, delay, daemon restart, the figure eight, recording, replay and shutdown.
+Steps 5–8 were rerun on 14 December 2026 on the five-robot figure-eight layout.
 The models were already up to date. Delay used the same WebSocket message as the viewer slider:
-200 ms, then 0 ms; the recording used 150 ms. The markers below identify those commands.
+200 ms, then 0 ms in the earlier run; 150 ms, then 0 ms in the rerun. The markers below identify those actions.
 Timings, counters and addresses will differ on your machines. Output blocks are short excerpts.
 
 ## 1. Fetch the models and build
@@ -336,7 +337,7 @@ then sets the speed. The timeout line here still says `twin not answering`.
 The controller's reconnect loop is in
 [`src/bin/fore_robot.rs:132`](../../src/bin/fore_robot.rs#L132).
 
-## 5. Run five robots and watch hand-over
+## 5. Run five robots and watch the figure eight
 
 **Terminal B:**
 
@@ -360,19 +361,24 @@ started controller 2 (rebot-arm) on node1
 started controller 10 (rpo) on node1
 started controller 3 (rebot-arm) on node2
 started controller 4 (rebot-arm) on node2
+...
 == node1
-11206677 fored               50f RECEIVE        publish
-11272214 fored               50f RECEIVE        publish
-11337751 fored               50f RECEIVE        publish
-11395096 fore-robot          40f RECEIVE        1
-11436057 fore-robot          40f RECEIVE        1
-11477018 fore-robot          40f RECEIVE        1
+ 2785301 fored               50f RECEIVE        publish
+ 2973720 fore-robot          40f RECEIVE        1
+...
+/data/log/fored-1.log: fored: published 642 missed 0 send_failed 0 unpublishable 0 heard 1118 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 35 queries 2566 untrusted_plans 0 gap_m 1.257 hold_ms 0 set_delays 0 neighbours 2 [robot 2 age_us 19021 delay_us 41] [robot 10 age_us 13031 delay_us 35] joins 0 leaves 0 cells [0] unknown_model 0 ...
+/data/log/fored-10.log: fored: published 1088 missed 0 send_failed 0 unpublishable 0 heard 2175 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 55 queries 1088 untrusted_plans 0 gap_m 1.304 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 13080 delay_us 71] [robot 2 age_us 26063 delay_us 70] [robot 3 age_us 15863 delay_us 132] [robot 4 age_us 11827 delay_us 101] joins 1 leaves 0 cells [0, 1] unknown_model 0 ...
+/data/log/fored-2.log: fored: published 592 missed 0 send_failed 0 unpublishable 0 heard 1186 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 35 queries 2372 untrusted_plans 0 gap_m 1.297 hold_ms 0 set_delays 0 neighbours 2 [robot 1 age_us 11034 delay_us 34] [robot 10 age_us 18025 delay_us 35] joins 0 leaves 0 cells [0] unknown_model 0 ...
 == node2
- 8970261 fored               50f RECEIVE        publish
- 9035798 fored               50f RECEIVE        publish
- 9093143 fore-robot          40f RECEIVE        1
- 9134104 fore-robot          40f RECEIVE        1
-fore-bridge: 95 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 392810  cap certificate failed 0  unchecked 3 …
+ 2228245 fored               50f RECEIVE        publish
+ 2351127 fore-robot          40f RECEIVE        1
+...
+/data/log/fored-3.log: fored: published 494 missed 0 send_failed 0 unpublishable 0 heard 988 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 27 queries 1976 untrusted_plans 0 gap_m 3.421 hold_ms 0 set_delays 0 neighbours 2 [robot 4 age_us 14040 delay_us 50] [robot 10 age_us 22370 delay_us 128] joins 0 leaves 0 cells [1] unknown_model 0 ...
+/data/log/fored-4.log: fored: published 444 missed 0 send_failed 0 unpublishable 0 heard 1055 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 28 queries 1780 untrusted_plans 0 gap_m 4.246 hold_ms 0 set_delays 0 neighbours 2 [robot 3 age_us 7034 delay_us 48] [robot 10 age_us 11385 delay_us 124] joins 0 leaves 0 cells [1] unknown_model 0 ...
+...
+== /data/log/fore-robot-10.log
+fore-robot: startup released: expected neighbours have states and clock bounds
+fore-robot: seq 301 speed 1.00 slowest 0.00 Measured { gap_m: 0.94339645, neighbour: 2, neighbour_age_ns: 26105613, watched_pose: None } server priority 40 queries 100 unanswered 0 ...
 ```
 
 `start` stops the arms layout and clears its logs. Save any output you need first.
@@ -391,9 +397,16 @@ Each daemon now has a separate ping/control port, `7500 + id`, and a local joint
 `7600 + id`. Cell states still use multicast port 7400.
 The viewer should reach `5/5 robots live` and five views. Its counters continue from step 3.
 
-Select **humanoid-1**. Watch it walk between the two cells.
-Its membership overlaps during hand-over, so it can hear the next cell before leaving the old one.
-After a traverse, inspect its daemon log:
+Select **humanoid-1** and watch a full figure eight. It stays a member of both
+cells throughout: this run reports `joins 1 leaves 0 cells [0, 1]` and all four arm neighbours.
+Each arm reports `joins 0 leaves 0` and a single home cell: `[0]` for arm-a1 and arm-a2,
+`[1]` for arm-b1 and arm-b2.
+The arms hear only their own cell partner and the humanoid, never the other cell's arms.
+Watch how the humanoid and arms change speed as clearance changes along the route.
+The startup excerpt shows the humanoid at `speed 1.00` with `slowest 0.00`;
+it does not establish where along the route it held.
+
+After a lap, inspect its daemon log:
 
 **Terminal B:**
 
@@ -404,17 +417,17 @@ scripts/vm ssh node1 'tail -n 20 /data/log/fored-10.log'
 Example output (excerpts):
 
 ```text
-fored: published 1896 missed 0 send_failed 0 unpublishable 0 heard 4290 late 0 duplicates 1509 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 104 queries 2282 untrusted_plans 0 gap_m 0.491 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 24048 delay_us 41] [robot 2 age_us 28031 delay_us 43] [robot 3 age_us 21283 delay_us 124] [robot 4 age_us 10262 delay_us 124] joins 2 leaves 1 cells [0, 1] …
-fored: published 1980 missed 0 send_failed 0 unpublishable 0 heard 4476 late 0 duplicates 1579 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 108 queries 2382 untrusted_plans 0 gap_m 0.571 hold_ms 0 set_delays 0 neighbours 3 [robot 1 age_us 28026 delay_us 41] [robot 2 age_us 12041 delay_us 43] [robot 3 age_us 4453 delay_us 97] joins 2 leaves 2 cells [0] …
-fored: published 2235 missed 0 send_failed 0 unpublishable 0 heard 5231 late 0 duplicates 1586 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 129 queries 2884 untrusted_plans 0 gap_m 0.479 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 24031 delay_us 35] [robot 2 age_us 28028 delay_us 34] [robot 3 age_us 16501 delay_us 114] [robot 4 age_us 5433 delay_us 99] joins 3 leaves 2 cells [0, 1] …
+fored: published 6208 missed 0 send_failed 0 unpublishable 0 heard 12413 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 259 queries 6208 untrusted_plans 0 gap_m 2.366 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 11082 delay_us 47] [robot 2 age_us 24073 delay_us 43] [robot 3 age_us 16170 delay_us 135] [robot 4 age_us 12168 delay_us 141] joins 1 leaves 0 cells [0, 1] unknown_model 0 ...
+...
+fored: published 8116 missed 0 send_failed 0 unpublishable 0 heard 16228 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 335 queries 8116 untrusted_plans 0 gap_m 1.015 hold_ms 0 set_delays 0 neighbours 4 [robot 1 age_us 8092 delay_us 64] [robot 2 age_us 21094 delay_us 54] [robot 3 age_us 6602 delay_us 123] [robot 4 age_us 22584 delay_us 98] joins 1 leaves 0 cells [0, 1] unknown_model 0 ...
 ```
 
-Look for `cells [0, 1]` during overlap, then a single cell after departure.
-`joins` and `leaves` count subscription changes
-([`src/bin/fored.rs:992`](../../src/bin/fored.rs#L992)).
-Repeat the command as it walks; the exact times depend on clearance and scheduling.
+`joins` and `leaves` count subscription changes. Repeat the command during the route;
+after its first states are discovered, the humanoid's membership remains `[0, 1]`. LEAVE still exists in the protocol: a robot
+sends it when its reach and departure margin no longer intersect a cell. This figure-eight
+route never takes the humanoid beyond that departure threshold.
 
-[`Membership::update`](../../src/cells.rs#L91) selects cells from body reach, base speed and pose.
+[`Membership::update`](../../src/cells.rs#L99) selects cells from body reach, base speed and pose.
 The [publish loop](../../src/bin/fored.rs#L636) updates membership from the sampled state.
 [`Handover::publish`](../../src/bin/fored.rs#L157) joins before publishing to a new cell.
 It sends the same state sequence to every member cell and repeats a departure five times.
@@ -440,27 +453,34 @@ Example output (excerpts):
 ```text
 fore-bridge: listening on 172.31.1.1 for cells [0, 1], ground truth and views
 fore-bridge: viewers connect to ws://localhost:8125
-fore-bridge: 1 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 19660  cap certificate failed 0  unchecked 14 …
-fore-bridge: 48 s  1150 msg/s  5/5 robots live  5 views  0 viewers  checked 1074064  cap certificate failed 0  unchecked 14  worst margin 0.0002663434946521548 mm  invalid 0 belief certificate failed 0 uncertain 959 certified 1072769  dropped 0 cap passed 1073286 uncertain 778 unknown_model 0
+fore-bridge: 1 s  1049 msg/s  5/5 robots live  5 views  0 viewers  checked 17246  cap certificate failed 0  unchecked 13  worst margin 0.00026874178702485096 mm  invalid 0 belief certificate failed 0 uncertain 389 certified 16857  dropped 0 cap passed 16857 uncertain 389 unknown_model 0
 ```
 
 Expect `fore-bridge: viewers connect to ws://localhost:8125`, from
 [`src/bin/fore_bridge.rs:266`](../../src/bin/fore_bridge.rs#L266).
-Let the humanoid cross a cell boundary. In the live viewer, add delay to an arm, then clear it.
-This run used 150 ms.
+Let the humanoid complete a figure eight. In the live viewer, add 150 ms delay to **arm-a1**,
+then return it to 0 ms, as the action markers below show.
 The recorder hears those changed views too. This command replaces any previous file at that path.
 
 Press **Ctrl-C in Terminal B** and wait for the prompt. This finishes the gzip file
 ([`src/bin/fore_bridge.rs:331`](../../src/bin/fore_bridge.rs#L331)).
 Then press **Ctrl-C in Terminal A** to stop the live viewer and its bridge.
-The following final status belongs to that live bridge. Its counters differ from the recorder's.
-The recorder's last printed status above precedes its final saved frame.
+In the run shown, a script stopped the viewer's bridge directly, so its last line reads
+`viewer: fore-bridge stopped`; after Ctrl-C you see the viewer's own shutdown instead.
+The live bridge's final status has different counters from the recorder.
+The recorder's last printed status precedes its final saved frame.
 
 Example output (excerpts):
 
 ```text
+$ (viewer slider: arm-a1 delay 150 ms)
+$ (viewer slider: arm-a1 delay 0 ms)
+$ (Ctrl-C in terminal B)
+...
+fore-bridge: 68 s  1050 msg/s  5/5 robots live  5 views  0 viewers  checked 1196346  cap certificate failed 0  unchecked 13  worst margin 0.00012608392544777303 mm  invalid 0 belief certificate failed 0 uncertain 4746 certified 1191600  dropped 0 cap passed 1191701 uncertain 4645 unknown_model 0
 $ (Ctrl-C in terminal A)
-fore-bridge: 190 s  1100 msg/s  5/5 robots live  5 views  0 viewers  checked 2498968  cap certificate failed 0  unchecked 3 …
+...
+fore-bridge: 778 s  1050 msg/s  5/5 robots live  5 views  0 viewers  checked 13515268  cap certificate failed 0  unchecked 21  worst margin 0.00012596210382620487 mm  invalid 0 belief certificate failed 0 uncertain 47235 certified 13468033  dropped 0 cap passed 13469212 uncertain 46056 unknown_model 0
 viewer: fore-bridge stopped (its message is above)
 ```
 
@@ -474,7 +494,7 @@ scripts/viewer --replay target/tutorial-run.jsonl.gz
 Example output (excerpts):
 
 ```text
--rw-r--r-- 1 user user 2.3M Dec 13 15:15 target/tutorial-run.jsonl.gz
+-rw-r--r-- 1 user user 2.4M Dec 14 10:59 target/tutorial-run.jsonl.gz
 viewer: playing recorded run: target/tutorial-run.jsonl.gz
 viewer: open http://localhost:8123/?replay=replay.jsonl.gz
 viewer: Ctrl-C stops it
@@ -514,7 +534,8 @@ The terminal status also reports `invalid`, `dropped` and `unknown_model`
 These expose unusable input, queue loss and incompatible models. They are not successful checks.
 
 This recording had zero failed cap and belief certificates. It also had uncertain checks.
-The final saved metrics below include frames after the recorder's last terminal status.
+The final saved metrics below include frames after the recorder's last terminal status:
+`checked` rises from `1196346` to `1213066`. The saved frame has `leaves: 0`.
 A failed certificate does not prove geometry escaped: the displacement bound may be conservative.
 Checks cover sampled poses and only states named in received views. They do not prove continuous
 motion safe or cover a robot never heard. Read [the claim check](../design.md#the-claim-check)
@@ -526,22 +547,22 @@ Print the last frame's metrics from the recording:
 zcat target/tutorial-run.jsonl.gz | tail -n 1 | python3 -c 'import json, sys; [print(f"{k}: {v}") for k, v in sorted(json.load(sys.stdin)["metrics"].items())]'
 ```
 
-Example output:
+Example output (excerpts):
 
 ```text
-belief_passed: 1093965
-belief_uncertain: 959
+belief_passed: 1208227
+belief_uncertain: 4839
 belief_violations: 0
-cap_passed: 1094482
-cap_uncertain: 778
-checked: 1095260
+cap_passed: 1208351
+cap_uncertain: 4715
+checked: 1213066
 dropped: 0
 invalid: 0
-leaves: 20
-messages_per_s: 1150
-unchecked: 14
+leaves: 0
+messages_per_s: 1050
+unchecked: 13
 violations: 0
-worst_margin_mm: 0.0002663434946521548
+worst_margin_mm: 0.00012608392544777303
 ```
 
 ## 8. Stop everything
@@ -563,19 +584,24 @@ Example output (excerpts):
 stopped the robots on node1
 stopped the robots on node2
 == node1
-/data/log/fore-robot-1.log: fore-robot: seq 11566 speed 1.00 slowest 1.00 Measured { gap_m: 0.61179614, neighbour: 2, neighbour_age_ns: 14286161 } server priority 40 queries 100 unanswered 0 …
+/data/log/fore-robot-1.log: fore-robot: seq 83064 speed 0.12 slowest 0.06 Measured { gap_m: 0.062154394, neighbour: 2, neighbour_age_ns: 23311248, watched_pose: None } server priority 40 queries 100 unanswered 0 ...
+...
 == node2
-/data/log/fore-robot-3.log: fore-robot: seq 11359 speed 0.00 slowest 0.00 Measured { gap_m: -7.620869, neighbour: 10, neighbour_age_ns: 842981958 } server priority 40 queries 101 unanswered 0 …
-/data/log/fore-robot-4.log: fore-robot: seq 11263 speed 0.00 slowest 0.00 Measured { gap_m: -9.161258, neighbour: 10, neighbour_age_ns: 973454575 } server priority 40 queries 100 unanswered 0 …
+/data/log/fore-robot-3.log: fore-robot: seq 82768 speed 0.00 slowest 0.00 Measured { gap_m: -2.6859226, neighbour: 10, neighbour_age_ns: 397924539, watched_pose: None } server priority 40 queries 101 unanswered 0 ...
+/data/log/fore-robot-4.log: fore-robot: seq 82679 speed 0.00 slowest 0.00 Measured { gap_m: -3.6655002, neighbour: 10, neighbour_age_ns: 602134193, watched_pose: None } server priority 40 queries 101 unanswered 0 ...
+/data/log/fored-3.log: fored: published 41414 missed 0 send_failed 0 unpublishable 0 heard 82792 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 1662 queries 165654 untrusted_plans 0 gap_m -8.472 hold_ms 0 set_delays 0 neighbours 2 [robot 4 age_us 22124 delay_us 40] [robot 10 age_us 994101 delay_us 171] joins 0 leaves 0 cells [1] unknown_model 0 ...
+/data/log/fored-4.log: fored: published 41363 missed 0 send_failed 0 unpublishable 0 heard 82853 late 0 duplicates 0 backlog 0 table_full 0 restarts 0 rejected 0 dropped 0 pongs 1663 queries 165456 untrusted_plans 0 gap_m -8.471 hold_ms 0 set_delays 0 neighbours 2 [robot 3 age_us 10108 delay_us 78] [robot 10 age_us 1098291 delay_us 146] joins 0 leaves 0 cells [1] unknown_model 0 ...
 stopped node1
 stopped node2
 ```
 
 Expect `stopped the robots on node1` and `stopped the robots on node2`
 ([`scripts/demo:228`](../../scripts/demo#L228)).
-`status` should show no fore process rows. It still prints the old log tails; those are not
+`status` showed no fore process rows. It still prints the old log tails; those are not
 running processes. `stop` stops node1 first. While node2 was still running, node1's robots
-went silent. Their cones grew, so node2's arms stopped with large negative gap bounds.
+went silent. Their cones grew, so node2's arms held at `speed 0.00`, with controller
+gaps `-2.6859226` and `-3.6655002` m. Their daemon tails report `gap_m -8.472`
+and `gap_m -8.471`.
 This is the claim working: silence makes the known space larger. It does not prove a collision.
 `status` prints each log's last line even after stop. Finally expect `stopped node1` and `stopped node2`
 ([`scripts/vm:135`](../../scripts/vm#L135)).

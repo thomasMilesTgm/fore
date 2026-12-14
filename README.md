@@ -63,7 +63,7 @@ All figures below are observations, not worst-case bounds. Methods and condition
 
 | Evidence | Result |
 | --- | --- |
-| [Hosted recording](docs/measurements.md#hosted-golf-demo-recording-13-december-2026): five robots, two QNX VMs, 116.75 s | 2,598,978 link claim checks; zero certificate failures, 2,323 cap-uncertain checks and 24 unchecked samples. |
+| [Hosted recording](docs/measurements.md#hosted-figure-eight-recording-14-december-2026): five robots, two QNX VMs, figure eight, 155.4 s | 2,695,886 link claim checks; zero certificate failures, 8,286 cap-uncertain checks and 0 unchecked samples. The humanoid stops at cell A on every pass and never slows in cell B. |
 | [Scheduling under load](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026): 1 kHz loop, priority 50 | Mean absolute interval error 4.9 µs, p99 15.6 µs; at the load's priority, mean 6,614.9 µs. |
 | [Native messages and timeout](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026) | Priority-40 client served at 40; mean round trip 4.1 µs. A 5 ms timeout returned after 5.29 ms against a stalled server. |
 
@@ -98,6 +98,15 @@ scripts/viewer
 # When finished:
 scripts/demo stop
 ```
+
+The `five` demo sends the humanoid around a figure eight through both cells' arm gaps. Cell A's
+arms yield late, so the humanoid stops and then passes; cell B's arms tuck early so it passes at
+full speed. Each controller decides from its own twin's answers. Run `scripts/viewer --simulate`
+for the same controller demo on the host, without QNX. The host simulation releases motion
+after 100 ms; it does not use the production startup barrier. The humanoid joins both cells
+and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the humanoid.
+LEAVE is sent when a robot moves beyond a cell's departure threshold, which this route never
+does. The two-arm layout remains available.
 
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes

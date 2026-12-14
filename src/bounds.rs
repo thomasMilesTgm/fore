@@ -411,6 +411,10 @@ pub struct OwnedState {
 }
 
 impl OwnedState {
+    pub fn sampled_pose(&self) -> Option<Pose> {
+        self.sample.as_ref().map(|(pose, _)| *pose)
+    }
+
     fn borrow_owner(&self) -> &Arc<RobotModel> {
         self.geometry.borrow_owner()
     }

@@ -43,3 +43,7 @@ strip = true
 [[example]]
 name = "viewer_placements"
 required-features = ["bridge"]
+
+[[example]]
+name = "figure8_proof"
+required-features = ["bridge"]

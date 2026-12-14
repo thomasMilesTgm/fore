@@ -606,6 +606,31 @@ impl Snapshot {
         })
     }
 
+    /// Advisory gap to one robot; never substitutes for the all-neighbour motion answer.
+    pub fn watched_clearance(
+        &self,
+        own_robot: u32,
+        own: Option<&bounds::OwnedState>,
+        watch: u64,
+    ) -> Answer {
+        if watch == 0 {
+            return self.robot_clearance(own_robot, own);
+        }
+        let mut selected = self.clone();
+        selected
+            .seen
+            .retain(|seen| u64::from(seen.robot) + 1 == watch);
+        let mut answer = selected.robot_clearance(own_robot, own);
+        if let Answer::Measured { watched_pose, .. } = &mut answer {
+            *watched_pose = selected
+                .seen
+                .first()
+                .and_then(|seen| seen.geometry.as_deref())
+                .and_then(bounds::OwnedState::sampled_pose);
+        }
+        answer
+    }
+
     pub fn robot_clearance(&self, own_robot: u32, own: Option<&bounds::OwnedState>) -> Answer {
         if let Some(neighbour) = self.unlisted {
             return Answer::Untrusted { neighbour };
@@ -644,6 +669,7 @@ impl Snapshot {
                         gap_m,
                         neighbour,
                         neighbour_age_ns,
+                        watched_pose: None,
                     },
                 ),
         }
@@ -733,6 +759,37 @@ mod tests {
             );
         });
         table
+    }
+
+    #[test]
+    fn watched_query_selects_one_robot_without_changing_safety_query() {
+        let mut table = synchronised(&[OTHER, THIRD]);
+        table.state(received(OTHER, 1, ball(4., 0.25, 2.)));
+        table.state(received(THIRD, 1, ball(-8., 0.5, 0.)));
+        let snapshot = table.snapshot(PING_NS);
+        let own = ball(0., 0.5, 0.);
+        assert!(matches!(
+            snapshot.robot_clearance(OWN, Some(&own)),
+            Answer::Measured {
+                neighbour: OTHER,
+                ..
+            }
+        ));
+        assert!(matches!(
+            snapshot.watched_clearance(OWN, Some(&own), u64::from(THIRD) + 1),
+            Answer::Measured {
+                neighbour: THIRD,
+                ..
+            }
+        ));
+        assert_eq!(
+            snapshot.watched_clearance(OWN, Some(&own), u64::from(u32::MAX) + 1),
+            Answer::NoNeighbours
+        );
+        assert_eq!(
+            snapshot.watched_clearance(OWN, None, 11),
+            Answer::Untrusted { neighbour: OWN }
+        );
     }
 
     #[test]
@@ -1198,6 +1255,7 @@ mod tests {
                     .expect("gap"),
                 neighbour: OTHER,
                 neighbour_age_ns: AGE_NS,
+                watched_pose: None,
             }
         );
     }
@@ -1227,6 +1285,7 @@ mod tests {
                 gap_m: gap_after_3_ns,
                 neighbour: OTHER,
                 neighbour_age_ns: 3,
+                watched_pose: None,
             }
         );
     }

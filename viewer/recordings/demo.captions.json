@@ -1,46 +1,46 @@
 [
   {
     "t": 0,
-    "text": "Five robots in a recorded QNX run. Each owns its twin; no central coordinator."
+    "text": "Five robots on two QNX nodes, recorded. Each owns its twin; no central coordinator."
   },
   {
-    "t": 3,
-    "text": "Hand-over: the humanoid joins cell B while still sharing with cell A."
+    "t": 19.3,
+    "text": "Cell A’s arms are busy: the humanoid’s own clearance check stops it short of the gap."
   },
   {
-    "t": 6.65,
-    "text": "The humanoid crosses into B; both cells already hear it."
+    "t": 21.8,
+    "text": "The arms see it close and tuck away; its clearance opens and it walks through."
   },
   {
-    "t": 10.9,
-    "text": "Hand-over complete: the humanoid leaves A and keeps publishing in B."
+    "t": 30,
+    "text": "Select a robot to see its view: older news makes wider cones. Unheard robots are fog."
   },
   {
-    "t": 28,
-    "text": "Select a robot: older news makes wider cones. Unheard robots are fog."
-  },
-  {
-    "t": 41.75,
+    "t": 39.45,
     "text": "arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow."
   },
   {
-    "t": 55.6,
-    "text": "Delay is still on: arm-a1 holds older states as the humanoid joins both cells."
+    "t": 48.0,
+    "text": "Cell B’s arms yield early: they tuck before the humanoid arrives."
   },
   {
-    "t": 63.5,
-    "text": "The humanoid leaves A again. Its hand-over continues while delay is injected."
+    "t": 51.95,
+    "text": "The humanoid walks through cell B without slowing."
   },
   {
-    "t": 84.3,
+    "t": 72.95,
     "text": "Delay removed: arm-a1’s cones shrink as fresh states arrive."
   },
   {
-    "t": 98.8,
-    "text": "The humanoid crosses back into A; both cells already hear it."
+    "t": 85.65,
+    "text": "Lap two: the humanoid waits at cell A again until the arms make way."
   },
   {
-    "t": 113.25,
-    "text": "Zero certificate failures in 2,598,978 claim checks in this recording."
+    "t": 114.1,
+    "text": "Each robot decides from its own view; no message tells another to move."
+  },
+  {
+    "t": 144,
+    "text": "Zero certificate failures in 2,695,886 claim checks in this recording."
   }
 ]

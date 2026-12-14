@@ -60,12 +60,21 @@ pub struct World {
     /// One for each of the scene's robots, in their order.
     heard: Vec<Heard>,
     tally: Tally,
+    coverage: BTreeMap<(u32, u32), PairCoverage>,
     /// At most [`KEPT_VIOLATIONS`].
     violations: Vec<Violated>,
     rate: Rate,
     envelopes: [BTreeMap<(u32, u32), Envelope>; 2],
     interval_start_ns: [u64; 2],
     recording: bool,
+}
+
+/// Observed view entries and completed per-link claim checks for (observer, neighbour).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PairCoverage {
+    pub views: u64,
+    pub last_view_ns: u64,
+    pub checks: u64,
 }
 
 #[derive(Default)]
@@ -176,6 +185,7 @@ impl World {
             scene,
             start_ns,
             tally: Tally::default(),
+            coverage: BTreeMap::new(),
             envelopes: Default::default(),
             interval_start_ns: [start_ns; 2],
             recording,
@@ -185,6 +195,10 @@ impl World {
                 ..Rate::default()
             },
         }
+    }
+
+    pub fn coverage(&self) -> &BTreeMap<(u32, u32), PairCoverage> {
+        &self.coverage
     }
 
     pub fn unknown_model(&self) -> u64 {
@@ -235,6 +249,11 @@ impl World {
                 state,
             } => self.published(robot, seq, sent_ns, state, now_ns),
             Event::View { viewer, entries } => self.scene.robot_index(viewer).map(|index| {
+                for entry in &entries {
+                    let pair = self.coverage.entry((viewer, entry.robot)).or_default();
+                    pair.views += 1;
+                    pair.last_view_ns = now_ns;
+                }
                 self.heard[index].view = Some(Arrived {
                     at_ns: now_ns,
                     what: entries,
@@ -325,6 +344,7 @@ impl World {
                 self.tally.unchecked += 1;
                 return;
             };
+            self.coverage.entry((viewer, robot)).or_default().checks += margins.len() as u64;
             margins
                 .into_iter()
                 .enumerate()
