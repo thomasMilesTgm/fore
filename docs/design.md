@@ -663,6 +663,23 @@ machine only. On connecting, a client is sent one hello, then one frame 20 times
   `delay_ms` is null before the first ping. `gap_mm` remains the instantaneous golf lower
   separation bound between the viewer's latest state and its currently held neighbour cone,
   nonpositive when separation cannot be certified, null where unknown.
+- `neighbors[].trajectory_cone` is optional display-only conditional flight for
+  every viewer holding an airborne ballistic neighbour, not only target 22.
+  `samples` are `[age_s,x,y,z,radius]`, rounded to 0.001, every 25 ms from the
+  held state's current age through nominal ground contact. The last step is
+  shortened to contact; `end` is `ground`, or `limit` at the 401-sample / 10 s cap.
+  The bridge uses the same contact-free `Sample::sphere(t,t)` as projected
+  clearance: drag-bounded centre and radius r + σp + σv·t + a_res·t²/2 plus
+  integration error. This is conditional advice, not a certified extension of
+  the published contact-free interval. It stops at contact: the passive bound
+  may already apply before nominal landing, so a small landing disc would be
+  misleading. Existing recordings can omit the field.
+  The viewer lofts one translucent mesh per received prediction, reuses it on
+  animation frames, and disables its raycast. Colour uses sample age plus
+  prediction time on the existing age scale; the instantaneous cone stays
+  separate. Each robot sees its own held prediction. Golf ground truth displays
+  the target's labelled prediction, with no golfer fallback in the deaf take.
+
 - `metrics`: `checked` counts cap link checks; `violations` counts failed mesh containment
   displacement certificates. There is no centre-line counter in new frames. `unchecked` counts
   missing held states or truth predating them. `worst_margin_mm` is the smallest moving-link

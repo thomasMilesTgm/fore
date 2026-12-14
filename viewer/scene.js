@@ -1,6 +1,7 @@
 // The stage: renderer, camera, lights, floor and cell outlines.
 
 import * as THREE from "three";
+import { Trajectory } from "./trajectory.js";
 import { cinema } from "./runtime.js";
 
 const FLOOR = 0x0f1512;
@@ -95,8 +96,7 @@ export function createStage() {
   cinema.camera.filmOffset = 0;
 
   const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
-  const arc = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf3d36b, transparent: true, opacity: 0.35 }));
-  world.add(arc);
+  const trajectory = new Trajectory(world);
   const trail = new THREE.Line(new THREE.BufferGeometry(),
     new THREE.LineBasicMaterial({ color: 0xffff55, fog: false }));
   trail.name = "ball-trail";
@@ -135,13 +135,7 @@ export function createStage() {
     },
 
     // Install the golf meshes supplied by this recording or live hello.
-    setAdvisoryArc(points) {
-      arc.visible = Boolean(points?.length);
-      if (arc.visible) {
-        arc.geometry.dispose();
-        arc.geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
-      }
-    },
+    trajectory,
     setBallTrail(points) {
       trail.visible = points.length > 1;
       trail.geometry.dispose();

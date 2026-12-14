@@ -700,27 +700,12 @@ impl World {
                     .and_then(|(own, held)| own.geometry.gap(&held.geometry, age));
                 let envelope = envelopes.get(&(viewer.id, entry.robot));
                 let envelope_age = envelope.map_or(age_ns, |envelope| envelope.age_ns);
-                let advisory_arc = if viewer.id == 22 && bounded {
-                    held.and_then(|held| held.geometry.ballistic)
-                        .filter(|ball| !ball.contact)
-                        .map(|ball| {
-                            (0..=60)
-                                .filter_map(|i| {
-                                    crate::ballistic::flight(
-                                        ball.position.map(f64::from),
-                                        ball.velocity.map(f64::from),
-                                        i as f64 * 0.025,
-                                    )
-                                    .map(|(p, _, _)| p.map(|v| v as f32))
-                                })
-                                .take_while(|p| p[2] >= 0.)
-                                .collect()
-                        })
-                } else {
-                    None
-                };
+                let trajectory_cone = held
+                    .filter(|_| bounded)
+                    .and_then(|held| held.geometry.ballistic)
+                    .and_then(|ball| frame::trajectory_cone(ball, f64::from(age)));
                 Some(frame::Neighbor {
-                    advisory_arc,
+                    trajectory_cone,
                     id: entry.robot,
                     seq: entry.seq,
                     bounded: envelope_age <= MAX_BOUNDED_AGE_NS,

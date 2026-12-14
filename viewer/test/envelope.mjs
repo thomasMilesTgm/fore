@@ -30,3 +30,21 @@ test('recording reader accepts both age formats and rejects invalid envelope age
     assert.equal(wellFormed(frame), false);
   }
 });
+
+test('optional trajectory samples survive replay; malformed and oversized tubes are rejected', () => {
+  const frame = structuredClone(fixture.frame);
+  const neighbor = frame.views[0].neighbors[0];
+  const cone = { samples: [[0.02, 0, 0, 1, 0.03], [0.045, 1, 0, 2, 0.04]], end: 'ground' };
+  neighbor.trajectory_cone = cone;
+  assert.equal(wellFormed(frame), true);
+  const text = JSON.stringify({ hello: fixture.hello }) + '\n' + JSON.stringify(frame);
+  assert.deepEqual(parseRecording(text).frames[0].views[0].neighbors[0].trajectory_cone, cone);
+  for (const invalid of [null, { ...cone, end: 'unknown' },
+    { ...cone, samples: Array(402).fill(cone.samples[0]) },
+    { ...cone, samples: [[0, 0, 0, 0, -1]] }]) {
+    neighbor.trajectory_cone = invalid;
+    assert.equal(wellFormed(frame), false);
+  }
+  delete neighbor.trajectory_cone;
+  assert.equal(wellFormed(frame), true);
+});
