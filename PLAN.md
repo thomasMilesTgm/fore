@@ -138,6 +138,9 @@ Each one ends with something that runs, committed.
 - [x] Tutorial Parts 1 and 2 published (PRs #11 and #13). Every QNX step in both was run on the
   VMs on 13 Dec.
 - [x] Pages workflow on Node 24 actions, pinned by SHA (PR #12).
+- [x] Figure-eight demo (PRs #15, #16): the humanoid walks between each cell's arms. In cell A it
+  stops until the arms tuck; in cell B the arms tuck early and it never slows. Arms hear only their
+  own cell. Re-recorded on QNX: 155.4 s, 0 certificate failures in 2,695,886 claim checks.
 - [x] Devpost text, video script and recording checklist drafted for Tom's review.
 - [ ] Tom: record, edit and upload the video (public YouTube, under three minutes).
 - [ ] Tom: decide the open-source entry, eligibility and form questions; paste the text; submit.
