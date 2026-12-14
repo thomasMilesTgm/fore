@@ -509,6 +509,20 @@ pub struct OwnedState {
 }
 
 impl OwnedState {
+    pub(crate) fn conditional_ball(&self, ball: crate::ballistic::Sample) -> Option<Self> {
+        self.ballistic?;
+        let p = ball.position.map(|v| f64::from(v) * MM_PER_METRE);
+        let base = Location::translation(p[0], p[1], p[2]).ok()?;
+        Some(Self {
+            ballistic: Some(ball),
+            geometry: GeometryState::try_new(self.borrow_owner().clone(), |model| {
+                model.robot.state(&[], base)
+            })
+            .ok()?,
+            sample: self.sample.clone(),
+        })
+    }
+
     /// Golf link placements in millimetres, for offline CAD queries.
     pub fn placements(&self) -> Result<&[Location], TwinError> {
         Ok(self.borrow_dependent().placements()?)
@@ -1590,20 +1604,34 @@ impl OwnedState {
         let Some(ball) = other.ballistic else {
             return self.gap_f64(other, joints::f32_at_least(hi));
         };
+        self.projected_ball_gap(ball, other, lo, hi, 0.)
+    }
+
+    pub(crate) fn projected_ball_gap(
+        &self,
+        ball: crate::ballistic::Sample,
+        other: &Self,
+        lo: f64,
+        hi: f64,
+        own_age: f64,
+    ) -> Option<f64> {
         let sphere = ball.sphere(lo, hi)?;
         // Use Golf's certified query: raw enclosures omit accumulated FK uncertainty.
         let p = sphere.centre.map(|v| v * MM_PER_METRE);
         let base = Location::translation(p[0], p[1], p[2]).ok()?;
         let model = other.borrow_owner();
         let at = model.robot.state(&[], base).ok()?;
-        let zero = [0.; MAX_BOUND_CAPSULES];
+        let mut own_growth = [0.; MAX_BOUND_CAPSULES];
+        for (out, speed) in own_growth.iter_mut().zip(&self.borrow_owner().speeds) {
+            *out = (*speed * own_age).next_up();
+        }
         // Golf already encloses the nominal body; grow it by the reachability uncertainty.
         let growth =
             [((sphere.radius - crate::ballistic::RADIUS).next_up() * MM_PER_METRE).next_up()];
         let bound = self
             .borrow_dependent()
             .clearance(
-                &zero[..self.borrow_owner().robot.links().len()],
+                &own_growth[..self.borrow_owner().robot.links().len()],
                 &at,
                 &growth,
             )

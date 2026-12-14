@@ -24,6 +24,39 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
+// Independent fine-step RK4 truth; does not call the production bounded integrator.
+fn truth_step(p: &mut [f64; 3], v: &mut [f64; 3], residual: [f64; 3], dt: f64) {
+    let rhs = |v: [f64; 3]| {
+        let speed = v[0].hypot(v[1]).hypot(v[2]);
+        std::array::from_fn::<_, 3, _>(|i| GRAVITY[i] - DRAG_K * speed * v[i] + residual[i])
+    };
+    let a = rhs(*v);
+    let vb = std::array::from_fn(|i| v[i] + dt * a[i] / 2.);
+    let b = rhs(vb);
+    let vc = std::array::from_fn(|i| v[i] + dt * b[i] / 2.);
+    let c = rhs(vc);
+    let vd = std::array::from_fn(|i| v[i] + dt * c[i]);
+    let d = rhs(vd);
+    for i in 0..3 {
+        p[i] += dt * (v[i] + 2. * vb[i] + 2. * vc[i] + vd[i]) / 6.;
+        v[i] += dt * (a[i] + 2. * b[i] + 2. * c[i] + d[i]) / 6.;
+    }
+}
+#[cfg(feature = "bridge")]
+fn truth_at(ball: Sample, t: f64, residual: [f64; 3]) -> Sample {
+    let mut p = ball.position.map(f64::from);
+    let mut v = ball.velocity.map(f64::from);
+    let steps = (t / 0.001).ceil() as usize;
+    for _ in 0..steps {
+        truth_step(&mut p, &mut v, residual, t / steps as f64);
+    }
+    Sample {
+        position: p.map(|x| x as f32),
+        velocity: v.map(|x| x as f32),
+        ..ball
+    }
+}
+
 #[test]
 fn analytic_containment_random_acceleration_histories_and_uncertain_ages() {
     let mut seed = 7_u64;
@@ -44,10 +77,7 @@ fn analytic_containment_random_acceleration_histories_and_uncertain_ages() {
         let mut v: [f64; 3] = std::array::from_fn(|i| f64::from(ball.velocity[i]) + dv[i]);
         for k in 1..=150 {
             let a = direction().map(|x| x * A_MAX);
-            for i in 0..3 {
-                p[i] += v[i] * 0.01 + (GRAVITY[i] + a[i]) * 0.00005;
-                v[i] += (GRAVITY[i] + a[i]) * 0.01;
-            }
+            truth_step(&mut p, &mut v, a, 0.01);
             let t = k as f64 * 0.01;
             for (lo, hi) in [(t, t), (0., t + 0.02), ((t - 0.01).max(0.), t + 0.02)] {
                 let s = ball
@@ -65,8 +95,8 @@ fn wire_v3_exact_bytes_and_refusals() {
     assert_eq!(
         shape.id(),
         [
-            133, 16, 42, 182, 25, 138, 229, 218, 34, 244, 253, 47, 3, 153, 204, 22, 241, 84, 183,
-            107, 78, 85, 10, 57, 182, 95, 218, 60, 124, 42, 137, 129
+            0, 238, 162, 109, 58, 180, 88, 248, 71, 142, 56, 173, 82, 111, 184, 176, 100, 38, 69,
+            142, 113, 90, 129, 41, 169, 116, 68, 210, 28, 121, 90, 210
         ]
     );
     let ball = Sample {
@@ -248,15 +278,8 @@ fn bridge_catches_extra_unmodelled_acceleration() {
     let held = shape
         .positioned_state(&ball.state(&shape, 0))
         .expect("valid ballistic test fixture or operation");
-    for acceleration in [0., 0.25, 5.] {
-        let t = 0.5;
-        let position = std::array::from_fn(|i| {
-            (f64::from(ball.position[i])
-                + f64::from(ball.velocity[i]) * t
-                + (GRAVITY[i] + if i == 1 { acceleration } else { 0. }) * t * t / 2.)
-                as f32
-        });
-        let truth = Sample { position, ..ball };
+    for acceleration in [0., 0.1, 1.] {
+        let truth = truth_at(ball, 0.5, [0., acceleration, 0.]);
         let truth = shape
             .positioned_state(&truth.state(&shape, 0))
             .expect("valid ballistic test fixture or operation");
@@ -319,16 +342,12 @@ fn world_uses_receiver_cones_and_records_motion_model_failure() {
             },
             500_000_000,
         );
-        let position = std::array::from_fn(|i| {
-            (f64::from(ball.position[i])
-                + f64::from(ball.velocity[i]) * 0.5
-                + (GRAVITY[i] + if i == 1 { acceleration } else { 0. }) * 0.125) as f32
-        });
+        let truth = truth_at(ball, 0.5, [0., acceleration, 0.]);
         world.apply(
             Event::Truth {
                 robot: 42,
                 sent_ns: 500_000_000,
-                state: Sample { position, ..ball }.state(&shape, 0),
+                state: truth.state(&shape, 0),
             },
             500_000_000,
         );
@@ -417,67 +436,33 @@ fn ballistic_geometry_cannot_be_relabelled_as_a_larger_sphere() {
 
 #[cfg(feature = "bridge")]
 #[test]
-fn golf_physics_truth_is_contained_and_excess_acceleration_fails() {
-    use golf::modelling_api::Location;
-    use golf_simulation::physics::Body as PhysicsBody;
-    use golf_simulation::physics::Settings;
-    use golf_simulation::physics::Simulation;
-    let shape = shape().expect("embedded ball geometry");
-    let part = shape
-        .collision_parts()
-        .into_iter()
-        .next()
-        .expect("valid ballistic test fixture or operation")
-        .1
-        .into_iter()
-        .next()
-        .expect("valid ballistic test fixture or operation");
-    let ball = Sample {
-        position: [0., 0., 10.],
-        velocity: [0.; 3],
-        free_until: 2.,
-        contact: false,
-    };
-    let held = shape
-        .positioned_state(&ball.state(&shape, 0))
-        .expect("valid ballistic test fixture or operation");
-    for extra in [0.25, 5.] {
-        let mut sim = Simulation::new(Settings {
-            gravity_mm_s2: [extra * 1000., 0., GRAVITY[2] * 1000.],
-            ..Settings::default()
-        })
-        .expect("valid ballistic test fixture or operation");
-        sim.add_part(
-            "ball",
-            &part,
-            PhysicsBody::Dynamic { mass_kg: 0.046 },
-            Location::translation(0., 0., 10000.)
-                .expect("valid ballistic test fixture or operation"),
-        )
-        .expect("valid ballistic test fixture or operation");
-        let report = sim
-            .run_for(1.5)
-            .expect("valid ballistic test fixture or operation");
-        let mut failed = false;
-        for frame in report.frames {
-            let p = frame.parts[0].location.position();
-            let sample = Sample {
-                position: [p.x as f32 / 1000., p.y as f32 / 1000., p.z as f32 / 1000.],
-                ..ball
-            };
-            let truth = shape
-                .positioned_state(&sample.state(&shape, 0))
-                .expect("valid ballistic test fixture or operation");
-            let claims = truth
-                .claim(
-                    &held,
-                    (frame.time_seconds * 1e9).round() as u64,
-                    frame.time_seconds as f32,
-                )
-                .expect("valid ballistic test fixture or operation");
-            failed |= claims[0].cap.1.metres < 0.;
+fn independent_drag_truth_is_contained_and_excess_residual_fails() {
+    let shape = shape().expect("ball");
+    for seed in 0..20 {
+        let ball = Sample {
+            position: [0., 0., 10.],
+            velocity: [13., 0., 7. + seed as f32 * 0.01],
+            free_until: 2.,
+            contact: false,
+        };
+        let held = shape
+            .positioned_state(&ball.state(&shape, 0))
+            .expect("held");
+        for extra in [0.1, 1.] {
+            let mut failed = false;
+            for k in 1..=150 {
+                let t = k as f64 * 0.01;
+                let actual = truth_at(ball, t, [0., extra, 0.]);
+                let truth = shape
+                    .positioned_state(&actual.state(&shape, 0))
+                    .expect("truth");
+                let claims = truth
+                    .claim(&held, (t * 1e9).round() as u64, t as f32)
+                    .expect("claims");
+                failed |= claims[0].cap.1.metres < 0.;
+            }
+            assert_eq!(failed, extra > A_MAX, "seed={seed} residual={extra}");
         }
-        assert_eq!(failed, extra > A_MAX);
     }
 }
 
@@ -813,11 +798,7 @@ fn passive_ground_bounces_remain_contained_over_twenty_seeds() {
         let mut contacts = 0;
         for k in 1..=1500 {
             let dt = 0.001;
-            let acceleration = [-0.1, 0., GRAVITY[2]];
-            for i in 0..3 {
-                p[i] += v[i] * dt + acceleration[i] * dt * dt / 2.;
-                v[i] += acceleration[i] * dt;
-            }
+            truth_step(&mut p, &mut v, [-0.1, 0., 0.], dt);
             if p[2] < RADIUS {
                 p[2] = RADIUS;
                 v[2] = v[2].abs() * (0.4 + seed as f64 * 0.01);
@@ -918,9 +899,169 @@ fn passive_zero_duration_is_distinct_from_unknown_contact_expiry() {
         .expect("passive contract");
     assert_ne!(unknown, passive);
     assert!(
+        passive.sphere(100., 100.).is_some(),
+        "old passive envelopes need no long flight integration"
+    );
+    assert!(
         unknown
             .with_passive_contacts_after(-0.)
             .expect("signed zero duration")
             .passive_contacts()
     );
+}
+
+#[test]
+fn bounded_drag_integration_contains_independent_solution() {
+    for speed in [0., 14., 39.] {
+        let ball = Sample {
+            position: [1., 2., 10.],
+            velocity: [speed, 0., 0.],
+            free_until: 3.,
+            contact: false,
+        };
+        for t in [0., 0.0099, 0.0101, 0.5, 1.5, 3.] {
+            let (p, _, error) = flight(
+                ball.position.map(f64::from),
+                ball.velocity.map(f64::from),
+                t,
+            )
+            .expect("integration");
+            let mut exact = ball.position.map(f64::from);
+            let mut v = ball.velocity.map(f64::from);
+            let steps = (t / 0.0001_f64).ceil().max(1.) as usize;
+            for _ in 0..steps {
+                truth_step(&mut exact, &mut v, [0.; 3], t / steps as f64);
+            }
+            assert!(
+                distance(exact, p) <= error,
+                "speed={speed} t={t} error={error}"
+            );
+        }
+    }
+    assert!(flight([0.; 3], [0.; 3], 100.).is_none());
+}
+
+#[test]
+fn two_moving_impacts_disprove_one_additive_speed_allowance() {
+    let u = 0.5_f64;
+    let first = 2. * -u - 10.;
+    let second = 2. * u - first;
+    let proposed = 10. + (9.80665 + A_MAX) * 0.002 + 2. * u;
+    assert_eq!(second, 12.);
+    assert!(second > proposed);
+}
+
+#[test]
+fn receiver_exclusion_keeps_ground_other_bodies_history_and_unknown_contacts() {
+    let own = human();
+    let poses = (0..=20)
+        .map(|i| TimedPose {
+            offset_ns: i * 37_500_000,
+            geometry: &own,
+        })
+        .collect::<Vec<_>>();
+    let ball = sample(4.)
+        .with_passive_contacts_after(0.1)
+        .expect("passive");
+    let snap = snapshot(ball);
+    let mut work = ProjectedWork::default();
+    assert!(gap(snap.projected_clearance(10, &poses, &mut work)) < 0.);
+    assert!(gap(snap.projected_clearance_above_ground(10, &poses, -100., &mut work)) > 0.);
+    assert!(work.queries <= fore::twin::PROJECTED_MAX_QUERIES);
+    // Query must not mutate the held belief, even after a successful conditional proof.
+    assert!(gap(snap.projected_clearance(10, &poses, &mut work)) < 0.);
+    assert!(gap(snap.projected_clearance_above_ground(10, &poses, 2., &mut work)) < 0.);
+    let mut expired = snap.clone();
+    expired.seen[0].age_ns = Some(200_000_000);
+    assert!(gap(expired.projected_clearance_above_ground(10, &poses, -100., &mut work)) < 0.);
+    let unknown = snapshot(Sample {
+        free_until: 0.1,
+        ..ball
+    });
+    assert!(gap(unknown.projected_clearance_above_ground(10, &poses, -100., &mut work)) < 0.);
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .expect("human");
+    let body = shape
+        .positioned(
+            Pose {
+                x: -8.,
+                y: 4.,
+                yaw: 0.,
+            },
+            &vec![0.; shape.tree().joint_count()],
+        )
+        .expect("other body");
+    let mut obstructed = snap;
+    obstructed.seen.push(Seen {
+        robot: 20,
+        seq: 1,
+        state: Some(1),
+        age_ns: Some(0),
+        delay_ns: Some(0),
+        geometry: Some(Arc::new(body)),
+    });
+    assert!(gap(obstructed.projected_clearance_above_ground(10, &poses, -100., &mut work)) < 0.);
+}
+
+#[test]
+fn receiver_exclusion_shares_budget_with_clearance_and_refuses_unknown_environment() {
+    let own = human();
+    let poses = (0..=60)
+        .map(|i| TimedPose {
+            offset_ns: i * 12_500_000,
+            geometry: &own,
+        })
+        .collect::<Vec<_>>();
+    let ball = sample(4.)
+        .with_passive_contacts_after(0.1)
+        .expect("passive");
+    let mut snap = snapshot(ball);
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .expect("human");
+    let body = shape
+        .positioned(
+            Pose {
+                x: 100.,
+                y: 0.,
+                yaw: 0.,
+            },
+            &vec![0.; shape.tree().joint_count()],
+        )
+        .expect("distant body");
+    snap.seen.push(Seen {
+        robot: 20,
+        seq: 1,
+        state: Some(1),
+        age_ns: Some(0),
+        delay_ns: Some(0),
+        geometry: Some(Arc::new(body)),
+    });
+    let mut work = ProjectedWork::default();
+    assert!(matches!(
+        snap.projected_clearance_above_ground(10, &poses, -100., &mut work),
+        Answer::Untrusted { .. }
+    ));
+    assert!(work.exhausted);
+    assert_eq!(work.queries, fore::twin::PROJECTED_MAX_QUERIES);
+    assert!(work.elapsed > std::time::Duration::ZERO);
+    for bad in 0..3 {
+        let mut unknown = snap.clone();
+        let ground = if bad == 0 { f64::NAN } else { -100. };
+        if bad == 1 {
+            unknown.unlisted = Some(99);
+        }
+        if bad == 2 {
+            unknown.seen[1].age_ns = None;
+        }
+        assert!(matches!(
+            unknown.projected_clearance_above_ground(10, &poses, ground, &mut work),
+            Answer::Untrusted { .. }
+        ));
+    }
 }

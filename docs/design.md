@@ -1506,29 +1506,21 @@ selects a second motion model. `ballistic::shape()` builds a golf_simulation rob
 embedded sphere URDF: diameter 42.67 mm, no joints, world position supplied in three dimensions.
 There is no golfer, swing, dodge policy or golf scene in this round.
 
-For a sample `(p0,v0)`, let the actual initial centre and velocity differ by at most
-`sigma_p` and `sigma_v` in Euclidean norm. Throughout certified free flight assume
-`p''(t) = g + a(t)`, with `||a(t)|| <= a_max`. Integrating twice gives
+For a sample `(p0,v0)`, the current model solves `p'=v`,
+`v'=g-k ||v|| v` with a known quadratic drag coefficient. Truth may additionally
+have residual acceleration of norm at most `a_max`. The centre is computed by
+bounded numerical integration, with its error added to the radius. The original
+vacuum model is superseded; see the drag proof below.
 
-`p(t) - (p0 + v0*t + g*t²/2) = e_p + e_v*t + integral_0^t (t-s)*a(s) ds`.
-
-The triangle inequality bounds the norm by `sigma_p + sigma_v*t + a_max*t²/2`.
-Adding the body's radius therefore encloses the entire sphere, not just its centre.
-The bound allows acceleration to vary arbitrarily with time; it does not assume constant drag.
-
-The constants in `src/ballistic.rs` are **simulation assumptions**, not measured sensor
-specifications: `sigma_p = 0.005 m`, `sigma_v = 0.05 m/s`, `a_max = 0.5 m/s²`,
-and known world gravity `(0,0,-9.80665) m/s²`. The diameter is the round's specified
-42.67 mm. Position/velocity errors include estimator bias, integration and STATE quantization;
-they are deterministic norm bounds, not Gaussian standard deviations or confidence intervals.
-Round 2 must enforce/verify them against simulator truth. Real IMU drift, stronger spin/drag,
-incorrect gravity or a larger ball requires different constants and a different model identity.
-
-The ball id is SHA-256 over `fore-ballistic-v1\0`, the legacy geometry digest (using the exact
-embedded URDF, ball sizes and limits), the ASCII pinned golf_simulation revision, then these
-f64 little-endian values: radius, sigma_p, sigma_v, a_max, gravity x/y/z, and fallback speed cap.
-Only the embedded sphere geometry and its exact sizes/limits may use this motion model.
-Its `Model::GolfBall` tag is 2; the hash, not the tag, establishes compatibility.
+The model constants are deterministic simulation assumptions: position error
+5 mm, velocity error 0.05 m/s, residual acceleration 0.2 m/s², gravity
+`(0,0,-9.80665)` m/s², radius 21.335 mm and fallback speed 40 m/s.
+The current identity is SHA-256 over `fore-ballistic-v3-drag\0`, the legacy
+geometry digest, pinned simulation revision, then the little-endian f64 values
+radius, sigma_p, sigma_v, a_max, gravity x/y/z, fallback speed, drag coefficient
+and integration step. Only the embedded sphere geometry and exact sizes/limits
+may use this model. Its wire model tag remains 2 and STATE version remains 3;
+the changed digest rejects old model semantics.
 
 ### Age uncertainty and contacts
 
@@ -1649,7 +1641,8 @@ reduce `a_max`, or treat refusal as permission to move.
 
 ### Passive post-contact extension and precision repair
 
-The ball identity now binds `fore-ballistic-v2-passive\0`. Existing nonnegative
+The passive extension originally bound `fore-ballistic-v2-passive\0`; the current
+drag identity supersedes it. Existing nonnegative
 `free_until` samples keep their old meaning, including unknown-contact expiry and
 contact-flag fallback. `Sample::with_passive_contacts_after(c)` encodes a stronger
 contract as negative `free_until` (including IEEE negative zero): contact-free
@@ -1707,3 +1700,126 @@ uses fixed translations `+1e16,+0.1,-1e16`; it now refuses separation. No allowa
 based only on final coordinates can fix that case. The former duplicate local
 segment-distance and rounding calculation has been removed. The shared named
 `PROJECTED_HORIZON_NS` documents the 1.5 s controller/IPC work limit.
+
+
+### Drag, receiver-only contact exclusion, and the retreat limit
+
+The December 14 follow-up accepts changes 1 and 3, rejects change 2 as stated,
+and does not extend the retreat permission to overlapping projected cones.
+The scene remains unimplemented; these are core model changes and feasibility
+measurements, not a swing/dodge/deaf acceptance proof.
+
+**Receiver-only first-contact induction.** Suppose the receiver follows its
+queried continuous plan, and consider the first time that ball touches it.
+Before that time, excluding receiver contact changes no possible ball dynamics.
+Ground and all other bodies still constrain the contact-free duration. If every
+receiver pose is separated from this conditional reachable envelope, a first
+contact would both belong to and be outside that envelope, a contradiction.
+This also works after a ground contact when the post-contact envelope covers
+all allowed dynamics except contact with the receiver. It does not establish
+unconditional containment for observers, the bridge, or a different plan.
+
+`Snapshot::projected_clearance_above_ground` implements this scoped query for
+a known ground-only environment. Its caller must establish complete membership
+and that the horizontal plane is the only unlisted obstacle. It is not enabled
+by default in the daemon: an IPC client cannot assert the environment contract.
+The helper checks the contact-free ball against ground interval enclosures and
+all OTHER robots' cap-grown geometry, with 32 bounded subdivisions. Other ball
+models prevent extension. It excludes only the named receiver, only inside this
+query, and never modifies the original snapshot, wire state, ordinary query or
+bridge claim check. Unknown/contact samples retain fallback. The original
+published contact-free promise must cover the entire age up to the start of
+the plan: checking future poses cannot exclude an earlier receiver contact.
+Shared geometry work stays at 128 queries and the 4 ms guard includes contact
+analysis. Failure, unknown geometry/ages, missing membership or exhaustion is
+fail-closed. Negative answers carry zero retreat gain. A positive answer is a
+conditional separation proof for that whole plan, not a replacement belief.
+
+**Moving impacts: rejected one-time allowance.** One elastic impact against a
+body moving no faster than `u` increases centre speed by at most `2u`. Two
+impacts can increase it by `4u`. For example, start at +10 m/s, reflect from a
+wall moving at -0.5 m/s to -11 m/s, then from a wall moving at +0.5 m/s to
++12 m/s. Put the walls close enough for both impacts within 2 ms. The proposed
+bound is only `10 + (9.80665+0.2)*0.002 + 1 = 11.020014 m/s`.
+Both walls respect their cap; no spin transfer is needed. Arbitrarily many
+impacts defeat a single `2u_max` allowance. A sound replacement needs a certified
+contact count `N(t)` and `2 sum(u_i)`, or fallback at the first possible moving
+contact. Taking a maximum over link caps alone supplies neither contact count
+nor total injected energy. The implementation retains the stronger passive
+contract (nonincreasing world-frame centre speed at every impact), and retains
+fallback for powered/unknown impacts, including the club strike until a fresh
+post-strike sample. No moving-body broadening was silently adopted. Spin to
+translation remains excluded from the passive contract.
+
+**Known drag and bounded integration.** The acceleration model uses
+`k = rho Cd A / (2m) = 1.225 * 0.25 * 1.43e-3 / (2 * 0.0459)`, approximately
+0.00477056 per metre. At 14 m/s its drag acceleration is about 0.935 m/s².
+The equation is the [NASA drag equation](https://www.nasa.gov/aeronautics/aeronautics-stem/bga/drag-equation/).
+Mass, Cd and area are the supplied scene assumptions; density 1.225 kg/m³ is
+our still-air model assumption. The residual 0.2 m/s² is the requested simulated
+bound on coefficient error, wind and spin together, not a published measurement
+or universal real-ball bound. [NASA's sphere discussion](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/drag-of-a-sphere/)
+explains that Cd varies with Reynolds number; a real ball requires calibration.
+For example, at 14 m/s a 0.2 m/s² coefficient-error budget alone allows about
+21% error, leaving no remaining wind/spin budget at that extreme.
+
+The map `v -> ||v||v` is monotone. For true and nominal velocities, drag therefore
+contributes a nonpositive term to the derivative of their squared difference.
+Consequently `||dv(t)|| <= sigma_v + a_max*t`, and integrating again gives
+`||dp(t)|| <= sigma_p + sigma_v*t + a_max*t²/2`. This retains the familiar
+uncertainty radius about the DRAG trajectory; it does not treat drag as residual.
+Nominal speed is at most `||v0||+||g||t`, since drag dissipates energy. This also
+justifies the existing age-interval travel allowance and passive speed envelope.
+
+The production integrator uses explicit midpoint steps no larger than 10 ms,
+with at most 4096 steps; larger/unrepresentable requests fail closed. Over a
+requested integration let `S=||v0||+||g||t+1`, `L=2kS`, `F=||g||+kS²`, and
+`H=6k`. Exact global and local solution velocities, and every numeric midpoint/node, must lie inside
+this speed ball, or integration refuses. The drag Jacobian norm is bounded by
+L and its derivative is Lipschitz with bound H, including through zero velocity.
+The velocity local error is bounded by
+`K h³`, where `K=7HF²/24 + L²F/6`; the position local error is at most
+`LFh³/6`. This follows by Taylor remainder for the exact solution and the
+midpoint evaluation, not by comparison with a finer grid.
+
+Accumulate upper errors by
+`ep_next = ep + h(1+Lh/2)ev + LFh³/6 + rounding` and
+`ev_next = (1+Lh+L²h²/2)ev + Kh³ + rounding`.
+Each step adds a 128-epsilon scale allowance covering the bounded arithmetic,
+input-coordinate cancellation and bound computation; error sums round outward.
+The final sphere adds ep separately from estimator/residual uncertainty. No
+integration error consumes a_max. The bridge's lower cap bound removes twice
+the initial numeric centre error before applying the nominal travel bound,
+because changing step counts need not give continuous numerical centres.
+The ordinary upper cap and belief checks use the full error-enlarged sphere.
+
+Independent fine-step RK4 tests exercise random bounded residuals and estimator
+errors, exact and uncertain ages, numerical error containment, 20 bounce seeds,
+and 20 bridge truth seeds. Truth uses the same drag law with 0.1 m/s² lateral
+residual; injecting 1 m/s² is detected by the bridge cap check. This does not
+claim to detect every instantaneous exceedance hidden within estimator slack.
+There is still no full golf scene simulator; the old vacuum-only physics fixture
+was replaced with this explicit drag truth fixture rather than mislabelling its
+missing drag as a valid 0.2 m/s² residual.
+
+**Projected retreats: positive floors remain mandatory.** For a FIXED snapshot,
+taking a minimum over future time preserves a common Lipschitz displacement
+bound. Thus a continuous corridor proof can transfer to projected cones when
+its starting clearance floor is positive, it uses the same time-indexed cones,
+and it covers the entire executed path and timing. A strict increase in a
+negative minimum (for example -0.20 m to -0.10 m) proves no separation. The
+existing retreat rule explicitly refuses nonpositive starting gaps; it cannot
+bootstrap this dodge from an overlapping projected envelope. Recomputing from
+fresh samples also does not prove that every realisation's next envelope is a
+subset of the previous one. Fresh packets can fail to arrive or change the
+estimate within its allowed errors. No negative-gap motion permission was added.
+
+The probe separately shows positive certificates for successive 40 ms portions
+of an ideal, already specified sidestep, refreshed every 20 ms. That is the
+smallest demonstrated policy change: require positive clearance for the actual
+execution/dispatch interval, and use the long-horizon comparison only to choose
+a direction. It requires its own control/expiry and viability argument; it is
+not the requested long-horizon retreat proof and is not wired into the controller.
+A stronger long-horizon solution could instead use a certified ground-specific
+post-bounce reachable set or a verified finite contact count. Neither can be
+replaced by the invalid single moving-impact increment.

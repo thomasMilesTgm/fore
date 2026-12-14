@@ -191,9 +191,10 @@ Fore is licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 The golf-ball motion model is the start of a “fore!” demo: a fast object shares
 its trajectory model so another robot can plan against a predicted cone instead
-of a top-speed blob. It now includes a bounded passive-contact envelope, with a
-conservative fallback for club strikes and unknown contacts. The golfer/target
+of a top-speed blob. It now includes deterministic quadratic drag, bounded
+integration error, 0.2 m/s² residual uncertainty, and a passive-contact envelope.
+Club strikes and unknown or energy-adding contacts retain conservative fallback. The golfer/target
 scene and `fore`/`fore-deaf` launch layouts are not yet available: the current
 feasibility probe refuses every tested dodge. Run
 `cargo run --release --example fore_probe` for the measured candidates; see the
-[contact proof and limits](docs/design.md#passive-post-contact-extension-and-precision-repair).
+[contact proof and limits](docs/design.md#drag-receiver-only-contact-exclusion-and-the-retreat-limit).

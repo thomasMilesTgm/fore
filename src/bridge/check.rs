@@ -43,7 +43,20 @@ pub fn claims(
                 + crate::ballistic::norm(crate::ballistic::GRAVITY) * hi)
                 * (hi - lo)
         };
-        let mut lower = (margin(first) - travel).next_down();
+        // Numerical centres need not move continuously when the step count changes.
+        // Remove twice the first centre's error: future spheres add their own error.
+        let integration = if !ball.contact && lo <= ball.contact_free_until() {
+            crate::ballistic::flight(
+                ball.position.map(f64::from),
+                ball.velocity.map(f64::from),
+                lo,
+            )
+            .ok_or(TwinError::ModelMismatch)?
+            .2
+        } else {
+            0.
+        };
+        let mut lower = (margin(first) - travel - 2. * integration).next_down();
         // Crossing the expiry changes the centre; do not certify every possible clock age.
         if !ball.contact && lo <= ball.contact_free_until() && hi > ball.contact_free_until() {
             lower = f64::NEG_INFINITY;

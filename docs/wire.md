@@ -235,7 +235,7 @@ STATE's existing sequence/restart/late-packet rules also order contact and fresh
 
 #### Passive-contact ball semantics
 
-The `fore-ballistic-v2-passive` model digest extends the existing v3 ball payload
+The passive extension (now identified by `fore-ballistic-v3-drag`) extends the existing v3 ball payload
 without changing its byte layout. Nonnegative `free_until` retains flight-then-
 unknown-contact fallback. Negative values (including negative zero, whose sign
 bit must survive serialization) certify passive-only contacts after its absolute
@@ -244,3 +244,8 @@ the existing fallback, regardless of duration sign. Zero velocity with contact
 set is the resting observation, not a promise against future external strikes.
 Old model digests cannot certify these new semantics. See the passive-contact
 proof and physical assumptions in `docs/design.md`.
+
+The current ball identity additionally binds deterministic quadratic drag and the
+bounded integrator step. This changes the nominal trajectory, not the STATE
+layout. Receiver-only self-contact exclusion is a local conditional clearance
+proof and is never serialized into STATE or bridge beliefs.

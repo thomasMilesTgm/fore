@@ -10,7 +10,59 @@ const SPHERE_ROUNDING_OPS: f64 = 64.;
 pub const RADIUS: f64 = 0.04267 / 2.;
 pub const SIGMA_P: f64 = 0.005;
 pub const SIGMA_V: f64 = 0.05;
-pub const A_MAX: f64 = 0.5;
+/// Residual acceleration: a simulation contract, not a measured real-ball guarantee.
+pub const A_MAX: f64 = 0.2;
+/// rho * Cd * area / (2 * mass), using the scene brief's ball and still air.
+pub const DRAG_K: f64 = 1.225 * 0.25 * 1.43e-3 / (2. * 0.0459);
+const INTEGRATION_STEP: f64 = 0.01;
+const INTEGRATION_LIMIT: usize = 4096;
+
+pub fn acceleration(velocity: [f64; 3]) -> [f64; 3] {
+    let drag = DRAG_K * norm(velocity);
+    std::array::from_fn(|i| GRAVITY[i] - drag * velocity[i])
+}
+
+/// Bounded explicit midpoint integration of nominal flight. Returns position, velocity and
+/// a conservative position integration error; it never consumes the residual allowance.
+pub fn flight(position: [f64; 3], velocity: [f64; 3], t: f64) -> Option<([f64; 3], [f64; 3], f64)> {
+    if !t.is_finite() || t < 0. || !position.iter().chain(&velocity).all(|x| x.is_finite()) {
+        return None;
+    }
+    let steps = (t / INTEGRATION_STEP).ceil().max(1.) as usize;
+    if steps > INTEGRATION_LIMIT {
+        return None;
+    }
+    let h = t / steps as f64;
+    // Exact speed cannot grow faster than gravity. Numerical nodes are checked against S.
+    let speed = (norm(velocity) + norm(GRAVITY) * t + 1.).next_up();
+    let l = (2. * DRAG_K * speed).next_up();
+    let f = (norm(GRAVITY) + DRAG_K * speed * speed).next_up();
+    // ||D²(-k |v| v)|| <= 6k, including the Lipschitz extension through v=0.
+    let k = (7. * (6. * DRAG_K) * f * f / 24. + l * l * f / 6.).next_up();
+    let mut p = position;
+    let mut v = velocity;
+    let mut ep = 0.;
+    let mut ev = 0.;
+    for _ in 0..steps {
+        let a = acceleration(v);
+        let mid = std::array::from_fn(|i| v[i] + h * a[i] / 2.);
+        // Include the exact local solution starting at this numerical node, not only
+        // the global exact solution and the numerical midpoint, in the derivative ball.
+        if (norm(v) + norm(GRAVITY) * h).max(norm(mid)) > speed {
+            return None;
+        }
+        let b = acceleration(mid);
+        let rounding = 128. * f64::EPSILON * (1. + norm(p) + speed + f) * (1. + h);
+        let outward = 1. + 128. * f64::EPSILON;
+        ep = ((ep + h * (1. + l * h / 2.) * ev + l * f * h.powi(3) / 6. + rounding) * outward)
+            .next_up();
+        ev = (((1. + l * h + l * l * h * h / 2.) * ev + k * h.powi(3) + rounding) * outward)
+            .next_up();
+        p = std::array::from_fn(|i| p[i] + h * mid[i]);
+        v = std::array::from_fn(|i| v[i] + h * b[i]);
+    }
+    (ep.is_finite() && p.iter().chain(&v).all(|x| x.is_finite())).then_some((p, v, ep))
+}
 pub const GRAVITY: [f64; 3] = [0., 0., -9.80665];
 /// Enforced even across contacts, including impulses (no teleportation).
 pub const SPEED_CAP: f64 = 40.;
@@ -107,21 +159,6 @@ impl Sample {
             return None;
         }
         let p = self.position.map(f64::from);
-        let (centre, radius) = if self.contact
-            || (!self.passive_contacts() && hi > self.contact_free_until())
-        {
-            (p, RADIUS + SIGMA_P + SPEED_CAP * hi)
-        } else {
-            let mid = lo + (hi - lo) / 2.;
-            let centre = std::array::from_fn(|i| {
-                p[i] + f64::from(self.velocity[i]) * mid + GRAVITY[i] * mid * mid / 2.
-            });
-            let travel = (norm(self.velocity.map(f64::from)) + norm(GRAVITY) * hi) * (hi - lo) / 2.;
-            (
-                centre,
-                RADIUS + SIGMA_P + SIGMA_V * hi + A_MAX * hi * hi / 2. + travel,
-            )
-        };
         let (centre, radius) = if self.passive_contacts() && hi > self.contact_free_until() {
             let tc = self.contact_free_until();
             let flight = Self {
@@ -129,13 +166,21 @@ impl Sample {
                 ..*self
             }
             .sphere(lo.min(tc), tc)?;
-            // Integrate the speed envelope after the earliest possible contact. This also
-            // encloses free flight until any later first contact and all subsequent impacts.
+            // Integrate the speed envelope after the earliest possible contact. Do not
+            // numerically integrate an irrelevant, possibly very old free-flight midpoint.
             let travel = (norm(self.velocity.map(f64::from)) + SIGMA_V) * (hi - tc)
                 + (norm(GRAVITY) + A_MAX) * (hi - tc) * (hi + tc) / 2.;
             (flight.centre, flight.radius + travel)
+        } else if self.contact || (!self.passive_contacts() && hi > self.contact_free_until()) {
+            (p, RADIUS + SIGMA_P + SPEED_CAP * hi)
         } else {
-            (centre, radius)
+            let mid = lo + (hi - lo) / 2.;
+            let (centre, _, integration_error) = flight(p, self.velocity.map(f64::from), mid)?;
+            let travel = (norm(self.velocity.map(f64::from)) + norm(GRAVITY) * hi) * (hi - lo) / 2.;
+            (
+                centre,
+                RADIUS + SIGMA_P + SIGMA_V * hi + A_MAX * hi * hi / 2. + travel + integration_error,
+            )
         };
         // Outward allowance for the bounded number of f64 arithmetic operations, including
         // cancellation at large coordinates. Overflow is refused, never a clear result.
@@ -180,11 +225,20 @@ pub(crate) fn identity(geometry: crate::wire::ModelId) -> crate::wire::ModelId {
     use sha2::Digest;
     use sha2::Sha256;
     let mut hash = Sha256::new();
-    hash.update(b"fore-ballistic-v2-passive\0");
+    hash.update(b"fore-ballistic-v3-drag\0");
     hash.update(geometry);
     hash.update(crate::bounds::SIMULATION_REVISION.as_bytes());
     for value in [
-        RADIUS, SIGMA_P, SIGMA_V, A_MAX, GRAVITY[0], GRAVITY[1], GRAVITY[2], SPEED_CAP,
+        RADIUS,
+        SIGMA_P,
+        SIGMA_V,
+        A_MAX,
+        GRAVITY[0],
+        GRAVITY[1],
+        GRAVITY[2],
+        SPEED_CAP,
+        DRAG_K,
+        INTEGRATION_STEP,
     ] {
         hash.update(value.to_le_bytes());
     }

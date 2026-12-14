@@ -786,6 +786,135 @@ pub struct ProjectedWork {
 }
 
 impl Snapshot {
+    /// Receiver-only first-contact proof in a cell whose sole unlisted obstacle is the
+    /// horizontal ground plane. The caller must establish complete membership and this
+    /// environment contract. Never use the conditional envelopes as published beliefs.
+    /// Unknown/contact samples, an expired original promise, and all other bodies retain
+    /// their ordinary semantics. Negative answers do not authorise a retreat.
+    pub fn projected_clearance_above_ground(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        ground_z: f64,
+        work: &mut ProjectedWork,
+    ) -> Answer {
+        let start = std::time::Instant::now();
+        let answer =
+            self.projected_clearance_above_ground_since(own_robot, poses, ground_z, work, start);
+        work.elapsed = start.elapsed();
+        answer
+    }
+
+    fn projected_clearance_above_ground_since(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        ground_z: f64,
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+    ) -> Answer {
+        *work = ProjectedWork::default();
+        let refused = Answer::Untrusted {
+            neighbour: own_robot,
+        };
+        if !ground_z.is_finite() || self.unlisted.is_some() || poses.len() < 2 {
+            return refused;
+        }
+        let mut conditional = self.clone();
+        let mut contact_queries = 0;
+        for (index, seen) in self.seen.iter().enumerate() {
+            let Some(other) = seen.geometry.as_deref() else {
+                return refused;
+            };
+            let Some(ball) = other.ballistic else {
+                continue;
+            };
+            let Some(age) = seen.age_ns else {
+                return refused;
+            };
+            // The published promise must cover history up to the start of our planned path.
+            if !ball.passive_contacts()
+                || f64::from(clock::seconds_up(age)) > ball.contact_free_until()
+            {
+                continue;
+            }
+            let horizon = poses.last().map_or(0., |p| p.offset_ns as f64 / 1e9);
+            if horizon > PROJECTED_HORIZON_NS as f64 / 1e9 {
+                return refused;
+            }
+            let drift = crate::clock::MAX_DRIFT_PPM as f64 / 1e6;
+            let end = (f64::from(clock::seconds_up(age)) + horizon * (1. + drift) / (1. - drift))
+                .next_up();
+            let flight = crate::ballistic::Sample {
+                free_until: f32::MAX,
+                ..ball
+            };
+            let mut until = 0.;
+            // Quadratic subdivisions resolve a low tee without spending work uniformly.
+            for k in 1..=32 {
+                if start.elapsed() >= PROJECTED_DEADLINE {
+                    work.exhausted = true;
+                    return refused;
+                }
+                let hi = (end * (k as f64 / 32.).powi(2)).next_up();
+                let Some(sphere) = flight.sphere(until, hi) else {
+                    return refused;
+                };
+                if (sphere.centre[2] - sphere.radius).next_down() <= ground_z {
+                    break;
+                }
+                let mut clear = true;
+                for neighbour in &self.seen {
+                    if neighbour.robot == own_robot || neighbour.robot == seen.robot {
+                        continue;
+                    }
+                    let Some((body, body_age)) =
+                        neighbour.geometry.as_deref().zip(neighbour.age_ns)
+                    else {
+                        return refused;
+                    };
+                    // Using the larger age also encloses the possible offset between samples.
+                    if body.ballistic.is_some() {
+                        clear = false;
+                        break;
+                    }
+                    if contact_queries == PROJECTED_MAX_QUERIES
+                        || start.elapsed() >= PROJECTED_DEADLINE
+                    {
+                        work.exhausted = true;
+                        return refused;
+                    }
+                    contact_queries += 1;
+                    work.queries = contact_queries;
+                    let upper = (hi + f64::from(clock::seconds_up(body_age))).next_up();
+                    // Grow the other body's speed-cap cone, then compare with the flight ball.
+                    let Some(gap) = body.projected_ball_gap(flight, other, until, hi, upper) else {
+                        return refused;
+                    };
+                    if gap <= 0. {
+                        clear = false;
+                        break;
+                    }
+                }
+                if !clear {
+                    break;
+                }
+                until = hi;
+            }
+            if until > ball.contact_free_until() {
+                let Some(extended) = ball.with_passive_contacts_after((until as f32).next_down())
+                else {
+                    return refused;
+                };
+                let Some(geometry) = other.conditional_ball(extended) else {
+                    return refused;
+                };
+                conditional.seen[index].geometry = Some(std::sync::Arc::new(geometry));
+            }
+        }
+        conditional.projected_clearance_budget(own_robot, poses, work, start, contact_queries)
+    }
+
     /// Certifies every continuous segment against every held neighbour. Any budget, clock,
     /// geometry or input failure returns Untrusted. A nonpositive gap refuses separation.
     pub fn projected_clearance(
@@ -804,7 +933,21 @@ impl Snapshot {
         work: &mut ProjectedWork,
         start: std::time::Instant,
     ) -> Answer {
-        *work = ProjectedWork::default();
+        self.projected_clearance_budget(own_robot, poses, work, start, 0)
+    }
+
+    fn projected_clearance_budget(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+        queries: usize,
+    ) -> Answer {
+        *work = ProjectedWork {
+            queries,
+            ..ProjectedWork::default()
+        };
         let mut run = || {
             let refused = Answer::Untrusted {
                 neighbour: own_robot,

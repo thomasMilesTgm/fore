@@ -559,3 +559,143 @@ IPC times include FK reconstruction and transport. These measured requests all
 met the 5 ms deadline. They are API regression timings, not golf-scene acceptance
 timings. The figure-eight and jobs proof sources, existing launch layouts and
 viewer implementation remain unchanged.
+
+## Drag and receiver exclusion follow-up (14 December 2026)
+
+Changes 1 and 3 are implemented in the core; change 2's single `2u_max` increment
+is rejected because moving impacts can repeat. Change 4 cannot reuse the existing
+retreat certificate when its starting projected gap is nonpositive. See the
+[analysis and proofs](design.md#drag-receiver-only-contact-exclusion-and-the-retreat-limit).
+No geometry, sensor bound, work budget or humanoid cap was weakened. The drag
+term is now part of the nominal dynamics, separately from the requested residual.
+
+`fore_probe` retunes each launch for quadratic drag so that it still passes
+through `(distance,0,1)` at the requested encounter time. It retains the original
+105-candidate grid, 60 continuous segments and 25 ms initial hold, with the
+receiver-only ground/environment query. Only the ball neighbour is present:
+this is an optimistic feasibility calculation, not an all-pair scene proof.
+Each sample's published passive contact threshold is zero; the receiver query
+conditionally recomputes the threshold while preserving its original snapshot.
+Ground contacts retain the passive reachable set and unknown contacts retain
+fallback. All 105 full-horizon candidates still fail.
+
+| Distance | Launch vx / vz (m/s) | Encounter (s) | Horizon (s) | Stay gap (m) | Best sidestep gap (m) |
+|---|---|---|---|---|---|
+| 16.5 | 13.55023 / 7.09627 | 1.269231 | 1.5 | -7.664306 | -7.351576 |
+| 12 | 16.47519 / 5.0192 | 0.750000 | 0.75 | -0.298491 | -0.126638 |
+
+The reference target can travel 0.622115 m laterally by the encounter at its
+0.5 m/s cap after the 25 ms hold. The ball radius remains 21.335 mm; sigma_p is
+5 mm, sigma_v is 0.05 m/s and residual acceleration is 0.2 m/s². These are probe
+parameters, not a built golfer, club, strike or complete flight simulation.
+
+At the fixed reference encounter, fresh ideal samples narrow the conditional
+free-flight sphere as follows. The radius includes the ball body, estimator and
+residual errors, and bounded integration error, but not a full time-segment's
+additional age-interval travel. The other column uses the full rolling 1.5 s
+horizon along a hypothetical continuous sidestep; these movements are NOT
+permission granted by the requested policy.
+
+| Sample time (s) | Radius at encounter (m) | Full-horizon sidestep gap (m) |
+|---|---|---|
+| 0.00 | 0.251128 | -7.351576 |
+| 0.25 | 0.181315 | -13.020112 |
+| 0.50 | 0.124040 | -17.304764 |
+| 0.75 | 0.079291 | -20.366732 |
+| 1.00 | 0.047057 | -23.752235 |
+| 1.20 | 0.030278 | -27.301890 |
+| 1.25 | 0.027334 | -27.743310 |
+
+Thus the rough encounter-radius budget is borne out, but it is not the minimum
+over the requested horizon. The horizon keeps moving beyond ground contact,
+where a fresh sample still has to cover possible later bounces. Preserving an
+improved negative lower bound would not certify the next executed step.
+
+The smallest demonstrated alternative changes only the policy's permission
+horizon: 40 ms portions refreshed every 20 ms, with positive projected separation
+required for every portion. Over the ideal prescribed path from t=0 through
+1.34 s, the minimum continuous lower gap is 0.361959 m. The minimum sampled
+surface lower gap at 20 ms samples is 0.380099 m (includes 5 mm position
+uncertainty); it is not an exact measured physical miss. There is no final miss
+distance from an executed scene, because the requested policy authorises no
+sidestep. The alternative needs controller deadline/expiry handling, a viability
+argument for subsequent steps, and validation with delayed/noisy samples. This
+probe is evidence for that change, not a substitute for those requirements.
+
+| Seeds | Bounded drag truth, residual 0.1 m/s² | Excess residual 1 m/s² | Passive ground bounce | Requested dodge take | Requested deaf take |
+|---|---|---|---|---|---|
+| 0–19 | All contained | All detected by bridge cap check | All contained | Not run | Not run |
+| Requested scene seeds 1–20 | Not a scene test | Not a scene test | Not a scene test | Scene absent | Scene absent |
+
+The golfer, attached club, swing/strike, two IPC-controlled takes, topple,
+`fore`/`fore-deaf` launch and bridge layouts, scene viewer changes and
+`fore_proof.rs` remain absent. The in-process receiver exclusion is not activated
+in the v9 daemon without a trusted scene environment configuration. Existing
+five/arms/jobs code and proofs retain their behavior.
+
+Serial validation of the final model and unchanged layouts:
+
+| Check | Result | Wall time (s) |
+|---|---|---|
+| fmt | Passed | 0 |
+| clippy | Passed | 1 |
+| clippy-bridge | Passed | 1 |
+| tests | Passed; 222 passed, 1 existing ignored | 17 |
+| tests-bridge | Passed; 299 passed, 2 existing ignored | 53 |
+| ballistic | Passed | 5 |
+| probe | Passed | 2 |
+| figure8 | Passed | 176 |
+| jobs | Passed | 751 |
+| viewer | Passed | 0 |
+| viewer-server | Passed | 1 |
+
+The final core checks were repeated after tightening numerical rounding/local
+speed checks, eliminating unnecessary post-contact integration, and adding the
+shared-budget regression. Proof sources and their exercised five/jobs paths
+are unchanged. No builds or tests ran concurrently with the proofs.
+
+Existing figure8 proof (zero cap/belief violations and full pair coverage in every run):
+
+| Run/seed | Requests | Worst query | Deadline misses |
+|---|---|---|---|
+| normal 1 | 199670 | 2.001216ms | 0 |
+| stress 1 | 200940 | 1.954588ms | 0 |
+| stress 2 | 200080 | 1.969267ms | 0 |
+| stress 3 | 199970 | 1.980847ms | 0 |
+| stress 4 | 200370 | 1.972187ms | 0 |
+| stress 5 | 199830 | 2.004967ms | 0 |
+
+Existing jobs proof (zero cap/belief violations and full pair coverage in every run):
+
+| Run/seed | Requests | Worst query | Deadline misses |
+|---|---|---|---|
+| 1 | 317025 | 2.161264ms | 0 |
+| 2 | 317115 | 1.982597ms | 0 |
+| 3 | 317400 | 2.311618ms | 0 |
+| 4 | 317160 | 2.143031ms | 0 |
+| 5 | 316965 | 2.015893ms | 0 |
+| 6 | 317415 | 1.972844ms | 0 |
+| 7 | 317055 | 1.986374ms | 0 |
+| 8 | 317355 | 2.215ms | 0 |
+| 9 | 316935 | 2.128832ms | 0 |
+| 10 | 317355 | 1.987945ms | 0 |
+| 11 | 317970 | 1.883776ms | 0 |
+| 12 | 317025 | 1.885706ms | 0 |
+| 13 | 317430 | 1.890216ms | 0 |
+| 14 | 317475 | 1.881196ms | 0 |
+| 15 | 316905 | 1.882306ms | 0 |
+| 16 | 316905 | 1.885307ms | 0 |
+| 17 | 317205 | 1.982676ms | 0 |
+| 18 | 316470 | 1.883277ms | 0 |
+| 19 | 316980 | 1.880937ms | 0 |
+| 20 | 317100 | 1.882417ms | 0 |
+
+Combined existing proof workload: 7,544,105 requests.
+
+Final timing samples:
+
+- projected clearance: 200 x 75 intervals, worst 1.124856ms
+- v9 projected IPC: 200 x 60 intervals x 2 neighbours including FK and transport, worst 3.058862ms
+- `BEST gap=-0.12663795 distance=12 mean_vx=16 launch_vx=16.47518641485087 vz=5.0192 impact=0.7500 horizon=0.75 published_contact_after=0.0000 direction=+1; worst query=704.252µs`
+- `REFERENCE launch=[13.550230535257812, 0.0, 7.0962675899269945] speed=15.295939 angle=27.641090 encounter=1.269231 nominal_ground=1.427860`
+- `ALTERNATIVE positive-step-only minimum_gap=0.361959 hypothetical_sampled_surface_lower_gap=0.380099 worst=478.554µs; no terminal viability or scene acceptance claim`
