@@ -38,10 +38,52 @@ pub fn query_name(robot: u32) -> String {
     format!("{DEFAULT_NAME}-{robot}")
 }
 
+/// At most 64 continuous segments; two neighbours use the shared 128-query budget.
+pub const MAX_PROJECTED_POSES: usize = 65;
+
+/// A waypoint on the controller's absolute timeline: sampled_ns + offset_ns.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waypoint {
+    pub offset_ns: u64,
+    pub pose: [f32; 3],
+    pub joints: [f32; crate::wire::MAX_JOINTS],
+    reserved: u32,
+}
+
+impl Waypoint {
+    pub const ZERO: Self = Self {
+        offset_ns: 0,
+        pose: [0.; 3],
+        joints: [0.; crate::wire::MAX_JOINTS],
+        reserved: 0,
+    };
+
+    pub fn new(
+        offset_ns: u64,
+        pose: crate::wire::Pose,
+        joints: &[f32],
+    ) -> Result<Self, LocalError> {
+        if joints.len() > crate::wire::MAX_JOINTS {
+            return Err(LocalError::Refused);
+        }
+        let mut result = Self {
+            offset_ns,
+            pose: [pose.x, pose.y, pose.yaw],
+            ..Self::ZERO
+        };
+        result.joints[..joints.len()].copy_from_slice(joints);
+        Ok(result)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
     /// Zero checks all neighbours; otherwise robot id plus one (advisory query only).
     pub watch: u64,
+    /// Zero selects ordinary clearance. Otherwise includes an initial hold segment.
+    pub waypoint_count: u32,
+    pub waypoints: [Waypoint; MAX_PROJECTED_POSES],
     pub model_id: crate::wire::ModelId,
     pub sample_seq: u32,
     pub sampled_ns: u64,
@@ -52,6 +94,93 @@ pub struct Request {
 }
 
 impl Request {
+    /// Install one candidate. Query other candidates separately so each has its own deadline.
+    pub fn project(mut self, waypoints: &[Waypoint]) -> Result<Self, LocalError> {
+        if !(2..=MAX_PROJECTED_POSES).contains(&waypoints.len()) || self.watch != 0 {
+            return Err(LocalError::Refused);
+        }
+        self.waypoint_count = waypoints.len() as u32;
+        self.waypoints[..waypoints.len()].copy_from_slice(waypoints);
+        Ok(self)
+    }
+
+    /// Reconstruct the controller's path outside the neighbour lock. The controller must hold
+    /// its sampled pose through waypoint 1 and execute the remaining absolute timeline only
+    /// after a timely, ready, clear reply. Late replies never shift the trajectory forward.
+    pub fn projected_clearance(
+        &self,
+        own_robot: u32,
+        shape: &crate::bounds::Shape,
+        snapshot: &crate::twin::Snapshot,
+        work: &mut crate::twin::ProjectedWork,
+    ) -> Answer {
+        let start = std::time::Instant::now();
+        *work = crate::twin::ProjectedWork::default();
+        let refused = Answer::Untrusted {
+            neighbour: own_robot,
+        };
+        let count = self.joint_count as usize;
+        let n = self.waypoint_count as usize;
+        if count > crate::wire::MAX_JOINTS
+            || !(2..=MAX_PROJECTED_POSES).contains(&n)
+            || self.watch != 0
+            || self.model_id != shape.id()
+            || crate::twin::joints_are_stale(self.sampled_ns, snapshot.at_ns)
+        {
+            return refused;
+        }
+        let poses = &self.waypoints[..n];
+        let Some(elapsed) = snapshot.at_ns.checked_sub(self.sampled_ns) else {
+            return refused;
+        };
+        if poses[0].offset_ns != 0
+            || poses[1].offset_ns <= elapsed
+            || poses[n - 1].offset_ns > 1_500_000_000
+            || poses.windows(2).any(|p| p[0].offset_ns >= p[1].offset_ns)
+            || poses[..2]
+                .iter()
+                .any(|p| p.pose != self.pose || p.joints[..count] != self.joints[..count])
+        {
+            return refused;
+        }
+        let mut geometry = Vec::with_capacity(n);
+        for pose in poses {
+            if start.elapsed() >= crate::twin::PROJECTED_DEADLINE {
+                work.exhausted = true;
+                work.elapsed = start.elapsed();
+                return refused;
+            }
+            let Ok(state) = shape.positioned(
+                crate::wire::Pose {
+                    x: pose.pose[0],
+                    y: pose.pose[1],
+                    yaw: pose.pose[2],
+                },
+                &pose.joints[..count],
+            ) else {
+                return refused;
+            };
+            geometry.push(state);
+        }
+        let timed: Vec<_> = poses
+            .iter()
+            .zip(&geometry)
+            .enumerate()
+            .map(|(i, (pose, geometry))| crate::twin::TimedPose {
+                offset_ns: if i == 0 { 0 } else { pose.offset_ns - elapsed },
+                geometry,
+            })
+            .collect();
+        let answer = snapshot.projected_clearance_since(own_robot, &timed, work, start);
+        work.elapsed = start.elapsed();
+        if work.elapsed >= crate::twin::PROJECTED_DEADLINE {
+            work.exhausted = true;
+            refused
+        } else {
+            answer
+        }
+    }
+
     pub fn new(seq: u32, sampled_ns: u64, state: &crate::wire::State) -> Result<Self, LocalError> {
         let count = state.joints.len();
         if count > crate::wire::MAX_JOINTS || state.plan.len() != count {
@@ -59,6 +188,8 @@ impl Request {
         }
         let mut request = Self {
             watch: 0,
+            waypoint_count: 0,
+            waypoints: [Waypoint::ZERO; MAX_PROJECTED_POSES],
             model_id: state.model_id,
             sample_seq: seq,
             sampled_ns,
@@ -248,7 +379,7 @@ fn lossy(name: &CStr) -> String {
 /// keeps the types up to `_IO_MAX` (0x1FF) for its own I/O messages, so this is above them.
 const QUERY_KIND: u16 = 0x4651;
 const REPLY_KIND: u16 = 0x4652;
-const VERSION: u16 = 8;
+const VERSION: u16 = 9;
 
 const STATUS_MEASURED: u32 = 0;
 const STATUS_NO_NEIGHBOURS: u32 = 1;
@@ -272,6 +403,9 @@ struct RawRequest {
     joints: [f32; crate::wire::MAX_JOINTS],
     plan: [f32; crate::wire::MAX_JOINTS],
     watch: u64,
+    waypoint_count: u32,
+    reserved: u32,
+    waypoints: [Waypoint; MAX_PROJECTED_POSES],
 }
 
 /// A reply as the two processes exchange it: native byte order, no padding.
@@ -297,7 +431,8 @@ const REQUEST_SIZE: usize = size_of::<RawRequest>();
 const REPLY_SIZE: usize = size_of::<RawReply>();
 
 // Each size is the sum of the fields' sizes: no padding, so every byte is initialised.
-const REQUEST_FIXED_BYTES: usize = 72;
+const REQUEST_FIXED_BYTES: usize = 80 + MAX_PROJECTED_POSES * 216;
+const _: () = assert!(size_of::<Waypoint>() == 216);
 const JOINT_PAIR_BYTES: usize = 2 * size_of::<f32>();
 const REPLY_BYTES: usize = 64;
 const _: () =
@@ -308,6 +443,9 @@ impl From<Request> for RawRequest {
     fn from(request: Request) -> Self {
         Self {
             watch: request.watch,
+            waypoint_count: request.waypoint_count,
+            reserved: 0,
+            waypoints: request.waypoints,
             kind: QUERY_KIND,
             version: VERSION,
             sample_seq: request.sample_seq,
@@ -398,6 +536,24 @@ mod bytes {
             let mut bytes = [0; REQUEST_SIZE];
             put(
                 &mut bytes,
+                offset_of!(Self, waypoint_count),
+                self.waypoint_count.to_ne_bytes(),
+            );
+            put(
+                &mut bytes,
+                offset_of!(Self, reserved),
+                self.reserved.to_ne_bytes(),
+            );
+            for (i, waypoint) in self.waypoints.iter().enumerate() {
+                let at = offset_of!(Self, waypoints) + i * 216;
+                put(&mut bytes, at, waypoint.offset_ns.to_ne_bytes());
+                for (j, value) in waypoint.pose.iter().chain(&waypoint.joints).enumerate() {
+                    put(&mut bytes, at + 8 + j * 4, value.to_ne_bytes());
+                }
+                put(&mut bytes, at + 212, waypoint.reserved.to_ne_bytes());
+            }
+            put(
+                &mut bytes,
                 offset_of!(Self, watch),
                 self.watch.to_ne_bytes(),
             );
@@ -448,6 +604,21 @@ mod bytes {
         }
         pub(in crate::local) fn from_bytes(bytes: [u8; REQUEST_SIZE]) -> Self {
             Self {
+                waypoint_count: u32::from_ne_bytes(take(&bytes, offset_of!(Self, waypoint_count))),
+                reserved: u32::from_ne_bytes(take(&bytes, offset_of!(Self, reserved))),
+                waypoints: std::array::from_fn(|i| {
+                    let at = offset_of!(Self, waypoints) + i * 216;
+                    super::Waypoint {
+                        offset_ns: u64::from_ne_bytes(take(&bytes, at)),
+                        pose: std::array::from_fn(|j| {
+                            f32::from_ne_bytes(take(&bytes, at + 8 + j * 4))
+                        }),
+                        joints: std::array::from_fn(|j| {
+                            f32::from_ne_bytes(take(&bytes, at + 20 + j * 4))
+                        }),
+                        reserved: u32::from_ne_bytes(take(&bytes, at + 212)),
+                    }
+                }),
                 watch: u64::from_ne_bytes(take(&bytes, offset_of!(Self, watch))),
                 kind: u16::from_ne_bytes(take(&bytes, offset_of!(Self, kind))),
                 version: u16::from_ne_bytes(take(&bytes, offset_of!(Self, version))),
@@ -640,11 +811,18 @@ fn reply_to(
 ) -> RawReply {
     if !is_query(request.kind, request.version, length, source_length)
         || request.joint_count as usize > crate::wire::MAX_JOINTS
+        || request.waypoint_count as usize > MAX_PROJECTED_POSES
+        || request.waypoint_count == 1
+        || (request.waypoint_count != 0 && request.watch != 0)
+        || request.reserved != 0
+        || request.waypoints.iter().any(|p| p.reserved != 0)
     {
         return RawReply::REFUSED;
     }
     let answer = answer(Request {
         watch: request.watch,
+        waypoint_count: request.waypoint_count,
+        waypoints: request.waypoints,
         sample_seq: request.sample_seq,
         sampled_ns: request.sampled_ns,
         model_id: request.model_id,
@@ -667,7 +845,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_eight_reply_exact_bytes_and_invalid_gain() {
+    fn projected_waypoints_have_exact_bytes_and_invalid_headers_are_refused() {
+        let mut request = Request {
+            watch: 0,
+            ..REQUEST
+        };
+        request.waypoint_count = 2;
+        request.waypoints[1] = Waypoint::new(
+            1_500_000_000,
+            crate::wire::Pose {
+                x: 4.,
+                y: 5.,
+                yaw: 6.,
+            },
+            &[0.75, -0.5],
+        )
+        .expect("bounded waypoint");
+        let raw = RawRequest::from(request);
+        let encoded = raw.to_bytes();
+        assert_eq!(encoded.len(), 14_504);
+        let mut expected = vec![0u8; 14_504 - 456];
+        expected[..4].copy_from_slice(&2u32.to_ne_bytes());
+        let at = 8 + 216;
+        expected[at..at + 8].copy_from_slice(&1_500_000_000u64.to_ne_bytes());
+        for (i, value) in [4f32, 5., 6., 0.75, -0.5].iter().enumerate() {
+            expected[at + 8 + i * 4..at + 12 + i * 4].copy_from_slice(&value.to_ne_bytes());
+        }
+        assert_eq!(&encoded[456..], expected);
+        assert_eq!(RawRequest::from_bytes(encoded), raw);
+        for bad in [
+            RawRequest { version: 8, ..raw },
+            RawRequest {
+                waypoint_count: 1,
+                ..raw
+            },
+            RawRequest {
+                waypoint_count: 66,
+                ..raw
+            },
+            RawRequest { watch: 22, ..raw },
+            RawRequest { reserved: 1, ..raw },
+        ] {
+            let reply = reply_to(bad, REQUEST_SIZE, REQUEST_SIZE, &mut |_| {
+                panic!("invalid header reached geometry")
+            });
+            assert!(matches!(Reply::try_from(reply), Err(LocalError::Refused)));
+        }
+        let mut bad = raw;
+        bad.waypoints[64].reserved = 1;
+        assert!(matches!(
+            Reply::try_from(reply_to(bad, REQUEST_SIZE, REQUEST_SIZE, &mut |_| panic!(
+                "reserved byte accepted"
+            ))),
+            Err(LocalError::Refused)
+        ));
+    }
+
+    #[test]
+    fn version_nine_reply_exact_bytes_and_invalid_gain() {
         let answer = Answer::Measured {
             gap_m: 0.024,
             retreat_gain_m: 0.081,
@@ -678,7 +913,7 @@ mod tests {
         let raw = RawReply::new(answer, rt::Priority(12));
         let mut expected = [0u8; 64];
         expected[0..2].copy_from_slice(&0x4652u16.to_ne_bytes());
-        expected[2..4].copy_from_slice(&8u16.to_ne_bytes());
+        expected[2..4].copy_from_slice(&9u16.to_ne_bytes());
         expected[8..12].copy_from_slice(&0.024f32.to_ne_bytes());
         expected[12..16].copy_from_slice(&10u32.to_ne_bytes());
         expected[16..24].copy_from_slice(&22_000_000u64.to_ne_bytes());
@@ -687,7 +922,7 @@ mod tests {
         assert_eq!(raw.to_bytes(), expected);
         assert_eq!(
             Reply::try_from(RawReply::from_bytes(expected))
-                .expect("valid version-eight reply")
+                .expect("valid version-nine reply")
                 .answer,
             answer
         );
@@ -703,7 +938,7 @@ mod tests {
         let request = RawRequest::from(REQUEST).to_bytes();
         let mut expected_request = Vec::new();
         expected_request.extend(0x4651u16.to_ne_bytes());
-        expected_request.extend(8u16.to_ne_bytes());
+        expected_request.extend(9u16.to_ne_bytes());
         expected_request.extend(42u32.to_ne_bytes());
         expected_request.extend(123u64.to_ne_bytes());
         expected_request.extend([7u8; 32]);
@@ -717,6 +952,7 @@ mod tests {
             }
         }
         expected_request.extend(11u64.to_ne_bytes());
+        expected_request.resize(REQUEST_SIZE, 0);
         assert_eq!(request.as_slice(), expected_request);
         assert!(Reply::try_from(RawReply { version: 7, ..raw }).is_err());
     }
@@ -781,6 +1017,8 @@ mod tests {
     };
     const REQUEST: Request = Request {
         watch: 11,
+        waypoint_count: 0,
+        waypoints: [Waypoint::ZERO; MAX_PROJECTED_POSES],
         model_id: [7; 32],
         sample_seq: 42,
         sampled_ns: 123,

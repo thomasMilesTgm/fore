@@ -135,6 +135,8 @@ fn client(priority: i32, queries: usize) -> anyhow::Result<()> {
     let mut client = Client::connect(NAME, QUERY_TIMEOUT)?;
     let request = Request {
         watch: 0,
+        waypoint_count: 0,
+        waypoints: [fore::local::Waypoint::ZERO; fore::local::MAX_PROJECTED_POSES],
         model_id: [0; 32],
         sample_seq: 0,
         sampled_ns: 0,
@@ -180,6 +182,8 @@ fn late(timeout: Duration) -> anyhow::Result<()> {
     let sent = Instant::now();
     let result = client.query(Request {
         watch: 0,
+        waypoint_count: 0,
+        waypoints: [fore::local::Waypoint::ZERO; fore::local::MAX_PROJECTED_POSES],
         model_id: [0; 32],
         sample_seq: 0,
         sampled_ns: 0,

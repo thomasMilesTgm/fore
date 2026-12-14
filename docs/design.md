@@ -295,7 +295,7 @@ This argument depends on all of the following, in addition to the cone and clock
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
   neighbour. Once established, ordinary clearance and explicit departures apply. The local query
-  protocol is version 8 (456-byte request, 64-byte reply); the reply includes readiness and the
+  protocol is version 9 (14,504-byte request, 64-byte reply); the reply includes readiness and the
   checked sample's sequence and time.
   The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
   without readiness reports startup failure on the status line and keeps holding; it never treats
@@ -450,7 +450,8 @@ no timing promise there, and a ticker's priority is ignored.
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
-  Both joint arrays have 48 fixed slots. IPC version 8 uses a 456-byte native request.
+  Both joint arrays have 48 fixed slots. IPC version 9 adds bounded projected waypoints
+  after the original 456 request bytes.
   The final native u64 `watch` is zero for the authoritative all-neighbour query, or robot id
   plus one for an advisory query restricted to that neighbour. All preceding offsets are
   unchanged, including the QNX message kind at offset zero. Unknown versions are refused.
@@ -1594,11 +1595,16 @@ controller must still enforce its deadline. `Measured.gap_m > 0` means the certi
 separated; a nonpositive result does not assert a physical collision. `NoNeighbours` is still
 only absence of heard neighbours, not discovery readiness.
 
-This round exposes projection through the Rust controller/twin API used by the simulation.
-The existing two-process IPC remains version 8 and its bytes and ordinary arm/walker control
-remain unchanged; it does not transport arbitrary waypoint arrays. A round-2 controller using
-this API owns its neighbour snapshot directly. A separate-process waypoint controller would
-need a versioned transport extension before using this certificate through `fored`.
+The two-process IPC now exposes projection in version 9. `Request::project` installs
+one candidate with 2–65 `local::Waypoint` entries; `Client::query` uses the same native
+QNX message path or host Unix socket as ordinary clearance. The daemon applies its
+ordinary expected-peer readiness checks, reconstructs geometry outside the neighbour
+lock, and calls the same projection implementation. Geometry reconstruction shares
+the 4 ms deadline with the bounded queries. See `docs/wire.md` for exact fields.
+The path uses absolute `sampled_ns + offset_ns` timestamps. Its first segment is a
+hold at the sampled pose; the daemon trims only elapsed hold time when anchoring to
+its snapshot. Expired holds fail closed. The controller must reject a late reply
+and enforce its own gait and joint limits; a projected answer never bypasses them.
 
 A ball publisher can use `fored --model golf-ball` with the usual id, cell, fleet and socket
 options; omit `--urdf` for its embedded model. The existing `fore-robot` script runner explicitly
@@ -1609,4 +1615,5 @@ Projection certifies clearance, not actuator feasibility: each controller still 
 own model's rate caps. Waypoint offsets refer to `Snapshot::at_ns`, not to reply receipt.
 Include an initial hold covering computation/dispatch latency, follow the certified absolute
 timetable and reject an answer received too late; shifting the whole plan later needs a new
-query. The query timing excludes waypoint reconstruction and IPC transport.
+query. The in-process API timing excludes waypoint reconstruction and IPC transport; the
+v9 IPC timing test includes both.

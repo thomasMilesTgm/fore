@@ -640,6 +640,8 @@ mod tests {
         };
         let request = local::Request {
             watch: 0,
+            waypoint_count: 0,
+            waypoints: [local::Waypoint::ZERO; local::MAX_PROJECTED_POSES],
             model_id: [0; 32],
             sample_seq: 42,
             sampled_ns: 123,

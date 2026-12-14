@@ -627,6 +627,14 @@ impl Daemon {
         if let Some(neighbour) = controller.missing(&snapshot, &self.expected) {
             return Answer::Untrusted { neighbour };
         }
+        if request.waypoint_count != 0 {
+            return request.projected_clearance(
+                self.robot,
+                &self.shape,
+                &snapshot,
+                &mut twin::ProjectedWork::default(),
+            );
+        }
         if request.watch == 0 {
             snapshot.motion_clearance(self.robot, current, golf)
         } else {
@@ -1238,6 +1246,50 @@ mod handover_tests {
             model_id: daemon.shape.id(),
         };
         (daemon, state, obstacle)
+    }
+
+    #[test]
+    fn projected_queries_use_waypoints_and_require_expected_peers() {
+        let xml = cells::ARM_URDF.replace(
+            "</link>",
+            "<collision><geometry><box size='0.1 0.1 0.1'/></geometry></collision></link>",
+        );
+        let shape = Shape::from_urdf(Model::RebotArm, &xml).expect("arm fixture");
+        let (daemon, state, _) = query_fixture(shape, true);
+        let mut workspace = fore::bounds::Workspace::for_shape(&daemon.shape).expect("workspace");
+        let hold = local::Waypoint::new(0, state.pose, &state.joints).expect("hold");
+        let mut end = hold;
+        end.offset_ns = 1_500_000_000;
+        let request = local::Request::new(42, NOW, &state)
+            .expect("request")
+            .project(&[hold, end])
+            .expect("path");
+        let mut controller = ControllerSession::default();
+        assert!(
+            matches!(daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
+            Answer::Measured { gap_m, .. } if gap_m > 0.)
+        );
+        let mut next = hold;
+        next.offset_ns = 10_000_000;
+        end.pose[0] = 10.;
+        let request = local::Request::new(43, NOW, &state)
+            .expect("request")
+            .project(&[hold, next, end])
+            .expect("path");
+        assert!(
+            matches!(daemon.clearance(&mut workspace, &request, &mut controller, || NOW),
+            Answer::Measured { gap_m, .. } if gap_m < 0.)
+        );
+        locked(&daemon.neighbours).forget(2);
+        assert_eq!(
+            daemon.clearance(
+                &mut workspace,
+                &request,
+                &mut ControllerSession::default(),
+                || NOW
+            ),
+            Answer::Untrusted { neighbour: 2 }
+        );
     }
 
     #[test]

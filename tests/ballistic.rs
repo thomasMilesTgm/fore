@@ -563,3 +563,113 @@ fn file_and_embedded_ball_identity_agree() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
+    use fore::local::Request;
+    use fore::local::Waypoint;
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .unwrap();
+    let joints = vec![0.; shape.tree().joint_count()];
+    let pose = Pose {
+        x: 0.,
+        y: 0.,
+        yaw: 0.,
+    };
+    let state = fore::wire::State {
+        model: Model::Rpo,
+        model_id: shape.id(),
+        cell: 0,
+        pose,
+        joints: joints.clone(),
+        plan: joints.clone(),
+        horizon_ms: 0,
+        ballistic: None,
+        box_event: None,
+    };
+    let request = Request::new(7, 0, &state)
+        .unwrap()
+        .project(
+            &(0..=60)
+                .map(|i| Waypoint::new(i * 25_000_000, pose, &joints).unwrap())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let mut snap = snapshot(sample(4.));
+    snap.at_ns = 1_000_000;
+    snap.seen[0].age_ns = Some(1_000_000);
+    snap.seen.push(Seen {
+        robot: 20,
+        seq: 1,
+        state: Some(1),
+        age_ns: Some(1_000_000),
+        delay_ns: Some(0),
+        geometry: Some(Arc::new(
+            shape.positioned(Pose { x: 30., ..pose }, &joints).unwrap(),
+        )),
+    });
+    let mut work = ProjectedWork::default();
+    let answer = request.projected_clearance(10, &shape, &snap, &mut work);
+    assert!(gap(answer) > 0.);
+    assert_eq!(work.queries, 120);
+    for bad in 0..9 {
+        let mut request = request;
+        match bad {
+            0 => request.waypoint_count = 66,
+            1 => request.waypoint_count = 1,
+            2 => request.watch = 43,
+            3 => request.waypoints[1].offset_ns = 1_000_000,
+            4 => request.waypoints[1].pose[0] = 0.1,
+            5 => request.waypoints[2].offset_ns = request.waypoints[1].offset_ns,
+            6 => request.waypoints[60].offset_ns = 1_500_000_001,
+            7 => request.waypoints[2].joints[0] = f32::NAN,
+            _ => request.sampled_ns = 2_000_000,
+        }
+        assert!(
+            matches!(
+                request.projected_clearance(10, &shape, &snap, &mut work),
+                Answer::Untrusted { .. }
+            ),
+            "case {bad}"
+        );
+    }
+
+    // The same geometry through the actual transport, including reconstruction in the server.
+    let name = format!("fore-projection-{}", std::process::id());
+    let mut server = fore::local::Server::bind(&name).unwrap();
+    let serving = std::thread::spawn(move || {
+        for _ in 0..200 {
+            server
+                .serve_ready_one(|request, _| {
+                    (
+                        request.projected_clearance(
+                            10,
+                            &shape,
+                            &snap,
+                            &mut ProjectedWork::default(),
+                        ),
+                        true,
+                    )
+                })
+                .unwrap();
+        }
+    });
+    let mut client = fore::local::Client::connect(&name, fore::local::QUERY_TIMEOUT).unwrap();
+    let mut worst = std::time::Duration::ZERO;
+    for _ in 0..200 {
+        let start = std::time::Instant::now();
+        let reply = client.query(request).unwrap();
+        worst = worst.max(start.elapsed());
+        assert!(reply.ready);
+        assert!(gap(reply.answer) > 0.);
+        assert_eq!(reply.sample_seq, 7);
+    }
+    serving.join().unwrap();
+    assert!(worst < fore::local::QUERY_TIMEOUT);
+    println!(
+        "v9 projected IPC: 200 x 60 intervals x 2 neighbours including FK and transport, worst {worst:?}"
+    );
+}

@@ -155,18 +155,42 @@ than the last state heard on that cell. Leaving the last heard cell discards the
 including its clock and delayed states. Silence alone never discards a neighbour.
 
 
-## Local controller IPC version 8
+## Local controller IPC version 9
 
 This native-endian same-host protocol is separate from UDP STATE. The request
-remains 456 bytes and the reply 64 bytes. Both start with a u16 kind (0x4651
-request, 0x4652 reply) and u16 version **8**. Version 7 peers are rejected.
-Request fields and offsets are unchanged (including current joints, plan and
-`watch` at byte 448).
+is 14,504 bytes and the reply 64 bytes. Both start with a u16 kind (0x4651
+request, 0x4652 reply) and u16 version **9**. Older peers are rejected.
+The first 456 request bytes retain their offsets (current joints, plan and `watch`
+at byte 448). The v9 suffix is:
+
+| Request offset | Bytes | Field |
+| --- | --- | --- |
+| 456 | 4 | waypoint count, u32; zero selects ordinary clearance |
+| 460 | 4 | reserved zero |
+| 464 | 14,040 | 65 waypoint slots of 216 bytes each |
+
+Each waypoint is an offset in nanoseconds (u64), base x/y/yaw (three f32),
+48 joint positions (f32), and four reserved zero bytes. Offsets are relative
+to `sampled_ns`, **not reply arrival**. Counts 1 and above 65 are refused, as
+are nonzero reserved fields and projected requests with nonzero `watch`. Unused
+slots are zero from the constructor; unused joint values do not participate.
+A projected path starts at offset zero, increases strictly, and ends by 1.5 s.
+The first two poses must equal the sampled pose and joints: this initial hold
+covers dispatch and computation. The server subtracts elapsed time from later
+offsets; if the hold has expired, it refuses the request. The controller must
+also reject replies arriving after that hold and follow the original absolute
+timetable. No automatic shift or retry can grant motion.
+
+Each request carries one candidate. Geometry reconstruction and continuous
+projection share the 4 ms work deadline and 128-query budget; ordinary readiness
+and expected-peer checks apply before projection. Controllers retain the 5 ms
+transport deadline and actuator limiter and split candidates across control
+steps when necessary. Projection returns zero retreat gain.
 
 | Reply offset | Bytes | Field |
 | --- | --- | --- |
 | 0 | 2 | kind 0x4652 |
-| 2 | 2 | version 8 |
+| 2 | 2 | version 9 |
 | 4 | 4 | status |
 | 8 | 4 | planned gap, f32 |
 | 12 | 4 | nearest neighbour, u32 |

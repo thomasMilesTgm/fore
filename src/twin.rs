@@ -792,7 +792,16 @@ impl Snapshot {
         poses: &[TimedPose<'_>],
         work: &mut ProjectedWork,
     ) -> Answer {
-        let start = std::time::Instant::now();
+        self.projected_clearance_since(own_robot, poses, work, std::time::Instant::now())
+    }
+
+    pub(crate) fn projected_clearance_since(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+    ) -> Answer {
         *work = ProjectedWork::default();
         let mut run = || {
             let refused = Answer::Untrusted {
