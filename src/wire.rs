@@ -46,14 +46,22 @@ pub enum Model {
     /// roboto_origin humanoid: the joints in the order its URDF lists them.
     Rpo = 1,
     GolfBall = 2,
+    Golfer = 3,
+    Target = 4,
 }
 
 impl Model {
     fn from_byte(byte: u8) -> Result<Self, WireError> {
-        [Self::RebotArm, Self::Rpo, Self::GolfBall]
-            .into_iter()
-            .find(|model| *model as u8 == byte)
-            .ok_or(WireError::UnknownModel(byte))
+        [
+            Self::RebotArm,
+            Self::Rpo,
+            Self::GolfBall,
+            Self::Golfer,
+            Self::Target,
+        ]
+        .into_iter()
+        .find(|model| *model as u8 == byte)
+        .ok_or(WireError::UnknownModel(byte))
     }
 }
 

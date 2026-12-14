@@ -70,9 +70,9 @@ const INGEST_POLL_MS: libc::c_int = 20;
 
 const PROGRAM: &str = "fored";
 const USAGE: &str = "\
-fored --id <n> --model rebot-arm|rpo|golf-ball --cell <n>
+fored --id <n> --model rebot-arm|rpo|golf-ball|golfer|target --cell <n>
       [--urdf <file>]                 required for arms/walkers; omitted for embedded golf-ball
-      [--layout jobs|five|arms]        mounting layout (default five)
+      [--layout jobs|five|arms|fore|fore-deaf]        mounting layout (default five)
       [--arm-urdf <file>]              other arm model (default models/ or /data on QNX)
       [--humanoid-urdf <file>]         other humanoid model
       [--listen-cell <n>]...           another cell whose states to hear
@@ -83,6 +83,7 @@ fored --id <n> --model rebot-arm|rpo|golf-ball --cell <n>
       [--bus-port <n>]                 where the robot's joint states arrive (default 7401)
       [--name <name>]                  the name queries are served under (default fore-query-<id>)
       [--cpu <n>]                      the CPU the publish thread is kept on (default: the last)
+      [--ground-only <z>]              trusted contract: all bodies listed, only unlisted obstacle is ground
       [--quiet]                        no line of counters each second
 
 Two daemons on one machine need different --port, --bus-port and --name.
@@ -225,6 +226,8 @@ impl ControllerSession {
 }
 
 struct Daemon {
+    deaf_to: Option<u32>,
+    ground_z: Option<f64>,
     robot: u32,
     expected: Vec<u32>,
     cell: u8,
@@ -268,17 +271,27 @@ fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     }
-    let jobs = args
+    let ground_z: Option<f64> = args.optional("--ground-only")?;
+    anyhow::ensure!(
+        ground_z.is_none_or(f64::is_finite),
+        "ground height must be finite"
+    );
+    let layout = args
         .optional::<String>("--layout")?
-        .map(|v| {
-            anyhow::ensure!(
-                v == "jobs" || v == "five" || v == "arms",
-                "unknown layout {v}"
-            );
-            Ok(v == "jobs")
-        })
-        .transpose()?
-        .unwrap_or(false);
+        .unwrap_or_else(|| "five".into());
+    anyhow::ensure!(
+        ["five", "arms", "jobs", "fore", "fore-deaf"].contains(&layout.as_str()),
+        "unknown layout {layout}"
+    );
+    let jobs = layout == "jobs";
+    let fore_scene = layout.starts_with("fore");
+    let deaf_to = args
+        .optional::<u32>("--deaf-to")?
+        .or(if layout == "fore-deaf" {
+            Some(21)
+        } else {
+            None
+        });
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
@@ -323,9 +336,11 @@ fn main() -> anyhow::Result<()> {
         cpus - 1
     );
 
-    let shape = if model == Model::GolfBall {
+    let shape = if matches!(model, Model::Golfer | Model::Target) {
+        fore::fore_scene::humanoid(model)?
+    } else if model == Model::GolfBall {
         anyhow::ensure!(
-            urdf_path.is_none(),
+            urdf_path.is_none() || fore_scene,
             "golf-ball uses its embedded model; omit --urdf"
         );
         fore::ballistic::shape()?
@@ -345,15 +360,25 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("in {urdf_path}"))?
     };
     let urdf_path = urdf_path.as_deref().unwrap_or("embedded golf-ball");
-    let models = [Model::RebotArm, Model::Rpo, Model::GolfBall]
+    let kinds = if fore_scene {
+        vec![Model::Golfer, Model::GolfBall, Model::Target]
+    } else {
+        vec![Model::RebotArm, Model::Rpo, Model::GolfBall]
+    };
+    let models = kinds
         .into_iter()
         .map(|kind| {
+            if matches!(kind, Model::Golfer | Model::Target) {
+                return fore::fore_scene::humanoid(kind).context("golf humanoid");
+            }
             if kind == model {
                 return Ok(shape.clone());
             }
             let path = match kind {
                 Model::RebotArm => arm_urdf.as_deref().unwrap_or(fore::bounds::ARM_URDF_PATH),
                 Model::GolfBall => return fore::ballistic::shape().context("golf-ball model"),
+                Model::Golfer => "models/rpo/urdf/golfer.urdf",
+                Model::Target => "models/rpo/urdf/target.urdf",
                 Model::Rpo => humanoid_urdf
                     .as_deref()
                     .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
@@ -370,8 +395,16 @@ fn main() -> anyhow::Result<()> {
             .with_context(|| format!("in {path}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let regions = if jobs { cells::jobs()? } else { cells::demo()? };
-    let expected = expected_neighbours(robot, &expected, &models, &regions, &listen_cells)?;
+    let regions = if fore_scene {
+        fore::fore_scene::cells()
+    } else if jobs {
+        cells::jobs()?
+    } else {
+        cells::demo()?
+    };
+    let mut expected = expected_neighbours(robot, &expected, &models, &regions, &listen_cells)?;
+    let deaf_to = deaf_to.filter(|_| robot == 22);
+    expected.retain(|id| Some(*id) != deaf_to);
     let models = fore::bounds::Models::new(models);
     let group = net::cell_group(cell)?;
     let groups = [cell]
@@ -384,6 +417,7 @@ fn main() -> anyhow::Result<()> {
     let neighbours = Neighbours::new(robot);
     let configured_peers = peers
         .iter()
+        .filter(|peer| Some(peer.robot) != deaf_to)
         .map(|peer| (peer.robot, (SocketAddr::V4(peer.address), true)))
         .collect();
     // Several daemons on one machine share the state port, and each hears the groups' states
@@ -406,6 +440,8 @@ fn main() -> anyhow::Result<()> {
     );
     let state_socket = states.as_ref().unwrap_or(&unicast).try_clone()?;
     let daemon = Arc::new(Daemon {
+        deaf_to,
+        ground_z: if fore_scene { Some(0.) } else { ground_z },
         robot,
         expected,
         cell,
@@ -628,10 +664,11 @@ impl Daemon {
             return Answer::Untrusted { neighbour };
         }
         if request.waypoint_count != 0 {
-            return request.projected_clearance(
+            return request.projected_clearance_in_environment(
                 self.robot,
                 &self.shape,
                 &snapshot,
+                self.ground_z,
                 &mut twin::ProjectedWork::default(),
             );
         }
@@ -833,6 +870,9 @@ impl Daemon {
         received_ns: u64,
         workspace: &mut fore::bounds::Workspace,
     ) -> anyhow::Result<()> {
+        if self.deaf_to == Some(message.robot) && !matches!(message.body, wire::Body::Ping) {
+            return Ok(());
+        }
         let Message {
             robot,
             seq,
@@ -1203,6 +1243,8 @@ mod handover_tests {
             Heard::Kept
         );
         let daemon = Daemon {
+            deaf_to: None,
+            ground_z: None,
             robot: 1,
             expected: if measured { vec![2] } else { vec![] },
             cell: 0,
@@ -1246,6 +1288,57 @@ mod handover_tests {
             model_id: daemon.shape.id(),
         };
         (daemon, state, obstacle)
+    }
+
+    #[test]
+    fn deaf_target_still_answers_clock_pings_without_holding_ball_state() {
+        let shape = Shape::from_urdf(Model::RebotArm, cells::ARM_URDF).expect("fixture");
+        let (mut daemon, state, _) = query_fixture(shape, true);
+        daemon.deaf_to = Some(21);
+        locked(&daemon.membership)[0] = true;
+        let mut work = fore::bounds::Workspace::for_shape(&daemon.shape).expect("workspace");
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("ping socket");
+        sender
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("timeout");
+        let address = sender.local_addr().expect("address");
+        daemon
+            .take_in(
+                Message {
+                    robot: 21,
+                    seq: 1,
+                    sent_ns: NOW,
+                    body: wire::Body::State(state),
+                },
+                address,
+                NOW,
+                &mut work,
+            )
+            .expect("ignored state");
+        assert!(!locked(&daemon.neighbours).contains(21));
+        daemon
+            .take_in(
+                Message {
+                    robot: 21,
+                    seq: 2,
+                    sent_ns: NOW,
+                    body: wire::Body::Ping,
+                },
+                address,
+                NOW,
+                &mut work,
+            )
+            .expect("ping reply");
+        let mut bytes = [0; wire::MAX_DATAGRAM];
+        let (n, _) = sender.recv_from(&mut bytes).expect("pong received");
+        assert!(matches!(
+            Message::decode(&bytes[..n]).expect("pong bytes").body,
+            wire::Body::Pong {
+                ping_sent_ns: NOW,
+                ..
+            }
+        ));
+        assert!(!locked(&daemon.neighbours).contains(21));
     }
 
     #[test]

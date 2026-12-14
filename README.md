@@ -137,8 +137,8 @@ and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 
-Live viewing requires `--layout jobs` or `--layout five`; the bridge refuses
-startup without it because the layouts have distinct arm model identities.
+Live viewing requires an explicit `--layout` (`jobs`, `five`, `arms`, `fore`, or
+`fore-deaf`); the bridge refuses startup without it because layouts have distinct model identities.
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.
@@ -193,8 +193,17 @@ The golf-ball motion model is the start of a “fore!” demo: a fast object sha
 its trajectory model so another robot can plan against a predicted cone instead
 of a top-speed blob. It now includes deterministic quadratic drag, bounded
 integration error, 0.2 m/s² residual uncertainty, and a passive-contact envelope.
-Club strikes and unknown or energy-adding contacts retain conservative fallback. The golfer/target
-scene and `fore`/`fore-deaf` launch layouts are not yet available: the current
-feasibility probe refuses every tested dodge. Run
-`cargo run --release --example fore_probe` for the measured candidates; see the
-[contact proof and limits](docs/design.md#drag-receiver-only-contact-exclusion-and-the-retreat-limit).
+Club strikes and unknown or energy-adding contacts retain conservative fallback.
+
+Run `scripts/viewer --simulate --layout fore` for the golf scene, or use `--layout fore-deaf`
+to see the target hit and topple. `scripts/demo start fore` and `fore-deaf` run the three
+controllers across the two nodes. The golfer's attached club strikes a ball toward a target
+16.5 m away. As with the arms' watched-robot advisory, the predicted flight chooses a sidestep;
+only positive clearance over a 40 ms portion grants movement, refreshed every 20 ms through
+local IPC v9. The joke has a real point: a fast object can share its trajectory model, and a
+robot can choose against its predicted arc while checking permission against conservative
+cones. Select target 22 and add `&arc=1` to show its conditional free-flight advisory. The yellow
+ball halo is a visibility marker, not collision geometry. Run
+`cargo run --release --features bridge --example fore_proof` for 20 seeds of each take,
+including IPC deadlines, containment and all listening pairs. See the
+[scene contract](docs/design.md#fore-golf-scene) and [measurements](docs/measurements.md).

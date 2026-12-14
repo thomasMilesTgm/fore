@@ -45,6 +45,8 @@ impl Sizes {
         match model {
             Model::RebotArm => &REBOT_ARM,
             Model::Rpo => &RPO,
+            Model::Golfer => &GOLFER,
+            Model::Target => &TARGET,
             Model::GolfBall => &GOLF_BALL,
         }
     }
@@ -171,7 +173,7 @@ impl Limits {
                 base_turn_rate: 0.,
                 joint_turn_rate: 0.,
             },
-            Model::Rpo => Self {
+            Model::Rpo | Model::Golfer | Model::Target => Self {
                 base_speed: RPO_WALKING_SPEED,
                 base_turn_rate: RPO_TURN_RATE,
                 joint_turn_rate: RPO_JOINT_RATE,
@@ -313,4 +315,35 @@ fn double(point: [f32; 3]) -> Vector3 {
 pub const GOLF_BALL: Sizes = Sizes {
     base_height: 0.,
     links: &[LinkSize::new("ball", 0.021335, 0.021335, None)],
+};
+
+// Club collision solids and the fall pivot are part of the ordinary cap geometry.
+const fn golfer_links() -> [LinkSize; RPO.links.len() + 2] {
+    let mut out =
+        [LinkSize::new("club", 0.10, 0.85, Some([0., 0., -0.763626])); RPO.links.len() + 2];
+    let mut i = 0;
+    while i < RPO.links.len() {
+        out[i] = RPO.links[i];
+        i += 1;
+    }
+    out[RPO.links.len() + 1] = LinkSize::new("tee", 0.005, 0.03, Some([0., 0., 0.028665]));
+    out
+}
+const fn target_links() -> [LinkSize; RPO.links.len() + 2] {
+    let mut out = [LinkSize::new("fall_pivot", 0., 0., None); RPO.links.len() + 2];
+    let mut i = 0;
+    while i < RPO.links.len() {
+        out[i] = RPO.links[i];
+        i += 1;
+    }
+    out[RPO.links.len() + 1] = LinkSize::new("fall_riser", 0., 0.754, None);
+    out
+}
+pub const GOLFER: Sizes = Sizes {
+    base_height: RPO.base_height,
+    links: &golfer_links(),
+};
+pub const TARGET: Sizes = Sizes {
+    base_height: 0.,
+    links: &target_links(),
 };

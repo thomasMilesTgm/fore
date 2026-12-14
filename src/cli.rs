@@ -64,7 +64,7 @@ impl OptionValue for Ipv4Addr {
 }
 
 impl OptionValue for Model {
-    const EXPECTED: &'static str = "rebot-arm, rpo or golf-ball";
+    const EXPECTED: &'static str = "rebot-arm, rpo, golf-ball, golfer or target";
 }
 
 impl OptionValue for Pose {
@@ -159,6 +159,8 @@ impl FromStr for Model {
         match name {
             "rebot-arm" => Ok(Self::RebotArm),
             "rpo" => Ok(Self::Rpo),
+            "golfer" => Ok(Self::Golfer),
+            "target" => Ok(Self::Target),
             "golf-ball" => Ok(Self::GolfBall),
             _ => Err(Unreadable(Self::EXPECTED)),
         }

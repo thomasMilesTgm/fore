@@ -805,7 +805,7 @@ impl Snapshot {
         answer
     }
 
-    fn projected_clearance_above_ground_since(
+    pub(crate) fn projected_clearance_above_ground_since(
         &self,
         own_robot: u32,
         poses: &[TimedPose<'_>],

@@ -20,6 +20,8 @@ pub fn model_name(model: Model) -> &'static str {
     match model {
         Model::RebotArm => "rebot_arm",
         Model::Rpo => "rpo",
+        Model::Golfer => "golfer",
+        Model::Target => "target",
         Model::GolfBall => "golf-ball",
     }
 }

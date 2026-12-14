@@ -1,3 +1,4 @@
+import { GOLF_VARIANTS } from "./golf-variants.js";
 import { fetchResponse } from './download.js';
 // Keep these revisions in step with scripts/fetch-models. No robot assets ship with the page.
 export const MODEL_SOURCES = {
@@ -16,6 +17,12 @@ export const MODEL_SOURCES = {
 // A local server can have models even on a non-localhost name. Try its URDF first, then the
 // pinned upstream source. Relative mesh names resolve beside whichever URDF actually loaded.
 export async function modelSource(name, base = document.baseURI, fetcher = fetch) {
+  if (GOLF_VARIANTS[name]) {
+    const source = await modelSource('rpo', base, fetcher);
+    return { ...source, text: source.text.replace('</robot>', GOLF_VARIANTS[name] + '</robot>') };
+  }
+  if (name === 'golf-ball') return { url: new URL('models/golf-ball/ball.urdf', base).href,
+    text: `<robot name="golf-ball"><link name="ball"><visual><geometry><sphere radius="0.021335"/></geometry></visual><collision><geometry><sphere radius="0.021335"/></geometry></collision></link></robot>` };
   const source = MODEL_SOURCES[name];
   if (!source) throw new Error(`Unknown model: ${name}`);
   const local = new URL(`models/${name}/${source.path}`, base).href;

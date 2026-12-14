@@ -699,3 +699,141 @@ Final timing samples:
 - `BEST gap=-0.12663795 distance=12 mean_vx=16 launch_vx=16.47518641485087 vz=5.0192 impact=0.7500 horizon=0.75 published_contact_after=0.0000 direction=+1; worst query=704.252µs`
 - `REFERENCE launch=[13.550230535257812, 0.0, 7.0962675899269945] speed=15.295939 angle=27.641090 encounter=1.269231 nominal_ground=1.427860`
 - `ALTERNATIVE positive-step-only minimum_gap=0.361959 hypothetical_sampled_surface_lower_gap=0.380099 worst=478.554µs; no terminal viability or scene acceptance claim`
+
+
+## Fore scene with advisory and expiring permission
+
+This completed scene supersedes the earlier scene blockers above. The long-range
+arc is advisory, in the same sense as the arms' watched-robot advisory. Only
+positive all-neighbour projected clearance grants a short motion portion.
+
+The target is 16.5 m from a ball resting at `(0,0,0.05)` m. The club head
+launches it at `(13.55023,0,7.09627)` m/s: 15.296 m/s at 27.64 degrees,
+with nominal encounter 1.269 s after launch and about 1.43 s to first ground
+contact on the undisturbed arc. The quadratic drag coefficient is
+0.00477056 m⁻¹, residual acceleration cap 0.2 m/s², and position/velocity
+uncertainties 5 mm and 0.05 m/s. The scripted address lasts 2 s;
+the proof's deaf contact occurs at scene time 4.260 s. Drag, residual
+acceleration and passive-contact bounds are unchanged. Seeded lateral residual
+acceleration is at most 0.04 m/s², identical between takes. Ground bounce uses
+vertical restitution 0.45 and horizontal retention 0.8; target contact retains
+0.2 of speed while deflecting backward/down. The fall reaches π/2 at 1.5 rad/s.
+
+Each permission covers 40 ms, refreshed every 20 ms, including a 5 ms dispatch
+hold. The moving part is capped at 0.5 m/s, yielding nominal 0.375 m/s progress
+with repeated dispatch holds. Permission expires on its absolute timeline or
+IPC reconnection. The v9 server uses the shared 128-query budget and 4 ms guard;
+the controller refuses replies at or after 5 ms. Receiver-only contact
+exclusion retains all other bodies and ground, with the original promise
+covering history. The publisher conservatively allows passive contact from
+zero, so these results do not rely on extending a contact-free promise from
+unstamped plant truth.
+
+No viability argument is needed for the containment claim: refusal holds,
+and both hold and permitted motion respect the caps. Holding does not guarantee
+that a moving ball misses. Liveness is demonstrated below, not claimed generally.
+
+The release proof uses actual local IPC v9 transport, six-second takes, 10 ms
+truth sampling, 20 ms publication/control, random 0–20 ms delivery delays and
+1% additional 60 ms delays. All 40 takes pass: zero claim/belief violations,
+600 ball-containment checks per take, all six directed pairs covered in dodge
+and all five listening pairs in deaf. The intentionally unheard pair is absent,
+not a violation. Every dodge responds 10 ms after its first in-flight sample,
+and every deaf take contacts and falls. There are 1,340 projected requests,
+no deadline misses, and a worst release IPC round trip of 0.373 ms.
+
+Mesh miss is physical Golf collision-mesh separation near the encounter; the
+other distance is the conservative geometry-clearance lower bound. Both are
+sampled at 10 ms, not exact continuous-time minima. Negative deaf lower bounds
+are overlapping enclosures; actual mesh contact separately confirms the hit.
+These are complete-scene miss measurements, distinct from the earlier
+idealized 0.362 m minimum permission gap. This scene includes dispatch holds,
+delayed samples, the attached club, tee and target collision meshes. Its
+smallest sampled mesh miss is 0.223816 m; the smallest sampled geometry lower
+bound is 0.202353 m.
+
+| Seed | Take | Mesh miss (m) | Clearance lower bound (m) | Response (ms) | Contact (s) | Fell | Queries | Worst (ms) |
+|---|---|---:|---:|---:|---:|---|---:|---:|
+| 1 | dodge | 0.228501 | 0.207019 | 10 | — | false | 67 | 0.276 |
+| 2 | dodge | 0.245698 | 0.224139 | 10 | — | false | 67 | 0.218 |
+| 3 | dodge | 0.239432 | 0.217912 | 10 | — | false | 67 | 0.242 |
+| 4 | dodge | 0.234758 | 0.213242 | 10 | — | false | 67 | 0.259 |
+| 5 | dodge | 0.250364 | 0.228811 | 10 | — | false | 67 | 0.266 |
+| 6 | dodge | 0.223816 | 0.202353 | 10 | — | false | 67 | 0.259 |
+| 7 | dodge | 0.250388 | 0.228811 | 10 | — | false | 67 | 0.260 |
+| 8 | dodge | 0.234747 | 0.213242 | 10 | — | false | 67 | 0.255 |
+| 9 | dodge | 0.239446 | 0.217912 | 10 | — | false | 67 | 0.258 |
+| 10 | dodge | 0.245678 | 0.224139 | 10 | — | false | 67 | 0.373 |
+| 11 | dodge | 0.228509 | 0.207019 | 10 | — | false | 67 | 0.259 |
+| 12 | dodge | 0.255079 | 0.233485 | 10 | — | false | 67 | 0.261 |
+| 13 | dodge | 0.230063 | 0.208575 | 10 | — | false | 67 | 0.272 |
+| 14 | dodge | 0.244135 | 0.222582 | 10 | — | false | 67 | 0.291 |
+| 15 | dodge | 0.240993 | 0.219468 | 10 | — | false | 67 | 0.257 |
+| 16 | dodge | 0.233195 | 0.211686 | 10 | — | false | 67 | 0.220 |
+| 17 | dodge | 0.251927 | 0.230369 | 10 | — | false | 67 | 0.259 |
+| 18 | dodge | 0.225378 | 0.203909 | 10 | — | false | 67 | 0.261 |
+| 19 | dodge | 0.248825 | 0.227254 | 10 | — | false | 67 | 0.257 |
+| 20 | dodge | 0.236309 | 0.214799 | 10 | — | false | 67 | 0.248 |
+| 1 | deaf | 0.000000 | -0.138598 | — | 4.260 | true | 0 | 0.000 |
+| 2 | deaf | 0.000000 | -0.121323 | — | 4.260 | true | 0 | 0.000 |
+| 3 | deaf | 0.000000 | -0.127605 | — | 4.260 | true | 0 | 0.000 |
+| 4 | deaf | 0.000000 | -0.132316 | — | 4.260 | true | 0 | 0.000 |
+| 5 | deaf | 0.000000 | -0.116612 | — | 4.260 | true | 0 | 0.000 |
+| 6 | deaf | 0.000000 | -0.143309 | — | 4.260 | true | 0 | 0.000 |
+| 7 | deaf | 0.000000 | -0.116612 | — | 4.260 | true | 0 | 0.000 |
+| 8 | deaf | 0.000000 | -0.132316 | — | 4.260 | true | 0 | 0.000 |
+| 9 | deaf | 0.000000 | -0.127605 | — | 4.260 | true | 0 | 0.000 |
+| 10 | deaf | 0.000000 | -0.121323 | — | 4.260 | true | 0 | 0.000 |
+| 11 | deaf | 0.000000 | -0.138598 | — | 4.260 | true | 0 | 0.000 |
+| 12 | deaf | 0.000000 | -0.111901 | — | 4.260 | true | 0 | 0.000 |
+| 13 | deaf | 0.000000 | -0.137028 | — | 4.260 | true | 0 | 0.000 |
+| 14 | deaf | 0.000000 | -0.122894 | — | 4.260 | true | 0 | 0.000 |
+| 15 | deaf | 0.000000 | -0.126035 | — | 4.260 | true | 0 | 0.000 |
+| 16 | deaf | 0.000000 | -0.133887 | — | 4.260 | true | 0 | 0.000 |
+| 17 | deaf | 0.000000 | -0.115042 | — | 4.260 | true | 0 | 0.000 |
+| 18 | deaf | 0.000000 | -0.141739 | — | 4.260 | true | 0 | 0.000 |
+| 19 | deaf | 0.000000 | -0.118183 | — | 4.260 | true | 0 | 0.000 |
+| 20 | deaf | 0.000000 | -0.130746 | — | 4.260 | true | 0 | 0.000 |
+
+Validation ran serially; wall times include command startup/builds.
+Both clippy invocations used `--all-targets -- -D warnings`. The default tests
+passed 227 tests (one ignored); bridge tests passed 305 (two ignored), including
+the complete 40-take golf proof. Viewer unit tests passed all 24 checks.
+
+| Check | Seconds | Result |
+|---|---:|---|
+| fmt | 0.246 | passed |
+| clippy | 0.287 | passed |
+| clippy-bridge | 0.242 | passed |
+| tests | 15.808 | passed |
+| tests-bridge | 61.355 | passed |
+| viewer | 0.703 | passed |
+| viewer-server | 1.066 | passed |
+| live | 36.101 | passed |
+| fore | 20.889 | passed |
+| figure8 | 163.953 | passed |
+| jobs | 726.733 | passed |
+| probe | 2.462 | passed |
+| browser | 225.353 | passed |
+| golf-browser | 73.109 | passed |
+
+The unchanged figure8 proof passed 1,200,860 requests; worst query 1.935202 ms, with zero deadline misses and violations.
+
+The unchanged jobs proof passed 6,343,245 requests; worst query 2.177898 ms, with zero deadline misses and violations.
+
+The complete browser regression passed, including mesh imports, picking, lifecycle,
+controls, captions, corrupt STL, network/kernel fallback, the original live
+layout and both golf takes. A focused rerun after widening the golf camera
+verified that golfer 20 and target 22 are inside the viewport, the club and tee
+are loaded, the ball marker is visible, and the upright/fallen poses render.
+Generated geometry WASM was built from the existing pinned vendor source.
+
+`node scripts/test-fore-live.mjs` also passed both takes using separate host
+daemons and controllers. The final listening target moved 0.457499 m and
+remained upright; the deaf target held its base and fell to 1.570796 rad.
+There were zero invalid states, zero cap/claim violations and zero belief
+violations. The runs performed 80,958 and 80,036 cap checks respectively;
+248 and 111 belief checks were explicitly uncertain, not counted as successes.
+The 5 ms flight substeps and per-sample physical-contact ingestion prevent the
+20 ms publisher from skipping the mesh impact. These are host measurements,
+not a measured QNX scheduling bound. No VM files or paths were inspected.

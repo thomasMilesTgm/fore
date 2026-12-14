@@ -1706,8 +1706,8 @@ segment-distance and rounding calculation has been removed. The shared named
 
 The December 14 follow-up accepts changes 1 and 3, rejects change 2 as stated,
 and does not extend the retreat permission to overlapping projected cones.
-The scene remains unimplemented; these are core model changes and feasibility
-measurements, not a swing/dodge/deaf acceptance proof.
+These were core model changes and feasibility measurements at that stage. The
+subsequent short-portion scene and acceptance proof are described below.
 
 **Receiver-only first-contact induction.** Suppose the receiver follows its
 queried continuous plan, and consider the first time that ball touches it.
@@ -1823,3 +1823,115 @@ not the requested long-horizon retreat proof and is not wired into the controlle
 A stronger long-horizon solution could instead use a certified ground-specific
 post-bounce reachable set or a verified finite contact count. Neither can be
 replaced by the invalid single moving-impact increment.
+
+
+## Fore golf scene
+
+`fore` places golfer 20, ball 21 and target 22 in a 40 × 8 m cell 0. `fore-deaf` deliberately
+omits ball 21 from target 22's daemon view. The bridge checks every listening
+pair; an unheard pair is absent, not a violation or a fabricated successful check.
+The proof explicitly requires all six directed pairs for the dodge and the five
+listening pairs for the control take.
+
+The golfer is a variant of the pinned RPO model. Golf imports its shaft (radius
+6 mm, length 763.626 mm), grip (radius 14 mm, length 200 mm) and 120 × 60 × 40 mm
+head as collision solids on a fixed hand link. A two-second address pause lets
+the viewer load before the swing. The variant's mesh digests, XML,
+geometry sizes and caps participate in its identity. The club contributes to
+published geometry, discovery reach and link-speed cones. The swing moves the
+left shoulder pitch from 0.2 to 0.6 rad over 0.5 s, then toward −0.6 rad at
+1.2 rad/s. Its contact test uses Golf collision geometry plus a club-head-only
+check; a nearby shaft or body cannot launch the ball. On the distributed plant,
+the golfer holds its starting posture until both other plants have published
+and its daemon reports fleet readiness. It then runs the intentional strike
+script; this is not a collision-avoiding golfer.
+
+The initial powered launch is prescribed by this kinematic demonstration, not
+computed from a calibrated club/ball restitution model.
+
+The tee is `(0,0,0.05)` m, target base `(16.5,0,π)`, launch velocity
+`(13.55023,0,7.09627)` m/s (15.296 m/s at 27.64°). The nominal drag encounter
+is about 1.269 s after launch. The bridge plant strikes after the address and downswing; a deaf target
+contacts near the nominal encounter. Ground restitution is 0.45 vertically and 0.8 horizontally.
+Target contact deflects the ball backward/down with 0.2 of each speed component.
+Every modeled impact after the initial powered strike is non-energy-adding;
+spin-to-translation remains excluded. The residual lateral acceleration in the
+seeded truth is at most 0.04 m/s² and identical between takes for each seed, inside the unchanged 0.2 m/s² residual budget.
+The 28.665 mm tee support is included as a fixed part of the golfer assembly,
+so its geometry and conservative motion cone are listed too. The ground plane
+is the only unlisted obstacle.
+
+**Advisory chooses; clearance gates.** From the first received in-flight sample,
+the target evaluates the conditional free-flight arc at its encounter plane and
+chooses the side away from it, with a deterministic tie-break. It recomputes the
+choice from the latest received sample every control step. This is advisory in
+exactly the arms' watched-robot sense: it selects a desired motion, never grants
+motion, never narrows a published belief and never changes the bridge checker.
+The optional faint arc in target 22's viewer uses the sample that this target
+actually holds. It is explicitly conditional advice, not a safe corridor.
+
+The ordinary all-neighbour IPC gate accepts a timed sidestep portion instead of
+a timeless endpoint. Each 40 ms portion contains a 5 ms dispatch hold followed
+by at most 0.5 m/s lateral translation, with fixed joint posture and heading.
+Replanning every 20 ms gives nominal progress of 7.5 mm per refresh, or
+0.375 m/s including dispatch holds. Both neighbours must be ready. The request
+uses v9 waypoints; its first two poses are identical. Every continuous segment
+is checked at the neighbours' future age bounds, sharing the existing 128-query
+budget and 4 ms server guard. A ready, finite, strictly positive lower gap,
+returned before the 5 ms dispatch cutoff, permits only that absolute timeline.
+Missing state, unknown age, nonpositive gap, budget exhaustion, a late reply or
+an IPC error holds position. A late wake past 40 ms does not jump to the missed
+endpoint. Reconnection invalidates the stored certificate. Tests cover those
+acceptance and expiry rules; the proof uses the actual local client/server
+transport, not a mocked reply.
+
+The `fore` daemon enables receiver-only contact exclusion under the trusted
+scene environment contract. It is never selected by an IPC request bit. All
+other bodies and ground remain in the calculation, and the original promise
+must still cover history up to the query. The current IMU publisher deliberately
+promises passive contacts from time zero after each free-flight sample: it does
+not infer a contact-free interval from unstamped plant observations. Thus an
+aged sample usually retains its ordinary passive envelope even in the scoped
+query. This stricter case passes the full proof. No full-horizon clearance or
+negative-gap retreat is used to authorise a portion.
+
+No viability argument is needed for the cap-and-age safety claim. If the next
+portion is refused, the controller holds; it need not prove that a later escape
+will exist. Both a rate-limited sidestep and a hold respect the advertised caps,
+so the containment claim remains conditional only on the model contracts and
+age bounds. This does **not** assert that holding prevents a moving ball from
+hitting a stationary robot. Dodge success is a separate liveness observation,
+shown over the proof's seeds and randomized delays, not guaranteed in general.
+In particular the full rolling horizon still crosses possible ground contact
+and can refuse motion even when a short portion is clear.
+
+A hit is confirmed on Golf's placed collision meshes, including the case where
+the ball lies inside a closed link. An overlapping clearance enclosure alone
+does not trigger it. A hit drives the target's explicit fall joint at 1.5 rad/s about its feet until
+π/2, about 1.047 s later. This joint is included in the target variant's caps,
+truth, published samples, identity and viewer FK; the fall is not a visual-only
+rotation. The ball publishes contact fallback on impact. The target's physical
+contact sensor can trigger a fall in the deaf take, but cannot supply advisory
+or motion permission. The distributed stand-in plant uses truth datagrams only
+for physical contact, and cell samples only for the listening target's advice.
+Its flight integration uses at most 5 ms substeps inside each 20 ms publication
+interval to detect narrow mesh contacts. It publishes the confirmed impact
+position before integrating the deflection, and the target inspects every
+received physical sample even when several arrive in one batch.
+The simulator and the distributed plant both publish the conservative passive
+promise above. Host proof timing does not establish a QNX scheduling bound.
+
+`examples/fore_proof.rs` runs 20 seeds per take and is an ordinary bridge-feature
+cargo test. Delivery delays are 0–20 ms with occasional extra 60 ms packets;
+older packets cannot replace newer held states. It requires a strike, response
+within 100 ms of the first in-flight sample, no dodge contact, all listening
+pairs covered, zero claim/belief violations, ball containment at every 10 ms
+truth sample, and every IPC round trip within 5 ms. The deaf take must contact
+and finish falling. Reported misses include both physical mesh separation in the encounter window
+and the conservative geometry-clearance lower bound, at 10 ms resolution.
+Neither is an exact continuous-time minimum.
+
+After building the bridge-feature binaries, `node scripts/test-fore-live.mjs`
+runs both takes with three separate daemons and three separate controllers,
+checking the live bridge for the dodge, fall and zero claim/belief violations.
+Its logs are kept under `target/fore-live-*`.

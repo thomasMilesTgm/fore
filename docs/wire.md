@@ -24,7 +24,7 @@ A robot's twin: where it is, where it plans to be, where it could be.
 
 | Offset | Size | Field | Notes |
 | --- | --- | --- | --- |
-| 24 | 1 | model | `0` reBot arm B601-DM, `1` roboto_origin humanoid |
+| 24 | 1 | model | `0` reBot arm, `1` RPO, `2` golf ball, `3` golfer with club, `4` target with fall joint |
 | 25 | 1 | cell | the cell being published to |
 | 26 | 1 | J | number of joints, at most 48 |
 | 27 | 1 | flags | bit 0: trailing box event; zero for ordinary states |
@@ -249,3 +249,11 @@ The current ball identity additionally binds deterministic quadratic drag and th
 bounded integrator step. This changes the nominal trajectory, not the STATE
 layout. Receiver-only self-contact exclusion is a local conditional clearance
 proof and is never serialized into STATE or bridge beliefs.
+
+
+The golf controller uses the existing local IPC **v9** waypoint bytes unchanged.
+The `fore` daemon selects the trusted ground-only scene contract locally; no
+client field can activate receiver-only exclusion. Short permission portions
+expire on their original sampled timeline, including the dispatch hold. An
+advisory arc is a viewer-only optional `advisory_arc` array on target 22's held
+ball entry; it is not a wire promise or a permission reply.

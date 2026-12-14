@@ -49,7 +49,7 @@ usage: fore-bridge [options]
   --robot ID@ADDR[:PORT] where robot ID takes set-delay messages; repeatable. By default it
                          is the address the robot's states come from
   --port N               the viewer's WebSocket port, on 127.0.0.1 (default 8124)
-  --layout five|jobs     required for live input; simulation defaults to five
+  --layout five|jobs|fore|fore-deaf     required for live input; simulation defaults to five
   --arm-urdf PATH        default models/rebot_arm/urdf/ReBot_Arm_DM.urdf
   --humanoid-urdf PATH   default models/rpo/urdf/rpo.urdf
   --record FILE          record served frames as gzip JSON lines
@@ -73,6 +73,8 @@ const LOG_PERIOD_NS: u64 = NANOSECONDS_PER_SECOND;
 struct Options {
     simulate: bool,
     jobs: bool,
+    fore: bool,
+    deaf: bool,
     fault: Option<u32>,
     seed: u64,
     interface: Ipv4Addr,
@@ -92,6 +94,8 @@ impl Options {
         let mut options = Self {
             simulate: false,
             jobs: false,
+            fore: false,
+            deaf: false,
             fault: None,
             seed: DEFAULT_SEED,
             interface: DEFAULT_INTERFACE,
@@ -117,13 +121,20 @@ impl Options {
                 "--record-hz" => options.record_hz = parsed(&flag, &value()?)?,
                 "--layout" => {
                     layout_given = true;
-                    options.jobs = match value()?.as_str() {
+                    let layout = value()?;
+                    options.jobs = match layout.as_str() {
                         "jobs" => true,
                         "five" => false,
+                        "fore" | "fore-deaf" => {
+                            options.fore = true;
+                            options.deaf |= layout == "fore-deaf";
+                            false
+                        }
                         other => bail!("unknown layout {other}; expected five or jobs"),
                     }
                 }
                 "--simulate" => options.simulate = true,
+                "--deaf" => options.deaf = true,
                 "--quiet" => options.quiet = true,
                 "--help" | "-h" => return Ok(None),
                 "--fault" => options.fault = Some(parsed(&flag, &value()?)?),
@@ -184,6 +195,7 @@ enum Source {
         given: Vec<u32>,
     },
     Simulated(Simulation),
+    Fore(Box<fore::bridge::fore_sim::ForeSimulation>),
 }
 
 fn main() -> ExitCode {
@@ -229,7 +241,11 @@ fn run() -> anyhow::Result<()> {
         )
     })
     .collect::<Result<_, _>>()?;
-    let scene = Scene::with_models(models)?;
+    let scene = if options.fore {
+        fore::fore_scene::scene()?
+    } else {
+        Scene::with_models(models)?
+    };
     const INPUT_CAPACITY: usize = 4096;
     let (sender, inputs) = mpsc::sync_channel(INPUT_CAPACITY);
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -238,43 +254,51 @@ fn run() -> anyhow::Result<()> {
         dropped: dropped.clone(),
     };
 
-    let mut source = match options.simulate {
-        true => {
-            let simulation = if options.jobs {
-                anyhow::ensure!(
-                    options.fault.is_none(),
-                    "jobs does not support fault injection"
+    let mut source = if options.simulate && options.fore {
+        Source::Fore(Box::new(fore::bridge::fore_sim::ForeSimulation::new(
+            scene.clone(),
+            options.seed,
+            options.deaf,
+        )))
+    } else {
+        match options.simulate {
+            true => {
+                let simulation = if options.jobs {
+                    anyhow::ensure!(
+                        options.fault.is_none(),
+                        "jobs does not support fault injection"
+                    );
+                    Simulation::jobs(scene.clone(), options.seed)?
+                } else {
+                    Simulation::demo(scene.clone(), options.seed, options.fault)?
+                };
+                eprintln!(
+                    "fore-bridge: simulating {} robots{}",
+                    scene.robots.len(),
+                    options.fault.map_or_else(String::new, |id| format!(
+                        ", robot {id} breaking its speed cap"
+                    ))
                 );
-                Simulation::jobs(scene.clone(), options.seed)?
-            } else {
-                Simulation::demo(scene.clone(), options.seed, options.fault)?
-            };
-            eprintln!(
-                "fore-bridge: simulating {} robots{}",
-                scene.robots.len(),
-                options.fault.map_or_else(String::new, |id| format!(
-                    ", robot {id} breaking its speed cap"
-                ))
-            );
-            Source::Simulated(simulation)
-        }
-        false => {
-            let cells = scene.cells.iter().map(|cell| cell.id).collect::<Vec<_>>();
-            live::listen(options.interface, &cells, &to_main).with_context(|| {
-                format!(
-                    "could not listen on {} (is the VM network up? SETUP.md, step 3; \
+                Source::Simulated(simulation)
+            }
+            false => {
+                let cells = scene.cells.iter().map(|cell| cell.id).collect::<Vec<_>>();
+                live::listen(options.interface, &cells, &to_main).with_context(|| {
+                    format!(
+                        "could not listen on {} (is the VM network up? SETUP.md, step 3; \
                      or try --simulate)",
+                        options.interface
+                    )
+                })?;
+                eprintln!(
+                    "fore-bridge: listening on {} for cells {cells:?}, ground truth and views",
                     options.interface
-                )
-            })?;
-            eprintln!(
-                "fore-bridge: listening on {} for cells {cells:?}, ground truth and views",
-                options.interface
-            );
-            Source::Live {
-                commander: Commander::new(options.interface)?,
-                given: options.robots.keys().copied().collect(),
-                addresses: options.robots,
+                );
+                Source::Live {
+                    commander: Commander::new(options.interface)?,
+                    given: options.robots.keys().copied().collect(),
+                    addresses: options.robots,
+                }
             }
         }
     };
@@ -307,6 +331,10 @@ fn run() -> anyhow::Result<()> {
         let now = clock();
         let mut wake_ns = next_frame_ns.min(next_log_ns);
         if let Source::Simulated(simulation) = &mut source {
+            simulation.advance(now, |event, at_ns| world.apply(event, at_ns))?;
+            wake_ns = wake_ns.min(simulation.next_tick_ns());
+        }
+        if let Source::Fore(simulation) = &mut source {
             simulation.advance(now, |event, at_ns| world.apply(event, at_ns))?;
             wake_ns = wake_ns.min(simulation.next_tick_ns());
         }
@@ -405,6 +433,9 @@ fn set_delay(source: &mut Source, world: &World, command: DelayCommand) -> anyho
         bail!("the viewer asked to delay robot {robot}, which is not in the scene");
     }
     match source {
+        Source::Fore(simulation) => {
+            simulation.set_delay(robot, hold_ms);
+        }
         Source::Simulated(simulation) => {
             simulation.set_delay(robot, hold_ms);
         }

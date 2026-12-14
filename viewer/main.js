@@ -139,9 +139,9 @@ const handlers = {
     ui.setLink("waiting", "Connected");
     ui.setScene(scene);
     labels.reset(scene.robots);
-    stage.setCells(scene.cells ?? []);
     stage.setFixtures(scene.fixtures ?? []);
-    if (scene.fixtures?.length && !params.has("cam")) stage.resetView();
+    stage.setCells(scene.cells ?? []);
+    if ((scene.fixtures?.length || scene.cells?.some(c => c.name === "FORE")) && !params.has("cam")) stage.resetView();
     stage.setBox(null, null, 0);
     const wanted = params.get("select");
     const start = scene.robots.find((robot) => robot.name === wanted || String(robot.id) === wanted);
@@ -311,6 +311,7 @@ function draw(now, dt) {
     stage.setBox(from?.box_event, to.box_event, t);
     const view = selected === null ? undefined : to.viewsByViewer.get(selected);
     const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
+    stage.setAdvisoryArc(selected === 22 && params.get("arc") === "1" ? view?.byId.get(21)?.advisory_arc : null);
     litCells.clear();
     for (const robot of robots.list) {
       if (!robot.heard) continue;

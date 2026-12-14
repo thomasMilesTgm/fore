@@ -114,6 +114,18 @@ impl Request {
         snapshot: &crate::twin::Snapshot,
         work: &mut crate::twin::ProjectedWork,
     ) -> Answer {
+        self.projected_clearance_in_environment(own_robot, shape, snapshot, None, work)
+    }
+
+    /// Trusted daemon configuration, never a controller-selected contact exemption.
+    pub fn projected_clearance_in_environment(
+        &self,
+        own_robot: u32,
+        shape: &crate::bounds::Shape,
+        snapshot: &crate::twin::Snapshot,
+        ground_z: Option<f64>,
+        work: &mut crate::twin::ProjectedWork,
+    ) -> Answer {
         let start = std::time::Instant::now();
         *work = crate::twin::ProjectedWork::default();
         let refused = Answer::Untrusted {
@@ -171,7 +183,12 @@ impl Request {
                 geometry,
             })
             .collect();
-        let answer = snapshot.projected_clearance_since(own_robot, &timed, work, start);
+        let answer = match ground_z {
+            Some(z) => {
+                snapshot.projected_clearance_above_ground_since(own_robot, &timed, z, work, start)
+            }
+            None => snapshot.projected_clearance_since(own_robot, &timed, work, start),
+        };
         work.elapsed = start.elapsed();
         if work.elapsed >= crate::twin::PROJECTED_DEADLINE {
             work.exhausted = true;

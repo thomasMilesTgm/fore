@@ -93,6 +93,8 @@ export function createStage() {
   cinema.camera.filmOffset = 0;
 
   const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
+  const arc = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf3d36b, transparent: true, opacity: 0.35 }));
+  world.add(arc);
   let home = HOME;
   function resetView(view = home) {
     cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 0, 1],
@@ -127,6 +129,13 @@ export function createStage() {
     },
 
     // Install the golf meshes supplied by this recording or live hello.
+    setAdvisoryArc(points) {
+      arc.visible = Boolean(points?.length);
+      if (arc.visible) {
+        arc.geometry.dispose();
+        arc.geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
+      }
+    },
     setFixtures(list) {
       home = list.length ? JOBS_HOME : HOME;
       clearMeshes(fixtures);
@@ -136,6 +145,9 @@ export function createStage() {
       }
     },
     async setCells(list) {
+      const fore = list.some(cell => cell.name === "FORE");
+      floor.position.x = grid.position.x = fore ? 10000 : 0;
+      if (fore) home = { position: [8, 10, 24], target: [8, 0.8, 0] };
       // The names are painted to a canvas, which needs the font first. A blocked font host must
       // not stop the page.
       await document.fonts.load("600 56px 'IBM Plex Sans Condensed'").catch(() => {});

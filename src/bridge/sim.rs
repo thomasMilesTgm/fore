@@ -483,7 +483,9 @@ impl Simulation {
                         Script::arm(id, tree, pose, *phase)?
                     }
                     Model::Rpo => Script::humanoid(id, tree)?,
-                    Model::GolfBall => return Err(SimError::NoGeometry(id)),
+                    Model::GolfBall | Model::Golfer | Model::Target => {
+                        return Err(SimError::NoGeometry(id));
+                    }
                 };
                 Ok((
                     id,

@@ -69,6 +69,21 @@ pub struct Shape {
 }
 
 impl Shape {
+    pub fn humanoid_variant(model: Model, path: &Path) -> Result<Self, TwinError> {
+        use sha2::Digest;
+        use sha2::Sha256;
+        let base = std::fs::read_to_string(path)?;
+        let xml = crate::fore_scene::variant_xml(&base, model);
+        let directory = path.parent().unwrap_or(Path::new("."));
+        let robot = Robot::from_urdf(&xml, |name| std::fs::read(directory.join(name)))?;
+        let sizes = Sizes::of(model);
+        let limits = Limits::of(model);
+        let mut hash = Sha256::new();
+        hash.update(file_model_id(path, Model::Rpo)?);
+        hash.update(model_id(&xml, sizes, &limits));
+        Self::with_robot(model, &xml, sizes, &limits, robot, hash.finalize().into())
+    }
+
     pub fn new(
         model: Model,
         urdf: &str,
@@ -77,7 +92,7 @@ impl Shape {
     ) -> Result<Self, TwinError> {
         let path = match model {
             Model::RebotArm => ARM_URDF_PATH,
-            Model::Rpo => HUMANOID_URDF_PATH,
+            Model::Rpo | Model::Golfer | Model::Target => HUMANOID_URDF_PATH,
             Model::GolfBall => ".",
         };
         let directory = Path::new(path).parent().unwrap_or(Path::new("."));
@@ -818,6 +833,20 @@ impl OwnedState {
             at.gap_f64(other, age)
         })?;
         Some(after - before)
+    }
+
+    /// Instantaneous collision geometry, for the simulated plant, never motion permission.
+    pub fn physical_gap(&self, other: &Self) -> Option<f64> {
+        let zero = [0.; MAX_BOUND_CAPSULES];
+        let bound = self
+            .borrow_dependent()
+            .clearance(
+                &zero[..self.borrow_owner().robot.links().len()],
+                other.borrow_dependent(),
+                &zero[..other.borrow_owner().robot.links().len()],
+            )
+            .ok()??;
+        Some(bound.distance_mm / MM_PER_METRE)
     }
 
     pub fn gap(&self, other: &Self, age_seconds: f32) -> Option<f32> {
