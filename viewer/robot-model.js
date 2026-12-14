@@ -23,26 +23,44 @@ export function meshReferences(text, url) {
     .map(mesh => mesh.getAttribute('filename')))].map(name => ({ name, url: new URL(name, url).href }));
 }
 
+// Parallel downloads per model, few enough to bound memory and connection pressure; results
+// keep the URDF's order.
+const MESH_DOWNLOADS = 8;
+
+function downloadAll(refs) {
+  const bytes = new Array(refs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < refs.length) {
+      const index = next++;
+      const ref = refs[index];
+      try {
+        bytes[index] = await download(ref.url, chunk => {
+          downloadProgress.meshes += chunk; meshMetrics.bytes += chunk; progress();
+        });
+      } catch (error) { throw Error(`${ref.name}: ${error.message}`); }
+      downloadProgress.done++; progress();
+    }
+  };
+  const all = Promise.all(Array.from({ length: Math.min(MESH_DOWNLOADS, refs.length) }, worker))
+    .then(() => bytes);
+  all.catch(() => {});
+  return all;
+}
+
 export async function loadModels(names, onReady, onFailure) {
   const sources = await Promise.allSettled(names.map(name => modelSource(name)));
   const references = sources.map(source => source.status === 'fulfilled'
     ? meshReferences(source.value.text, source.value.url) : []);
   downloadProgress.total += references.reduce((n, refs) => n + refs.length, 0);
   progress();
+  // Start every model's mesh downloads at once; each model then imports as soon as its own are in.
+  const meshes = references.map(refs => downloadAll(refs));
   for (const [i, name] of names.entries()) {
     try {
       if (sources[i].status === 'rejected') throw sources[i].reason;
       await kernel();
-      const bytes = [];
-      // Bound memory and network pressure while retaining every referenced visual/collision mesh.
-      for (const ref of references[i]) {
-        try {
-          bytes.push(await download(ref.url, chunk => {
-            downloadProgress.meshes += chunk; meshMetrics.bytes += chunk; progress();
-          }));
-        } catch (error) { throw Error(`${ref.name}: ${error.message}`); }
-        downloadProgress.done++; progress();
-      }
+      const bytes = await meshes[i];
       await new Promise(resolve => requestAnimationFrame(resolve));
       const start = performance.now();
       const robot = Robot.from_urdf(sources[i].value.text, references[i].map(ref => ref.name), bytes);

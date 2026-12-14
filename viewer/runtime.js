@@ -8,7 +8,9 @@ function start() {
       viewCube: false, measure: false, ruler: false, assemblyTree: true,
       bindings: { mouseButtons: { LEFT: [{ phase: 'drag', command: { action: 'orbit' } }] },
         keys: Object.fromEntries(
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'v', 'Escape'].map(key => [key, null])) },
+        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'v', 'Escape'].map(key => [key, null])),
+        // Face highlighting on hover re-picks every mesh under the pointer; the demo has no use for it.
+        entries: { 'selection/hover': null } },
       selectOnClick: false, motionGizmo: false, orbitPivot: "viewCenter",
       minHeight: 400, maxHeight: 12000, panLimit: 0, zoomOutLimit: 0, motionSmoothing: "full",
     });
