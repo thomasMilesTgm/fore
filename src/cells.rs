@@ -72,6 +72,17 @@ pub fn demo() -> Result<Vec<Cell>, TwinError> {
     .collect())
 }
 
+/// Jobs keeps both subscriptions throughout the courier aisle, including both tray stances.
+/// Fixed residents still use only their home cell; their cross-cell reaches remain disjoint.
+pub fn jobs() -> Result<Vec<Cell>, TwinError> {
+    let mut cells = demo()?;
+    for cell in &mut cells {
+        cell.w = cell.w.max(10.4);
+        cell.d = cell.d.max(4.);
+    }
+    Ok(cells)
+}
+
 pub fn cell_at(cells: &[Cell], pose: Pose) -> Option<u8> {
     cells
         .iter()

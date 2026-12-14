@@ -166,7 +166,7 @@ bridge and serves the page:
 
 ```bash
 scripts/viewer --simulate     # robots simulated inside the bridge: no nodes needed
-scripts/viewer                # the robots on the QNX nodes, heard on 172.31.1.1
+scripts/viewer --layout five  # the robots on the QNX nodes, heard on 172.31.1.1
 ```
 
 Open the address it prints (`http://localhost:8123/`). Ctrl-C stops both. The page does not work
@@ -195,7 +195,7 @@ The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- 
 Record on the host while the robots run on the two QNX VMs:
 
 ```bash
-cargo run --features bridge --bin fore-bridge -- --record /tmp/demo.jsonl.gz --record-hz 10
+cargo run --features bridge --bin fore-bridge -- --layout five --record /tmp/demo.jsonl.gz --record-hz 10
 ```
 
 Ctrl-C finishes the gzip file. For testing add `--simulate`; do not commit that as the live demo.

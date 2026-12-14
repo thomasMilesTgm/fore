@@ -332,6 +332,7 @@ impl Robot {
                     seq: seed as u32,
                     sent_ns: FIXTURE_NOW_NS,
                     body: wire::Body::State(State {
+                        box_event: None,
                         model: body.model,
                         cell: CELL,
                         pose: Pose {

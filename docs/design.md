@@ -188,8 +188,9 @@ and their growing ages; an unlisted publisher makes queries untrusted.
 
 Held states and snapshots share immutable golf states through Arc references. The ingest workspace
 retains each state until no table or snapshot refers to it, so the ingest worker frees retired
-states. Receipt allocates state storage; query snapshots, planned-state updates, clearance and
-snapshot release do not allocate or free it. The query's own golf state is allocated before serving
+states. Receipt allocates state storage; query snapshots, planned-state updates, ordinary clearance
+and snapshot release do not allocate or free it. Candidate retreat certification allocates
+bounded temporary geometry and uses a fixed subdivision stack; it is outside that allocation-free path. The query's own golf state is allocated before serving
 requests and updated in place. Geometry runs without the table lock. Models have at most 64 links.
 `tests/allocation.rs` covers both demo models, query failures and snapshot retirement.
 
@@ -294,7 +295,7 @@ This argument depends on all of the following, in addition to the cone and clock
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
   neighbour. Once established, ordinary clearance and explicit departures apply. The local query
-  protocol is version 7 (456-byte request, 64-byte reply); the reply includes readiness and the
+  protocol is version 8 (456-byte request, 64-byte reply); the reply includes readiness and the
   checked sample's sequence and time.
   The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
   without readiness reports startup failure on the status line and keeps holding; it never treats
@@ -449,7 +450,7 @@ no timing promise there, and a ticker's priority is ignored.
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
-  Both joint arrays have 48 fixed slots. IPC version 7 uses a 456-byte native request.
+  Both joint arrays have 48 fixed slots. IPC version 8 uses a 456-byte native request.
   The final native u64 `watch` is zero for the authoritative all-neighbour query, or robot id
   plus one for an advisory query restricted to that neighbour. All preceding offsets are
   unchanged, including the QNX message kind at offset zero. Unknown versions are refused.
@@ -704,9 +705,10 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
 limit decoded files to 256 MiB. The committed demo should stay below about 6 MB gzip.
-The committed demo has 20 ms daemon views and 3,109 recording frames at 20 Hz, spanning
-155.4 seconds. Its gzip file is 5,404,297 bytes (5.40 MB); decoded, it is 63,897,977 bytes
-and 3,110 lines including the hello.
+The default jobs demo has 3,130 frames at 20 Hz, spanning 156.437 seconds from the first
+frame: 3,555,450 bytes gzip and 65,269,607 bytes decoded, with 3,131 lines including hello.
+The retained figure-eight recording (`?recording=figure8`) has 3,109 frames over 155.4 seconds:
+5,404,297 bytes gzip and 63,897,977 bytes decoded, with 3,110 lines including hello.
 An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
 array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
 Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,
@@ -808,3 +810,689 @@ A moving-capable link with identical inputs at zero elapsed time has an exact ze
 A stationary link is excluded from the worst margin unless its margin is negative. `belief_passed`,
 `belief_violations` and `belief_uncertain` count the separate belief results. These are
 observations of this sampled run, not a proof that the claim always holds.
+
+## Jobs parcel demo
+
+Run `scripts/demo start jobs` on the QNX fleet and `scripts/viewer --layout jobs` on
+its host, or `scripts/viewer --simulate --layout jobs` without QNX. `five` remains
+unchanged for Tutorial Part 2, as does the two-arm `arms` layout.
+
+Each cell has two fixed arms on a 1.10 m platform. The parcel is a 0.16 m cube.
+Arm 1 picks at the front platform edge, places at the shared transfer spot, and
+withdraws. Arm 2 contacts the parcel there and knocks it into a 0.75 m collection
+tray beside the platform. The humanoid collects it and places it at the other
+cell's arm-1 pick spot, then withdraws. Transfer is by placing, never hand to hand.
+The platform has a narrow extension at its own height for the pick spot; no
+separate lower hand-over ledge is needed. The collection tray is 0.35 m below it.
+The fall is kinematic: the parcel first slides clear of the platform edge, then
+follows a quadratic descent over the rest of an 0.8 s path. Arm 2's clearance
+permission gates the path's progress. There is no dynamics or balancing simulation.
+
+`jobs::base`, `pick`, `transfer`, `tray` and `stance` define the shared layout in
+metres. Arm bases are (-2.7, 0), (-1.7, 0), (1.7, 0), (2.7, 0); second arms face
+backwards. Each pair is 1 m apart. The courier uses an aisle at y = -1.6 and
+turns in place in the aisle before approaching each spot from the front, facing
++Y. Turning and approach are separate job stages so the forearm does not sweep
+through the pick ledge. Aisle travel turns toward the next leg and reuses the existing walking leg gait while retaining the carrying
+arm pose. Gait joints settle at arrival before a hand-off. Its base height stays
+at 0.754 m.
+`cells::jobs` conservatively retains both subscriptions over the entire aisle and
+both tray stances, so the proof requires all twelve directed pairs continuously.
+Fixed arms still hear only their home-cell partner and the humanoid. Fixed reach
+bounds remain disjoint across cells, checked when constructing the fleet.
+
+### Contact verification and mounting
+
+`src/environment.rs` builds the platforms, pick ledges, collection tables and parcel
+as golf B-rep parts, using the job spot functions, parcel size and mounting height.
+It uses the existing Cargo.toml DesignOnce revision, `9798e36b8a101e2a6dfa9b11adf74aa9f1098850`.
+Each platform has a 400 mm square gripper recess around a 120 mm square transfer
+support. The 60 mm wide pick cantilever keeps the parcel centre 15 mm behind its
+front edge while clearing the humanoid forearm. The collection tray is a 40 mm
+thick tabletop on a 100 mm square pedestal, leaving room for the feet. These
+features replace the old solid viewer boxes. The jobs-only PARK pose is upright:
+the former folded pose crossed the platform.
+
+`cargo test --release --features bridge --test jobs_environment -- --nocapture`
+queries the loaded robot collision CAD against these parts with `golf::clearance`.
+It verifies every scripted arm waypoint, including REACH and READY, against its
+own platform, ledge and tray,
+with a **20 mm** minimum; the measured minimum is **29.343565 mm**, between the
+right gripper finger and platform at transfer. The bolted base/platform interface
+is checked separately as contact within 0.1 mm. Its supplied STL is an open
+surface, so golf's placed bounds establish no penetration below the platform top
+beyond that tolerance; a volume Boolean is unavailable for that mounting mesh.
+A negative test verifies that the former PARK pose fails even after a clear pose
+has established the broad-phase rejection distance.
+
+Both humanoid stances and **every 10 ms control step of all three cycles** are
+checked against every fixture. This includes turns, walking gait, approaches,
+lifting, placement and retreat. The required margin is **5 mm**; the measured
+minimum is **9.344515 mm**, at the left distal arm and pick ledge. The full route
+check also runs as a host test in `examples/jobs_proof.rs`. CAD bounds reject far
+pairs; near pairs and reported minima use golf clearance queries in world space.
+No manually placed viewer bounds serve as contact evidence.
+
+The gripper/hand CAD meets the golf parcel at all ten contact waypoints (five per
+cell); measured surface gaps round to **0.000000000 m**, below the allowed 5 mm.
+All six resting parcel placements contact their support within **0.1 mm**, with
+horizontal opposing faces. The maximum measured resting gap is 0.000045 mm and
+intersection depth is 0.000034 mm, both below that tolerance.
+This is kinematic contact verification, not a grasp-force or stability simulation.
+
+`cargo run --example jobs_reach` remains a supplementary check of the job's FK
+attachment point and joint limits. Its tolerance is 0.001 m. The arm
+contact is `end_link`'s gripper origin; the humanoid contact is the distal tip
+(0.138, -0.005, 0.025) in `left_elbow_yaw_link`, from the model's hand segment.
+Both cells verify arm-1 pick, arm-1 transfer, arm-2 contact, humanoid tray pickup
+and humanoid platform placement. Parcel-centre heights are 0.83 m and 1.18 m.
+The humanoid never crouches.
+
+`model::JOBS_PLATFORM_HEIGHT` is the single fixed mounting height. `JOBS_ARM`
+participates in the model hash; floor-mounted and elevated arm models cannot be
+confused. Golf placements, reconstructed capsules, viewer poses and claim checks
+all use the loaded shape's height. Horizontal discovery reach and every speed
+cap remain unchanged. Wire Pose is still planar. The FK implementation is also
+compared with golf placements for both loaded models in the model tests.
+
+### Distributed controllers and cargo
+
+`jobs::Job` contains each robot's own state machine. Arm 1 reaches toward its pick
+spot even without cargo; arm 2 parks until a transfer event. The humanoid acts on
+a tray event. State changes require actual arrival, never a nominal waypoint
+time. All target joints and planar movement pass through `Motion`'s existing
+rate limiter. Prediction uses the same limiter. Every changed plan goes through
+the all-neighbour twin query before movement. Untrusted or unanswered queries
+hold motion. The production startup barrier remains enabled.
+
+Arm 1 waits in a separate anticipatory REACH pose: its gripper origin is 52 mm
+beyond the pick centre toward the aisle and 140 mm above it. This puts the arm
+in the incoming carrier's way. A watched-humanoid advisory starts a 2 s timer
+inside 1.40 m of the arm base (the nominal 1.25 m plus the 0.15 m slow-zone reserve). The humanoid's own clearance stops it short of
+the placement stance before the arm turns to
+READY, a sideways retreat that clears the spot; the humanoid's existing 0.15 m
+restart hysteresis releases its stop. Neither advisory proximity nor its timer
+authorizes movement: each changed target still needs the ordinary all-neighbour
+clearance answer, including the retreat itself.
+
+After hearing the humanoid's placement event, arm 1 requests PICK immediately,
+even if the watch still says near. Its approach remains clearance-gated while
+the humanoid steps away; a measurable arm hold is not guaranteed. It publishes
+HeldArm only on actual arrival at contact, after the humanoid has stepped clear.
+The watch resets only after observing the carrier outside 1.50 m. Missing advice
+preserves the yield decision; arm 2 retains the upright PARK pose. No shared
+scheduler, imposed humanoid dwell or speed-cap change is used. The clearance-gain
+rule below permits retreat under the margin.
+
+Only the holder or last depositor publishes the optional sequenced cargo event
+in its STATE. A receiver accepts a newer event only from its stated owner. Each
+hand-off advances the sequence; moving cargo advances it too. A previous owner
+stops publishing as soon as it hears the newer event. The production controller
+listens to the existing cell STATE multicast (home cell for arms, both for the
+humanoid); it never consumes bridge truth. The host simulator delivers these
+same events with its normal wired/wireless delays. Held cargo is attached to
+the holder's actual FK contact after each limited step. Restart the whole fleet
+together: cargo sequence persistence across individual restarts is not provided.
+
+The [wire extension](wire.md#optional-box-event-32-bytes) keeps old non-cargo
+packets byte-for-byte unchanged. Phase 2 is now named `Tray`; its numeric value
+is unchanged. The bridge retains the newest valid owner cargo event from accepted
+ground truth and includes it in viewer frames. Published twins alone cannot move
+the displayed parcel. The hello carries golf tessellations of six fixtures and an
+origin-centred parcel: `points` in metres and indexed `triangles`. Cinema's Three.js
+interop draws these meshes without reconstructing boxes or duplicating dimensions.
+The parcel group follows interpolated recorded cargo truth. The same CAD meshes
+remain visible when robot assemblies fall back to capsules because WASM is absent.
+Older `five` and `arms` layouts omit fixtures and cargo.
+
+**The parcel, platforms and trays are not robot claim geometry or cones.** Cargo
+motion does not change a robot's bounds, rate caps or clearance permission.
+Environment clearances are verified **offline by the host tests above, not at
+runtime**. The bridge constructs/tessellates CAD for display; neither controllers
+nor the claim checker query the environment. The claim remains robot-to-robot.
+Arm and humanoid environment acceptance checks every 10 ms control step across
+all seeds, requiring 20 mm and 5 mm respectively. This does not certify continuous
+time between samples or payload dynamics. Only each bolted base's contact with
+its own platform is excluded; all other links are checked against all fixtures.
+
+Arm carries, knocks, retreats and approaches use intermediate joint targets along
+the PARK departure corridor. The breakpoints are each joint's saturation time
+under the existing rate caps. Returning follows those breakpoints in reverse,
+which avoids the different path produced by simply targeting PARK from the end.
+REACH/READY turns preserve the lifted posture and vary only the base joint.
+A blocked reach may select that sideways yield before it reaches its endpoint.
+Intermediate targets advance within 0.1 mrad (under 0.1 mm at the arm's reach),
+preventing a vanishing retreat gain from stalling just short of a midpoint. This
+selects the next plan without snapping joints; final pick/place arrival is exact.
+Every intermediate plan still passes the limiter and all-neighbour clearance gate.
+
+The environment proof uses golf's BVH distance between placed surface meshes.
+Robot collision links are STL triangles and the fixtures have planar CAD faces.
+The pinned golf analytic refinement can escape a trimmed face: diagnostics found
+an apparent zero distance where its mesh distance was 77.111 mm. Using golf's
+mesh query avoids that false witness without exempting any robot surface.
+
+### Jobs host acceptance
+
+`cargo run --release --features bridge --example jobs_proof` advances deterministic
+10 ms ticks with the real job controllers, Motion limiters and twin answers; no
+sleeps. It requires three complete ordered cycles, all twelve phase transitions
+per cycle, zero claim/belief violations and zero invalid/unchecked samples.
+After one second of discovery every expected directed pair must remain present
+with a view no older than 100 ms. Each pair must accumulate at least 100 views
+and 1,000 link checks. A negative test removes all views or one pair and verifies
+that acceptance fails. No robot may remain clearance-stopped longer than 15 s.
+Intentional idle job waiting is not a clearance stop. Every cycle must finish
+within 75 s. All six incoming hand-overs must finish, including the final A1
+pick after the third placement. Picking before H steps back to y ≤ −1.30 m
+fails acceptance. Every hand-over must include a continuous 1.5–4 s humanoid
+clearance stop before placement, caused by the receiving arm. The default run
+checks 20 seeds, three cycles each, with randomized 0–20 ms state delivery
+(sampled ages around 10–30 ms,
+covering the QNX 8–30 ms regime at the host's 10 ms control resolution) and
+1% of frames delayed an additional 60 ms. Clock estimates and actual held-state
+ages still flow through the real neighbour table; delayed stale packets are
+handled by the normal sequence checks. `figure8_proof` uses the same stress
+profile over five seeds and three laps each, plus the original normal-profile
+run with its choreography timing assertions. Stress runs retain all safety,
+coverage and liveness assertions; timing windows designed for the normal
+network are reported rather than required under late frames. A positional argument changes the
+number of seeds for either proof. Both print a per-seed summary.
+
+The proof reports every hand-off's cycle-relative time, each robot's total and
+longest speed-zero interval, the responsible neighbour (0 means startup), and
+all four arm–humanoid minimum geometry gaps sampled every 10 ms. It checks the
+box position at every tick, including the scripted descent, refusing any step
+of 0.04 m or more. A missing or out-of-order hand-off fails acceptance; a run
+that does not complete in 600 simulated seconds also fails. These are sampled
+host-run results, not an assertion that every network schedule is deadlock-free.
+
+Historical pre-fix seed 1 run (14 December 2026), retained for comparison.
+This narrow timing profile passed while QNX later deadlocked; the multi-seed
+results below supersede it. With 20.208–31.000 ms bounded view
+ages: **PASS**, 3,188,416 link checks through the final A1 pick, zero claim/belief
+violations, zero invalid or unchecked samples. Every directed pair contributes
+9,059 views; checks against an arm contribute 181,160 link checks per pair and
+checks against H contribute 434,784. No pair disappears after discovery.
+Maximum parcel displacement is 0.023849 m per tick, including the descent.
+
+| Cycle | Duration (s) | Longest clearance stop (s) | Minimum arm–humanoid gap (m) | Claim / belief violations |
+|---|---:|---:|---:|---:|
+| 1 | 62.16 | 3.36 | 0.150916 | 0 / 0 |
+| 2 | 59.05 | 2.56 | 0.177767 | 0 / 0 |
+| 3 | 58.77 | 2.40 | 0.177876 | 0 / 0 |
+
+Every incoming delivery has its own report; the initial parcel already on A1's
+spot is not counted as a humanoid delivery. A1's completed pick falls just after
+the cycle boundary. Arm held time below counts only speed-zero answers naming H
+between placement and pick; it excludes motion time and the earlier approach hold.
+
+| Cycle | Receiving arm / H blocker | H longest continuous stop (s) | Arm held after placement (s) | Placement to pick (s) |
+|---|---|---:|---:|---:|
+| 1 | B1 (3) | 3.36 | 0.27 | 1.22 |
+| 1 | A1 (1) | 2.36 | 0.27 | 1.21 |
+| 2 | B1 (3) | 2.56 | 0.27 | 1.18 |
+| 2 | A1 (1) | 2.36 | 0.25 | 1.21 |
+| 3 | B1 (3) | 2.34 | 0.27 | 1.21 |
+| 3 | A1 (1) | 2.40 | 0.29 | 1.20 |
+
+Times below are seconds from each cycle's start. The initial parcel is already
+on A1's pick spot; a cycle ends when H places it back there.
+
+| Actual event | Cycle 1 | Cycle 2 | Cycle 3 |
+|---|---:|---:|---:|
+| A1 picks | 2.49 | 1.21 | 1.21 |
+| A1 places at A2 spot | 6.12 | 4.84 | 4.84 |
+| A2 contacts / knocks | 8.27 | 6.98 | 6.99 |
+| Parcel lands in A tray | 9.07 | 7.78 | 7.79 |
+| H picks from A tray | 15.43 | 13.01 | 13.01 |
+| H places at B1 spot | 30.86 | 27.54 | 27.23 |
+| B1 picks | 32.08 | 28.72 | 28.44 |
+| B1 places at B2 spot | 35.71 | 32.35 | 32.07 |
+| B2 contacts / knocks | 37.86 | 34.50 | 34.21 |
+| Parcel lands in B tray | 38.66 | 35.30 | 35.01 |
+| H picks from B tray | 43.89 | 40.54 | 40.37 |
+| H places at A1 spot | 62.16 | 59.05 | 58.77 |
+
+Speed-zero times below are total / longest continuous seconds. Startup accounts
+for 0.10 s per robot in cycle 1. Other stops are A1 or B1 held by H, or H held by
+the receiving arm. The remaining arms are permitted to move or waiting on their job.
+
+| Robot | Cycle 1 | Cycle 2 | Cycle 3 |
+|---|---:|---:|---:|
+| A1 (1) | 1.66 / 0.10 | 2.38 / 1.05 | 1.83 / 0.07 |
+| A2 (2) | 0.10 / 0.10 | 0.00 / 0.00 | 0.00 / 0.00 |
+| B1 (3) | 3.31 / 1.83 | 1.93 / 0.07 | 1.77 / 0.05 |
+| B2 (4) | 0.10 / 0.10 | 0.00 / 0.00 | 0.00 / 0.00 |
+| H (10) | 5.82 / 3.36 | 4.92 / 2.56 | 4.74 / 2.40 |
+
+| Geometry pair minimum (m) | Cycle 1 | Cycle 2 | Cycle 3 |
+|---|---:|---:|---:|
+| A1–H | 0.181245 | 0.185091 | 0.185538 |
+| A2–H | 0.395284 | 0.395284 | 0.395284 |
+| B1–H | 0.150916 | 0.177767 | 0.177876 |
+| B2–H | 0.395284 | 0.395284 | 0.395284 |
+
+Regression checks: the unchanged figure-eight proof completes three laps in
+67.84, 65.74 and 66.08 s, with 3,513,664 claim checks, zero claim/belief violations,
+zero invalid/unchecked samples and complete coverage. Host tests include the
+three-cycle environment route test and the negative coverage tests.
+
+The local Rust 1.99.1 / wasm32 build was attempted twice. The host's `9798e36`
+revision builds golf_js but predates its `Robot` export. The existing viewer script's
+`1edfa308` revision fails in `golf_bind/src/robot.rs`: `Vec<Vec<u8>>` is not in the
+JavaScript argument type table and `unsendable` is an unknown class option. No
+DesignOnce source or dependency pin was changed. The original viewer bindings
+are retained. The browser check uses capsule robots with the **actual golf
+fixture and parcel tessellations**, verifies platform recess triangles and heights,
+and checks that missing/blocked WASM leaves the environment and cargo visible.
+Screenshots show the parcel on its pick support, on the collection table, and
+carried across the aisle. No JavaScript exceptions occur in this fallback check.
+
+
+### Clearance-gain escape from mutual holds
+
+The QNX jobs failure was a liveness failure: H's plan had 49.5 mm clearance,
+while B1's retreat also fell below the 50 mm margin. Both controllers returned
+zero forever even though the retreat increased clearance. Early advisory yield
+makes the usual interaction smoother, but cannot guarantee timely retreat when
+frames arrive late.
+
+IPC version 8 uses reply bytes 44–47 for `retreat_gain_m` (f32). Endpoint gain
+is only a candidate: permission requires a continuous corridor certificate against
+every neighbour in the same snapshot. Unbounded ages, invalid geometry, missing
+startup peers, failed queries and exhausted certification budgets refuse retreat.
+Advisory watched queries always return zero gain.
+
+The supported controller retreat changes **one joint**, with the base and other
+joints fixed. The geometry helper also supports a pure straight translation (used
+by the mutual-hold fixtures). Multiple changing joints and combined translation
+and joint motion are refused. This covers the jobs arm's sideways yield without
+pretending that interpolation of a general 200 ms plan is the limiter's trajectory.
+When a reply enables retreat, `Motion` retains the queried corridor endpoint and
+applies its ordinary rate limiter only toward that endpoint, holding the base
+fixed. Later script/target changes cannot redirect that permission. Each rounded
+single-joint limiter step remains within the certified corridor.
+
+For each neighbour let `g0` be the current conservative gap and `g1` the endpoint
+gap, both against its cone grown to **snapshot age + 40 ms plus clock drift**. Every neighbour
+with either endpoint within SLOW_DOWN_M must have `g1 > g0`. The minimum such
+gain sets the retreat speed, capped at one; no close neighbour means no retreat.
+Every neighbour, including those distant at both endpoints, must also pass the
+continuous check. Its threshold is `min(g0, SLOW_DOWN_M)`.
+
+Parameterize the corridor by `u` from zero to one. Golf's model lever-arm speed
+bounds, evaluated with the corridor's joint delta as rate, give a displacement
+bound `L` metres per unit `u` for every point on every link enclosure. On an
+interval `[a,b]`, query the midpoint gap and require
+`gap((a+b)/2) - L*(b-a)/2 >= threshold`. Distance to a fixed cone is 1-Lipschitz
+under bounded point displacement; taking the minimum over link pairs preserves
+that bound. Thus every point in an accepted interval meets the threshold, not
+only the sampled poses. Failed intervals are bisected, including the interval
+starting at zero. `RETREAT_MAX_QUERIES` caps the entire request at 128 midpoint
+queries shared across all neighbours; `RETREAT_MAX_DEPTH` caps subdivision depth
+at 32 (a fixed stack of 33 intervals). Exhausting either limit immediately returns
+zero retreat gain; the ordinary planned-clearance answer still applies. There is
+no retry inside a query. Non-finite inputs/results, non-positive current gaps,
+and zero-length corridors also refuse certification. A later controller sample
+may retry against a fresh snapshot. Midpoints use f64 geometry; thresholds are the
+existing downward-rounded f32 clearance values, displacement bounds round up,
+and the final subtraction rounds down. No positive clearance tolerance is added.
+
+The controller expires retreat permission if the next sample is more than
+MAX_STEP_NS (20 ms) after the query's sample. A permitted step itself lasts at
+most 20 ms, so snapshot age plus this future bound covers both the wait to execution and the
+whole executed interval, including late wakes. The future span is rounded up
+by `(1 + 200 ppm)/(1 - 200 ppm)`, including offset drift and clock-rate uncertainty. The simulation executes its
+certified step immediately and uses the same conservative cone growth.
+
+This certifies **no reduction below the current conservative gap** for a close
+cone, with a strict gain at the corridor endpoint; it does not claim strictly
+increasing clearance at every instant. Distant cones cannot enter the slow zone.
+Each of two simultaneously retreating robots independently preserves its gap
+floor against the other's aged, speed-cap-grown enclosure, which covers that
+neighbour's simultaneous movement. An overlapping cone is now refused: preserving a negative lower bound does not
+establish separation, and the extra retreat permission is optional. Refusal does
+not establish that the physical robots collide, nor guarantee eventual recovery
+from arbitrary overlapping states. The jobs proof checks recovery with continuing
+fresh samples; a permanently overlapping or stale cone can correctly keep motion
+stopped. The ordinary planned-clearance policy is unchanged and is not a swept
+collision certificate. Independent cap/containment and environment checks remain.
+
+The live bridge now refuses startup without `--layout five` or `--layout jobs`,
+with an explanation that model identities differ. Simulation retains its default
+`five` layout; replay needs no layout. This prevents an apparently healthy live
+bridge silently discarding all four elevated-arm models as unknown.
+
+
+### Historical early-yield acceptance (14 December 2026)
+
+These results precede the clearance-route and visible-negotiation review fixes below.
+
+The clearance-gain controller passes 20 jobs seeds, each through three complete
+cycles and all six receiving-arm picks. All 12 directed observation pairs have
+full coverage in every run; claim and belief violations, invalid samples and
+unchecked samples are all zero. Longest hold includes startup and every robot,
+including the final pick after cycle three. Every cycle is below 75 seconds;
+no robot is clearance-stopped for more than 15 seconds.
+
+State delivery is uniform over 0–20 ms, with independently selected 1% late
+frames delayed another 60 ms. The 10 ms controller and 20 ms VIEW cadence
+quantize the ages: this covers the QNX age regime at host tick resolution,
+with reported VIEW ages starting around 20.2 ms and late views reaching 88.3 ms.
+The regression separately fixes the mutual-hold gaps at 49.5 mm for H and
+24 mm for the arm's retreat (current gap −57 mm), and checks that permitted
+retreat steps open H's restart clearance. Thus early yield does not hide the
+original under-margin failure from the tests.
+
+| Jobs seed | Cycles | Longest hold (s) | Deadlocks | Claim / belief violations | Coverage |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3 | 0.10 | 0 | 0 / 0 | 12/12 |
+| 2 | 3 | 0.10 | 0 | 0 / 0 | 12/12 |
+| 3 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 4 | 3 | 0.15 | 0 | 0 / 0 | 12/12 |
+| 5 | 3 | 0.10 | 0 | 0 / 0 | 12/12 |
+| 6 | 3 | 0.14 | 0 | 0 / 0 | 12/12 |
+| 7 | 3 | 0.10 | 0 | 0 / 0 | 12/12 |
+| 8 | 3 | 0.13 | 0 | 0 / 0 | 12/12 |
+| 9 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 10 | 3 | 0.15 | 0 | 0 / 0 | 12/12 |
+| 11 | 3 | 0.12 | 0 | 0 / 0 | 12/12 |
+| 12 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 13 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 14 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 15 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 16 | 3 | 0.13 | 0 | 0 / 0 | 12/12 |
+| 17 | 3 | 0.13 | 0 | 0 / 0 | 12/12 |
+| 18 | 3 | 0.11 | 0 | 0 / 0 | 12/12 |
+| 19 | 3 | 0.14 | 0 | 0 / 0 | 12/12 |
+| 20 | 3 | 0.10 | 0 | 0 / 0 | 12/12 |
+
+Figure-eight stress uses the same transport profile. Each seed completes three
+laps, with full coverage and no invalid or unchecked samples. The normal-profile
+baseline also passes its original choreography assertions (longest hold 1.73 s).
+
+| Figure-eight seed | Laps | Longest hold (s) | Deadlocks | Claim / belief violations | Coverage |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3 | 2.26 | 0 | 0 / 0 | 12/12 |
+| 2 | 3 | 2.16 | 0 | 0 / 0 | 12/12 |
+| 3 | 3 | 1.86 | 0 | 0 / 0 | 12/12 |
+| 4 | 3 | 2.14 | 0 | 0 / 0 | 12/12 |
+| 5 | 3 | 1.72 | 0 | 0 / 0 | 12/12 |
+
+Verification passed:
+
+- `cargo fmt --check`.
+- `cargo clippy --all-targets -- -D warnings` and the same with `--features bridge`.
+- `cargo test` and `cargo test --features bridge`.
+- `cargo test --release --all-targets` and the same with `--features bridge`,
+  including the three-cycle environment test, exact IPC bytes, allocator-free
+  dual-pose queries, mutual hold, multiple-neighbour refusal and restart hysteresis.
+- Jobs seeds 1–20, three cycles each, and figure-eight seeds 1–5, three laps each.
+- `npm test --prefix viewer` (19 passed) and `python3 scripts/test-viewer-server.py`.
+
+Reproduce the full suites with
+`cargo run --release --features bridge --example jobs_proof -- 20` and
+`cargo run --release --features bridge --example figure8_proof -- 5`.
+For independent jobs batches, an optional second argument is the first seed:
+`jobs_proof 5 6` runs seeds 6–10. `figure8_proof` accepts the same optional
+first-seed argument; the batch starting at seed 1 also runs the normal profile. The recorded jobs suite used batches 1–5,
+6–10, 11–15 and 16–20. Environment clearance is checked at every 10 ms step
+for every jobs seed; minimum humanoid/environment clearance was 9.344515 mm,
+above the 5 mm requirement. Maximum parcel step was 23.849 mm per control tick.
+These are host results; QNX execution was not repeated in this workspace.
+
+The `jobs` demo requires restarting all five robots together. A lone holder restart can lose
+the only published parcel state, and a lone A1 restart can reseed it. Parcel ownership is not
+persisted; restart recovery would require a durable ownership protocol. Coordinated restart
+is the supported demo operation.
+
+### Historical endpoint-rule acceptance (14 December 2026)
+
+All 20 delayed-network seeds complete three cycles and six receiving-arm picks.
+Every hand-over has a continuous humanoid clearance stop between 1.5 and 4 s.
+Every seed has zero deadlocks, zero claim/belief violations, zero invalid or
+unchecked samples and all 12 directed observation pairs covered. The longest
+speed-zero interval is 3.75 s; the minimum arm/fixture separation is 29.343565 mm
+against the 20 mm requirement. Humanoid/fixture clearance is at least 9.344515 mm
+against 5 mm. Both checks run at every 10 ms controller step, in all 20 seeds.
+
+| Seed | Cycles | H stop min (s) | H stop max (s) | Longest zero (s) | Arm/fixture min (mm) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 2.08 | 2.16 | 2.16 | 29.343565 |
+| 2 | 3 | 2.14 | 3.75 | 3.75 | 29.343565 |
+| 3 | 3 | 2.12 | 2.22 | 2.22 | 29.343565 |
+| 4 | 3 | 2.12 | 2.22 | 2.22 | 29.343565 |
+| 5 | 3 | 2.12 | 2.20 | 2.20 | 29.343565 |
+| 6 | 3 | 2.12 | 2.22 | 2.22 | 29.343565 |
+| 7 | 3 | 2.14 | 2.28 | 2.28 | 29.343565 |
+| 8 | 3 | 2.12 | 2.24 | 2.24 | 29.343565 |
+| 9 | 3 | 2.04 | 2.20 | 2.20 | 29.343565 |
+| 10 | 3 | 2.11 | 2.28 | 2.28 | 29.343565 |
+| 11 | 3 | 2.08 | 2.24 | 2.24 | 29.343565 |
+| 12 | 3 | 2.14 | 2.20 | 2.20 | 29.343565 |
+| 13 | 3 | 2.12 | 2.26 | 2.26 | 29.343565 |
+| 14 | 3 | 2.14 | 2.22 | 2.22 | 29.343565 |
+| 15 | 3 | 2.10 | 2.75 | 2.75 | 29.343565 |
+| 16 | 3 | 2.14 | 2.24 | 2.24 | 29.343565 |
+| 17 | 3 | 2.14 | 2.20 | 2.20 | 29.343565 |
+| 18 | 3 | 2.14 | 2.20 | 2.20 | 29.343565 |
+| 19 | 3 | 2.12 | 2.18 | 2.18 | 29.343565 |
+| 20 | 3 | 2.14 | 2.24 | 2.24 | 29.343565 |
+
+Cycle times range from 67.86 to 71.84 s; the maximum parcel step is
+23.841 mm per tick. The figure-eight normal-profile run and all five stress
+seeds pass unchanged: stress longest holds are 2.26, 2.16, 1.86, 2.14 and 1.72 s,
+with three laps, zero violations/deadlocks and full coverage in each run.
+
+`jobs_proof` has `test = true`, so ordinary `cargo test --features bridge` runs
+both the three-cycle environment acceptance and missing-coverage rejection tests.
+The test profile uses optimization with debug assertions retained, because the
+full CAD simulation is prohibitively slow without optimization. Directed route
+checks and regressions cover preempting a blocked reach and continuing past a
+retreat midpoint without snapping joints or relaxing final contact arrival.
+
+Viewer picking tests cover both installed assemblies and capsule fallback using
+real Three.js raycasts. The browser test checks CAD fixtures, carried cargo,
+blocked-WASM fallback and the unchanged five layout. Native robot WASM is absent
+in this checkout, so the browser run uses capsule fallback; the assembly branch
+is covered at the unit-test renderer boundary. Carry and reload waits use
+observable scene state instead of fixed 12 s and 6 s delays.
+
+Final verification passed: `cargo fmt --check`; clippy for both feature sets with
+`--all-targets -- -D warnings`; ordinary `cargo test` and
+`cargo test --features bridge`; all 20 jobs seeds; the normal figure-eight run
+and five stress seeds; all 21 viewer unit tests; the jobs browser regression;
+and `python3 scripts/test-viewer-server.py`. No QNX/VM run was performed.
+
+### Continuous retreat review (14 December 2026)
+
+The endpoint-only permission above has been replaced by the corridor certificate.
+Regressions exercise the actual `Motion` limiter with the review's 5 mm spheres:
+a 20 mm initial spacing and a target beyond the other sphere give a 10 mm
+endpoint gain, but the first 2 mm approach is now refused. Two controllers can
+retreat simultaneously without decreasing their separation. The original QNX
+49.5 mm / −57 mm mutual-hold fixture still resolves. Additional tests bind the
+permission to its corridor and expiry, reject conflicting neighbours/unbounded
+ages, and retain hand-over stop, pick-position and observation-coverage boundaries.
+
+The yield advisory includes a 0.15 m slow-zone reserve around its nominal 1.25 m
+trigger. Otherwise a safely stopped courier can remain just outside the advisory
+threshold forever, without the arm ever requesting a retreat. A regression uses
+that stopped position and retains the full two-second advisory dwell.
+
+The proof records receiving-arm clearance holds after placement but does not
+require a 0.10 s hold: some valid hand-overs have none. It still requires the
+humanoid's continuous 1.5–4 s stop before placement and checks the actual arm pick
+occurs only after H steps to y <= −1.30 m. The README now states these checks
+without claiming the removed arm-hold requirement.
+
+The final 20-seed proof completes three cycles and six hand-overs per seed,
+with zero deadlocks, claim/belief violations, invalid or unchecked samples and
+12/12 directed pairs covered. Minimum arm/fixture clearance is 29.343565 mm;
+minimum humanoid/fixture clearance is 9.344515 mm. All hand-over stops meet
+1.5–4 s; the longest zero-speed interval across the suite is 2.26 s.
+
+| Seed | H stop min–max (s) | Arm hold min–max after placement (s) | Deadlocks |
+|---:|---:|---:|---:|
+| 1 | 1.82–1.90 | 0.00–0.01 | 0 |
+| 2 | 1.82–1.94 | 0.00–0.01 | 0 |
+| 3 | 1.78–2.26 | 0.00–0.01 | 0 |
+| 4 | 1.68–1.86 | 0.00–0.01 | 0 |
+| 5 | 1.64–1.88 | 0.00–0.01 | 0 |
+| 6 | 1.80–1.90 | 0.00–0.01 | 0 |
+| 7 | 1.84–1.88 | 0.00–0.01 | 0 |
+| 8 | 1.80–1.94 | 0.00–0.01 | 0 |
+| 9 | 1.80–1.98 | 0.00–0.01 | 0 |
+| 10 | 1.74–1.86 | 0.00–0.01 | 0 |
+| 11 | 1.74–1.94 | 0.00–0.01 | 0 |
+| 12 | 1.78–1.92 | 0.00–0.01 | 0 |
+| 13 | 1.80–1.84 | 0.00–0.03 | 0 |
+| 14 | 1.82–1.86 | 0.00–0.01 | 0 |
+| 15 | 1.78–1.86 | 0.00–0.01 | 0 |
+| 16 | 1.75–1.84 | 0.00–0.01 | 0 |
+| 17 | 1.78–1.86 | 0.00–0.01 | 0 |
+| 18 | 1.76–1.92 | 0.00–0.01 | 0 |
+| 19 | 1.80–1.98 | 0.00–0.01 | 0 |
+| 20 | 1.78–1.94 | 0.00–0.01 | 0 |
+
+The normal figure-eight profile and stress seeds 1–5 complete three laps with
+zero deadlocks or claim/belief violations and full coverage. Stress longest
+holds are 2.05, 2.00, 1.70, 1.96, 1.96 s respectively.
+
+Final verification: fmt; clippy with `--all-targets -- -D warnings`, with and
+without `bridge`; tests with and without `bridge`; all 20 jobs seeds; the normal
+figure-eight profile and five stress seeds; 22 viewer unit tests; the viewer
+server tests; and the jobs browser regression (capsule fallback, no browser
+exceptions). That host verification did not include a QNX run. The subsequent
+[hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
+now captures the current code with updated event times and captions.
+
+### Deadline-bounded retreat certification (14 December 2026)
+
+The old search was finite, but its 4,096-midpoint **per-neighbour** limit was not
+sized for the controller's 5 ms IPC deadline. A near-tangent start can consume
+that entire allowance: endpoint gain does not imply a useful clearance slope
+near the current pose. This is a reproducible deadline overrun, rather than
+proof of an infinite loop. The QNX report does not contain the complete query
+input or a stack trace, so the host fixtures below reproduce the failure class,
+not a claimed byte-for-byte reconstruction of that QNX request.
+
+Two exact inputs captured from the original jobs seed 1 are now regressions in
+`bounds::golf_tests`. Both use the pinned URDF models and jobs arm mount:
+
+- Arm/arm: current base `(-1.7, 0, pi)`, joints
+  `[-0.1693284, -2.0409372, -0.7837739, -0.9230772, -0.4774527, 1.6541651, 0.04, -0.04]`;
+  endpoint changes joint index 1 to `-1.8409374`. Neighbour base `(-2.7, 0, 0)`,
+  joints `[-0.23873724, -0.23873724, -0.23873724, 0.1118841, -0.1395662, -0.23873724, 0.04, -0.04]`.
+  Cone age including future allowance is `0.060790084` s; gaps are
+  `-0.051078375` and `-0.027822796` m, with displacement bound
+  `0.1932629901152079` m per unit corridor parameter. At `u=0.001`, clearance
+  has improved by only `0.0000002192` m. The original 4,096 queries took about
+  26 ms in the release build.
+- B1/humanoid at the first hand-over: arm base `(1.7, 0, 0)`, joints
+  `[-1.6099274, -2.3790982, -2.128954, 0.1118841, -0.1395662, -1.7622308, 0.04, -0.04]`;
+  endpoint changes joint index 0 to `-1.4099276`. Humanoid base
+  `(1.85, -1.2303562, pi/2)`, joints
+  `[0, 0, -0.12285813, 0.46818337, 0, 0, 0, 0, 0.12285813, 0, 0, 0, 0, -1.6279109, 0.1488712, 0.3876595, 0.6630362, 1.0589983, 0, 0, 0, 0, 0]`.
+  Cone age including future allowance is `0.07566847` s; gaps are
+  `-0.42266566` and `-0.3865287` m. The original 4,096 queries took 55.8 ms.
+
+Both overlapping fixtures now refuse before any midpoint query. The arm/arm
+fixture with a younger 40 ms cone has positive initial clearance but still
+exhausts the new 128-query limit and refuses. Synthetic flat bounds exercise
+query exhaustion independently of depth exhaustion; additional cases cover
+coincident geometry, a zero-length corridor, zero/negative thresholds, NaN,
+infinity and a non-shrinking clearance. No geometric tolerance was relaxed.
+
+The measured original arm/humanoid cost was about 13.6 us per midpoint including
+pose construction. Budget sizing allows 25 us per midpoint: 128 costs 3.2 ms,
+leaving 1.8 ms of the 5 ms deadline for fixed work and IPC. This is a host-based
+engineering budget, not a measured QNX worst-case execution-time guarantee.
+The depth limit of 32 also stops repeated subdivision at an unresolved start
+endpoint. Work cannot reset between neighbours, and the subdivision stack holds
+at most 33 intervals. Exhaustion leaves retreat gain zero and returns promptly;
+it neither retries nor relaxes the clearance floor.
+
+Refusing overlapping cones is conservative: a negative lower bound cannot prove
+separation. It can also remove a previous escape, so bounded work alone was not
+a sufficient liveness fix. With the previous courier stopping gap, seed 3's
+hand-over stop grew to 4.7 s. The jobs courier now reserves another 100 mm on its
+incoming placement approach (`Stage::Place`, before y = -1.10 m): stop at 150 mm,
+restart at 250 mm, retaining the ordinary 100 mm speed ramp. Once past that
+approach it uses the ordinary 50/150 mm policy for placement and withdrawal.
+The arm's two-second advisory dwell, targets, speed limits, all-neighbour checks
+and certified retreat requirements remain in force. The extra stand-off only
+reduces permission; it never grants motion refused by the ordinary clearance
+policy. It leaves room for the arm to move when fresh cones separate after a
+refusal, without adding a fixed-time bypass or assuming a neighbour has stopped.
+
+`local::QUERY_TIMEOUT` is now shared by fore-robot and host deadline accounting.
+The simulator measures every motion query and advisory query separately with a
+monotonic wall clock, including its pose preparation and snapshot work, and
+records request count, worst duration, missed deadlines, maximum midpoint count,
+maximum depth, exhausted budgets and overlap refusals. Both proofs fail if even
+one query exceeds 5 ms, independently of their safety and liveness assertions.
+A regression inserts a query one nanosecond beyond that deadline and verifies
+failure. Host measurements exclude IPC transport and QNX scheduling; the QNX
+client still enforces its real end-to-end 5 ms timeout.
+
+Final release validation used `cargo build --release --features bridge --example
+jobs_proof --example figure8_proof`, then jobs batches `5 1`, `5 6`, `5 11`,
+`5 16` pinned with `taskset -c` to CPUs 8, 10, 12, 14 respectively, and
+`figure8_proof 5` on CPU 16. Browser tests and builds were finished before these
+runs. Earlier runs concurrent with browser testing correctly failed the deadline
+check, including an 11.131 ms figure-eight query; those runs are not passes.
+
+All 20 final jobs seeds complete three cycles and six hand-overs, with zero
+deadlocks, claim/belief violations, invalid/unchecked samples or missed deadlines,
+and 12/12 directed pairs covered. Every query uses at most 128 midpoints and
+depth 32. Minimum arm/fixture and humanoid/fixture clearances are 29.343565 mm
+and 9.344515 mm respectively. The longest hand-over stop is 2.40 s, within the
+unchanged 1.5–4 s window.
+
+| Jobs seed | H stop min–max (s) | Worst query (ms) | Requests |
+|---:|---:|---:|---:|
+| 1 | 2.06–2.16 | 1.924 | 317,025 |
+| 2 | 2.04–2.16 | 1.911 | 317,115 |
+| 3 | 1.96–2.40 | 2.252 | 317,400 |
+| 4 | 2.04–2.16 | 1.916 | 317,160 |
+| 5 | 1.98–2.14 | 1.921 | 316,965 |
+| 6 | 2.08–2.18 | 1.925 | 317,415 |
+| 7 | 2.10–2.18 | 1.914 | 317,055 |
+| 8 | 2.08–2.12 | 1.914 | 317,355 |
+| 9 | 1.96–2.16 | 1.925 | 316,935 |
+| 10 | 2.04–2.18 | 1.920 | 317,355 |
+| 11 | 2.10–2.18 | 1.947 | 317,970 |
+| 12 | 2.08–2.18 | 1.920 | 317,025 |
+| 13 | 2.05–2.20 | 1.957 | 317,430 |
+| 14 | 2.02–2.20 | 1.925 | 317,475 |
+| 15 | 2.03–2.20 | 1.921 | 316,905 |
+| 16 | 2.04–2.14 | 1.907 | 316,905 |
+| 17 | 2.08–2.28 | 1.904 | 317,205 |
+| 18 | 2.06–2.10 | 1.946 | 316,470 |
+| 19 | 2.10–2.18 | 1.922 | 316,980 |
+| 20 | 2.08–2.10 | 1.906 | 317,100 |
+
+The normal figure-eight run and stress seeds 1–5 each complete three laps, with
+zero deadlocks, claim/belief violations, invalid/unchecked samples or deadline
+misses, full coverage, and the same maximum midpoint count and depth.
+
+| Figure-eight profile / seed | Longest hold (s) | Worst query (ms) | Requests |
+|---|---:|---:|---:|
+| Normal / 1 | 1.81 | 1.886 | 199,670 |
+| Stress / 1 | 2.41 | 1.878 | 200,940 |
+| Stress / 2 | 2.39 | 1.889 | 200,080 |
+| Stress / 3 | 2.30 | 2.040 | 199,970 |
+| Stress / 4 | 2.42 | 1.883 | 200,370 |
+| Stress / 5 | 2.31 | 1.900 | 199,830 |
+
+Across both suites: 7,544,105 timed requests, 2,220 exhausted-budget refusals and 33,529 overlap refusals. Worst measured queries were 2.252025 ms for jobs and 2.040328 ms for figure-eight.
+
+Verification also passed `cargo fmt --check`, clippy `--all-targets -- -D warnings`
+with and without `bridge`, `cargo test` with and without `bridge` (including the
+three-cycle jobs acceptance test), all 22 viewer unit tests, the two viewer-server
+tests and the jobs browser regression with capsule fallback and no browser
+exceptions. Existing ignored tests remain ignored. That host verification did not
+include a QNX run; the subsequent [hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
+captures the deadline-bounded code on two QNX nodes.

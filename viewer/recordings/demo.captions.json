@@ -4,43 +4,47 @@
     "text": "Five robots on two QNX nodes, recorded. Each owns its twin; no central coordinator."
   },
   {
-    "t": 19.3,
-    "text": "Cell A’s arms are busy: the humanoid’s own clearance check stops it short of the gap."
+    "t": 4.687,
+    "text": "A1 picks up the parcel and swings it toward A2."
   },
   {
-    "t": 21.8,
-    "text": "The arms see it close and tuck away; its clearance opens and it walks through."
+    "t": 11.587,
+    "text": "A2 knocks the parcel off the platform onto the collection tray."
   },
   {
-    "t": 30,
+    "t": 18.787,
+    "text": "The humanoid collects the parcel from cell A and carries it to B1."
+  },
+  {
+    "t": 24,
     "text": "Select a robot to see its view: older news makes wider cones. Unheard robots are fog."
   },
   {
-    "t": 39.45,
-    "text": "arm-a1 now holds incoming states for 120 ms: its neighbours’ cones grow."
+    "t": 30.137,
+    "text": "B1 is reaching into the hand-over spot; the humanoid’s own clearance check stops it short."
   },
   {
-    "t": 48.0,
-    "text": "Cell B’s arms yield early: they tuck before the humanoid arrives."
+    "t": 33.287,
+    "text": "B1 has pulled back after seeing it close; the humanoid has placed the parcel and steps away."
   },
   {
-    "t": 51.95,
-    "text": "The humanoid walks through cell B without slowing."
+    "t": 37.537,
+    "text": "B1 picks up the parcel once its own clearance allows."
   },
   {
-    "t": 72.95,
-    "text": "Delay removed: arm-a1’s cones shrink as fresh states arrive."
+    "t": 46,
+    "text": "arm-a1 is holding incoming states for 120 ms: in its view, its neighbours’ cones are wider."
   },
   {
-    "t": 85.65,
-    "text": "Lap two: the humanoid waits at cell A again until the arms make way."
+    "t": 60.987,
+    "text": "Delay removed: arm-a1 receives fresh states without the injected hold."
   },
   {
-    "t": 114.1,
-    "text": "Each robot decides from its own view; no message tells another to move."
+    "t": 65.637,
+    "text": "At cell A, the humanoid stops short again: A1 must pull back before placement and pickup."
   },
   {
-    "t": 144,
-    "text": "Zero certificate failures in 2,695,886 claim checks in this recording."
+    "t": 152,
+    "text": "Zero certificate failures in 2,714,396 claim checks in this recording."
   }
 ]

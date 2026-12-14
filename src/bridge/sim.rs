@@ -35,6 +35,10 @@ const TICKS_PER_PING: u64 = 100;
 const WIRED_DELAY_NS: RangeInclusive<u64> = 200_000..=600_000;
 /// One way, where either robot is on the slower wireless link.
 const WIRELESS_DELAY_NS: RangeInclusive<u64> = 4_000_000..=12_000_000;
+// Stress ages span the QNX observations, with one percent of frames another 60 ms late.
+const STRESS_DELAY_NS: RangeInclusive<u64> = 0..=20_000_000;
+const STRESS_LATE_EVERY: u64 = 100;
+const STRESS_LATE_NS: u64 = 60_000_000;
 /// How many times too fast a faulty robot's controller runs its motion.
 pub const FAULT_SPEED_UP: f64 = 8.;
 
@@ -45,6 +49,8 @@ const DEMO_STARTUP_TICKS: u64 = 100_000_000 / TICK_NS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SimError {
+    #[error(transparent)]
+    Jobs(#[from] crate::jobs::JobError),
     #[error("fixed robots {a} and {b} in different cells have reach clearance {clearance:.6} m")]
     FixedOverlap { a: u32, b: u32, clearance: f64 },
     #[error("robot {0} is not in the scene")]
@@ -263,6 +269,54 @@ fn joint_index(robot: u32, tree: &Tree, joint: &'static str) -> Result<usize, Si
         .ok_or(SimError::NoJoint { robot, joint })
 }
 
+/// Per-request deadline accounting, including pose construction and snapshot acquisition.
+#[derive(Debug, Default)]
+pub struct QueryTiming {
+    pub requests: u64,
+    pub worst: Duration,
+    pub missed: u64,
+    pub max_midpoints: usize,
+    pub max_depth: u32,
+    pub exhausted: u64,
+    pub overlap_refusals: u64,
+}
+
+impl QueryTiming {
+    fn record(&mut self, started: std::time::Instant, work: &crate::bounds::RetreatWork) {
+        self.record_elapsed(started.elapsed(), work);
+    }
+
+    fn record_elapsed(&mut self, elapsed: Duration, work: &crate::bounds::RetreatWork) {
+        self.requests += 1;
+        self.worst = self.worst.max(elapsed);
+        self.missed += u64::from(elapsed > crate::local::QUERY_TIMEOUT);
+        self.max_midpoints = self.max_midpoints.max(work.queries);
+        self.max_depth = self.max_depth.max(work.depth);
+        self.exhausted += u64::from(work.exhausted);
+        self.overlap_refusals += u64::from(work.overlapping);
+    }
+
+    pub fn meets_deadline(&self) -> bool {
+        self.missed == 0 && self.max_midpoints <= crate::bounds::RETREAT_MAX_QUERIES
+    }
+}
+
+#[cfg(test)]
+mod query_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn proof_rejects_one_late_query_even_when_motion_completed() {
+        let mut timing = QueryTiming::default();
+        let work = crate::bounds::RetreatWork::default();
+        timing.record_elapsed(crate::local::QUERY_TIMEOUT, &work);
+        assert!(timing.meets_deadline());
+        timing.record_elapsed(crate::local::QUERY_TIMEOUT + Duration::from_nanos(1), &work);
+        assert_eq!(timing.missed, 1);
+        assert!(!timing.meets_deadline());
+    }
+}
+
 pub struct Simulation {
     scene: Scene,
     /// In the order they were given.
@@ -270,6 +324,8 @@ pub struct Simulation {
     /// The next tick to produce.
     tick: u64,
     random: SplitMix64,
+    qnx_jitter: bool,
+    query_timing: QueryTiming,
 }
 
 struct Simulated {
@@ -278,6 +334,7 @@ struct Simulated {
     scene_index: usize,
     script: Script,
     motion: Option<crate::motion::Motion>,
+    job: Option<crate::jobs::Job>,
     speed: f64,
     answer: crate::local::Answer,
     seq: u32,
@@ -330,6 +387,7 @@ impl Simulation {
                     scene_index,
                     script,
                     motion: None,
+                    job: None,
                     speed: 0.,
                     answer: crate::local::Answer::NoNeighbours,
                     seq: 0,
@@ -373,6 +431,8 @@ impl Simulation {
             robots,
             tick: 0,
             random: SplitMix64(seed),
+            qnx_jitter: false,
+            query_timing: QueryTiming::default(),
         })
     }
 
@@ -474,6 +534,47 @@ impl Simulation {
         Ok(simulation)
     }
 
+    pub fn jobs(scene: Scene, seed: u64) -> Result<Self, SimError> {
+        let scripts = scene
+            .robots
+            .iter()
+            .map(|r| {
+                let tree = &scene
+                    .geometry(r.model)
+                    .ok_or(SimError::NoGeometry(r.id))?
+                    .tree;
+                Ok((
+                    r.id,
+                    if r.id == 10 {
+                        Script::humanoid(r.id, tree)?
+                    } else {
+                        Script::arm(r.id, tree, crate::jobs::base(r.id), 0.)?
+                    },
+                ))
+            })
+            .collect::<Result<Vec<_>, SimError>>()?;
+        let mut sim = Self::new(scene, scripts, seed)?;
+        for r in &mut sim.robots {
+            let robot = &sim.scene.robots[r.scene_index];
+            let shape = sim
+                .scene
+                .geometry(robot.model)
+                .ok_or(SimError::NoGeometry(robot.id))?;
+            let mut motion = crate::motion::Motion::new(
+                robot.model,
+                &shape.tree,
+                crate::jobs::base(robot.id),
+                "still",
+                0,
+                1.,
+            )?;
+            r.job = Some(crate::jobs::Job::new(robot.id, &shape.tree, &mut motion)?);
+            r.workspace = crate::bounds::Workspace::for_shape(shape)?;
+            r.motion = Some(motion);
+        }
+        Ok(sim)
+    }
+
     pub fn controllers(&self) -> Vec<(u32, &crate::motion::Motion, f64)> {
         self.robots
             .iter()
@@ -489,6 +590,10 @@ impl Simulation {
             .collect()
     }
 
+    pub fn query_timing(&self) -> &QueryTiming {
+        &self.query_timing
+    }
+
     pub fn answers(&self) -> Vec<(u32, crate::local::Answer)> {
         self.robots
             .iter()
@@ -501,8 +606,12 @@ impl Simulation {
             .collect()
     }
 
-    /// Makes `robot` hold every state it receives for `hold_ms` before using it. False where no
-    /// such robot is simulated.
+    /// Stress the transport with QNX-like 0–20 ms delivery (10–30 ms sampled ages) and occasional late frames.
+    pub fn enable_qnx_jitter(&mut self) {
+        self.qnx_jitter = true;
+    }
+
+    /// Makes `robot` hold received states for `hold_ms`; false for unknown robots.
     pub fn set_delay(&mut self, robot: u32, hold_ms: u32) -> bool {
         let scene = &self.scene;
         let found = self
@@ -559,6 +668,7 @@ impl Simulation {
             })
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
+            box_event: simulated.job.as_ref().and_then(crate::jobs::Job::event),
             model: scene.robots[simulated.scene_index].model,
             cell: moment.cell,
             pose: moment.pose,
@@ -637,9 +747,10 @@ impl Simulation {
                         if receiver != sender && simulated.membership.cells.contains(&cell) {
                             simulated.in_flight.push(Arrival {
                                 at_ns: now_ns
-                                    + self
-                                        .random
-                                        .within(&delay(wireless || simulated.script.wireless)),
+                                    + self.random.network_delay(
+                                        wireless || simulated.script.wireless,
+                                        self.qnx_jitter,
+                                    ),
                                 robot: id,
                                 packet: Packet::Leave { cell, seq },
                             });
@@ -681,9 +792,10 @@ impl Simulation {
                     for cell in simulated.membership.cells.intersection(&sender_cells) {
                         simulated.in_flight.push(Arrival {
                             at_ns: now_ns
-                                + self
-                                    .random
-                                    .within(&delay(wireless || simulated.script.wireless)),
+                                + self.random.network_delay(
+                                    wireless || simulated.script.wireless,
+                                    self.qnx_jitter,
+                                ),
                             robot: id,
                             packet: Packet::State {
                                 cell: *cell,
@@ -724,15 +836,35 @@ impl Simulation {
                 let shape = scene
                     .geometry(robot.model)
                     .ok_or(SimError::NoGeometry(robot.id))?;
+                if let Some(job) = &mut simulated.job {
+                    let started = std::time::Instant::now();
+                    let watch = motion.plan();
+                    let own = simulated
+                        .workspace
+                        .planned(shape, motion.pose(), &watch)
+                        .ok()
+                        .flatten();
+                    let watched = simulated
+                        .neighbours
+                        .snapshot(now_ns)
+                        .watched_clearance(robot.id, own, 11);
+                    self.query_timing
+                        .record(started, &crate::bounds::RetreatWork::default());
+                    job.watch(now_ns, watched);
+                    job.update(motion, TICK_NS, simulated.speed)?;
+                }
+                let started = std::time::Instant::now();
                 let plan = motion.plan();
-                let own = simulated
+                let (current, own) = simulated
                     .workspace
-                    .planned(shape, motion.pose(), &plan)
-                    .ok()
-                    .flatten();
+                    .motion_poses(shape, motion.pose(), motion.joints(), &plan)
+                    .unwrap_or((None, None));
                 let snapshot = simulated.neighbours.snapshot(now_ns);
-                let answer = snapshot.robot_clearance(robot.id, own);
+                let mut work = crate::bounds::RetreatWork::default();
+                let answer = snapshot.motion_clearance_with_work(robot.id, current, own, &mut work);
+                self.query_timing.record(started, &work);
                 simulated.answer = answer;
+                let started = std::time::Instant::now();
                 let watch_plan = motion.watch_plan();
                 let watched_own = simulated
                     .workspace
@@ -744,6 +876,8 @@ impl Simulation {
                     watched_own,
                     u64::from(DEMO_HUMANOID_ID) + 1,
                 );
+                self.query_timing
+                    .record(started, &crate::bounds::RetreatWork::default());
                 simulated.speed = if self.tick < DEMO_STARTUP_TICKS {
                     0.
                 } else {
@@ -754,6 +888,9 @@ impl Simulation {
                 }
                 for _ in 0..simulated.script.speed_up as usize {
                     motion.step(TICK_NS, simulated.speed);
+                    if let Some(job) = &mut simulated.job {
+                        job.sync_holder(motion)?;
+                    }
                 }
             }
             if self.tick.is_multiple_of(TICKS_PER_VIEW) {
@@ -811,6 +948,9 @@ impl Simulated {
                 } => {
                     if !self.membership.cells.contains(&cell) {
                         continue;
+                    }
+                    if let Some(job) = &mut self.job {
+                        job.receive(robot, state.box_event);
                     }
                     let known = self.neighbours.contains(robot);
                     let Ok(heard) = crate::twin::ingest(
@@ -870,6 +1010,15 @@ impl SplitMix64 {
         let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         mixed ^ (mixed >> 31)
+    }
+
+    fn network_delay(&mut self, wireless: bool, stress: bool) -> u64 {
+        if stress {
+            let late = self.next().is_multiple_of(STRESS_LATE_EVERY);
+            self.within(&STRESS_DELAY_NS) + if late { STRESS_LATE_NS } else { 0 }
+        } else {
+            self.within(&delay(wireless))
+        }
     }
 
     fn within(&mut self, range: &RangeInclusive<u64>) -> u64 {
@@ -945,7 +1094,8 @@ mod tests {
         let mut simulation =
             Simulation::new(scene.clone(), scripts, 1).expect("five slow spinners share the cell");
         let mut world = World::new(scene, 0, true);
-        let hello = serde_json::to_string(&world.hello(true, None)).expect("serialize hello");
+        let hello = serde_json::to_string(&world.hello(true, None).expect("valid hello fixture"))
+            .expect("serialize hello");
         let mut recorder = Recorder::new(Vec::new(), &hello, 20).expect("20 Hz recorder");
         for tick in 0..=200 {
             let now = tick * FRAME_NS + 5_000_000;
@@ -1208,6 +1358,7 @@ mod tests {
                     seq,
                     sent_ns: 0,
                     state: State {
+                        box_event: None,
                         model: Model::RebotArm,
                         model_id,
                         cell: 0,
@@ -1256,6 +1407,7 @@ mod tests {
                 seq,
                 sent_ns: at_ns,
                 state: State {
+                    box_event: None,
                     model: Model::RebotArm,
                     model_id: two_spinners().models[0].model_id,
                     cell,

@@ -34,7 +34,16 @@ pub struct Hello {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fixture {
+    pub name: &'static str,
+    pub points: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Scene {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<Fixture>,
     pub claim_check: &'static str,
     pub models: BTreeMap<&'static str, Model>,
     pub robots: Vec<Robot>,
@@ -61,6 +70,8 @@ pub struct Robot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Frame {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_event: Option<crate::wire::BoxEvent>,
     pub t: f64,
     pub truth: Vec<Truth>,
     pub twins: Vec<Twin>,

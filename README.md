@@ -65,7 +65,7 @@ All figures below are observations, not worst-case bounds. Methods and condition
 
 | Evidence | Result |
 | --- | --- |
-| [Hosted recording](docs/measurements.md#hosted-figure-eight-recording-14-december-2026): five robots, two QNX VMs, figure eight, 155.4 s | 2,695,886 link claim checks; zero certificate failures, 8,286 cap-uncertain checks and 0 unchecked samples. The humanoid stops at cell A on every pass and never slows in cell B. |
+| [Hosted recording](docs/measurements.md#hosted-jobs-recording-14-december-2026): five robots, two QNX VMs, parcel jobs, 156.437 s | 2,714,396 link claim checks; zero certificate failures, 6,186 cap-uncertain checks and 0 unchecked samples. Four hand-offs show the humanoid stopping, arm 1 retreating, placement and pickup. Figure eight remains available with `?recording=figure8`. |
 | [Scheduling under load](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026): 1 kHz loop, priority 50 | Mean absolute interval error 4.9 µs, p99 15.6 µs; at the load's priority, mean 6,614.9 µs. |
 | [Native messages and timeout](docs/measurements.md#qnx-scheduling-and-message-passing-13-december-2026) | Priority-40 client served at 40; mean round trip 4.1 µs. A 5 ms timeout returned after 5.29 ms against a stalled server. |
 
@@ -95,8 +95,8 @@ After loading your SDP environment and creating the two nodes as described in [S
 cargo qnx-x86 --release
 scripts/fetch-models
 scripts/demo push
-scripts/demo start five
-scripts/viewer
+scripts/demo start jobs
+scripts/viewer --layout jobs
 # When finished:
 scripts/demo stop
 ```
@@ -110,6 +110,34 @@ and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the
 LEAVE is sent when a robot moves beyond a cell's departure threshold, which this route never
 does. The two-arm layout remains available.
 
+The `jobs` demo circulates a 0.16 m parcel between elevated arms and a humanoid
+courier. Arm 2 knocks it from a 1.10 m platform into a 0.75 m collection tray;
+the humanoid picks it up and places it at the other cell's platform edge. Arm 1
+reaches over that spot, stopping the incoming courier for 1.5–4 s before yielding
+aside. The courier places and steps back before arm 1 completes its pick.
+The arm's approach remains subject to its own clearance gate.
+No crouching or hand-to-hand clearance exception is used. Try
+`scripts/viewer --simulate --layout jobs` on the host. Both `fored` and
+`fore-robot` use `--layout jobs`; `scripts/demo start jobs` supplies the full
+fleet configuration.
+
+The `jobs` demo requires restarting all five robots together. A lone holder restart can lose
+the only published parcel state, and a lone A1 restart can reseed it. Parcel ownership is not
+persisted; restart recovery would require a durable ownership protocol. Coordinated restart
+is the supported demo operation.
+
+`cargo test --release --features bridge --test jobs_environment` verifies the golf
+environment, robot waypoint clearances and parcel contacts.
+`cargo run --example jobs_reach` additionally checks the FK attachment points.
+`cargo run --release --features bridge --example jobs_proof` checks three full
+cycles under 75 s, each hand-over’s continuous humanoid stop and pick after the
+humanoid steps clear, box continuity, complete pair coverage, no clearance stop longer than 15 s,
+and zero claim/belief violations.
+See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
+`five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
+
+Live viewing requires `--layout jobs` or `--layout five`; the bridge refuses
+startup without it because the layouts have distinct arm model identities.
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.

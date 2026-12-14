@@ -2,6 +2,7 @@ import { THREE } from './runtime.js';
 export const {
   ACESFilmicToneMapping,
   BufferGeometry,
+  Float32BufferAttribute,
   CanvasTexture,
   CapsuleGeometry,
   Color,

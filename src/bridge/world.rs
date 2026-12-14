@@ -54,6 +54,7 @@ const NS_PER_MS: f64 = 1e6;
 const MS_PER_SECOND: f64 = 1e3;
 
 pub struct World {
+    box_event: Option<crate::wire::BoxEvent>,
     scene: Scene,
     models: bounds::Models,
     start_ns: u64,
@@ -183,6 +184,7 @@ impl World {
             heard: scene.robots.iter().map(|_| Heard::default()).collect(),
             models: bounds::Models::new(scene.models.clone()),
             scene,
+            box_event: None,
             start_ns,
             tally: Tally::default(),
             coverage: BTreeMap::new(),
@@ -373,6 +375,13 @@ impl World {
                 });
         });
 
+        if let Some(event) = state.box_event
+            && event.owner == robot
+            && event.check().is_ok()
+            && event.newer_than(self.box_event.as_ref())
+        {
+            self.box_event = Some(event);
+        }
         self.heard[index].truth = Some(Arrived {
             at_ns: now_ns,
             what: state,
@@ -493,7 +502,11 @@ impl World {
     }
 
     /// What the viewer is told on connecting.
-    pub fn hello(&self, simulated: bool, fault: Option<u32>) -> frame::Hello {
+    pub fn hello(
+        &self,
+        simulated: bool,
+        fault: Option<u32>,
+    ) -> Result<frame::Hello, crate::environment::EnvironmentError> {
         let models = self.scene.models.iter().map(|geometry| {
             let tree = &geometry.tree;
             let names = frame::Model {
@@ -508,8 +521,17 @@ impl World {
             model: model_name(robot.model),
             cell: robot.cell,
         });
-        frame::Hello {
+        Ok(frame::Hello {
             hello: frame::Scene {
+                fixtures: if self
+                    .scene
+                    .geometry(crate::wire::Model::RebotArm)
+                    .is_some_and(|g| g.base_height == crate::model::JOBS_PLATFORM_HEIGHT)
+                {
+                    crate::environment::fixtures()?
+                } else {
+                    Vec::new()
+                },
                 claim_check: "golf_displacement",
                 models: models.collect(),
                 robots: robots.collect(),
@@ -519,7 +541,7 @@ impl World {
                 simulated,
                 fault,
             },
-        }
+        })
     }
 
     fn observe_view(&mut self, viewer: u32, now_ns: u64) {
@@ -715,6 +737,7 @@ impl World {
         });
 
         frame::Frame {
+            box_event: self.box_event,
             t: seconds(now_ns),
             truth: truth.collect(),
             twins: twins.collect(),
@@ -764,11 +787,81 @@ mod tests {
     use crate::wire::Model;
     use crate::wire::Pose;
 
+    #[test]
+    fn cargo_comes_only_from_newest_authoritative_truth() {
+        use crate::wire::BoxEvent;
+        use crate::wire::BoxPhase;
+        let mut world = World::new(two_spinners(), 0, false);
+        let event = BoxEvent {
+            seq: 2,
+            owner: 1,
+            phase: BoxPhase::Pick,
+            cell: 0,
+            position: [0., 0., 0.86],
+        };
+        let sample = |box_event| State {
+            box_event: Some(box_event),
+            ..state(0., 0.)
+        };
+        world.apply(
+            Event::Published {
+                robot: 1,
+                seq: 1,
+                sent_ns: 0,
+                state: sample(event),
+            },
+            0,
+        );
+        assert!(world.frame(0).box_event.is_none());
+        world.apply(
+            Event::Truth {
+                robot: 1,
+                sent_ns: 0,
+                state: sample(event),
+            },
+            0,
+        );
+        assert_eq!(world.frame(0).box_event, Some(event));
+        for invalid in [
+            BoxEvent { seq: 1, ..event },
+            BoxEvent {
+                seq: 3,
+                owner: 2,
+                ..event
+            },
+        ] {
+            world.apply(
+                Event::Truth {
+                    robot: 1,
+                    sent_ns: 1,
+                    state: sample(invalid),
+                },
+                1,
+            );
+            assert_eq!(world.frame(1).box_event, Some(event));
+        }
+        let next = BoxEvent {
+            seq: 3,
+            position: [0.1, 0., 0.86],
+            ..event
+        };
+        world.apply(
+            Event::Truth {
+                robot: 1,
+                sent_ns: 2,
+                state: sample(next),
+            },
+            2,
+        );
+        assert_eq!(world.frame(2).box_event, Some(next));
+    }
+
     const MS: u64 = 1_000_000;
 
     /// A spinner's state with its base at `x` and `y` and its arm along X.
     fn state(x: f32, y: f32) -> State {
         State {
+            box_event: None,
             model: Model::RebotArm,
             cell: 0,
             pose: Pose { x, y, yaw: 0. },
@@ -1259,7 +1352,7 @@ mod tests {
 
     #[test]
     fn hello_names_the_scene() {
-        let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)))
+        let hello = serde_json::to_string(&synthetic_world().hello(true, Some(2)).unwrap())
             .expect("a hello is plain data");
         const HELLO: &str = concat!(
             r#"{"hello":{"claim_check":"golf_displacement","#,
@@ -1469,6 +1562,7 @@ mod tests {
             0,
         );
         let wrong_model = State {
+            box_event: None,
             model: Model::Rpo,
             ..state(3., 0.)
         };

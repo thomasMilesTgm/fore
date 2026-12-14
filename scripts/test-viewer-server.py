@@ -17,6 +17,32 @@ spec.loader.exec_module(module)
 
 
 class Confinement(unittest.TestCase):
+    def test_hosted_recordings(self):
+        # PAGES_ROOT can point at the artifact staged by the Pages workflow.
+        import os
+        root = pathlib.Path(os.environ.get("PAGES_ROOT",
+            pathlib.Path(__file__).resolve().parent.parent / "viewer"))
+        source = pathlib.Path(__file__).resolve().parent.parent / "viewer"
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), module.handler(root))
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for name in ["demo", "figure8"]:
+                for suffix in ["jsonl.gz", "captions.json"]:
+                    path = f"recordings/{name}.{suffix}"
+                    conn = http.client.HTTPConnection(*server.server_address)
+                    try:
+                        conn.request("GET", "/" + path)
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 200, path)
+                        self.assertEqual(response.read(), (source / path).read_bytes())
+                    finally:
+                        conn.close()
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_boundaries(self):
         with tempfile.TemporaryDirectory() as temp:
             base = pathlib.Path(temp)

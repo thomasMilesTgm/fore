@@ -127,3 +127,21 @@ test('reconnect after readiness frees old poses and assemblies; joint failure st
   assert.equal(freed, 4);
   assert.equal(world.children.length, 0);
 });
+
+for (const meshes of [false, true]) test(`raised arm picking with meshes=${meshes}`, async () => {
+  const { Raycaster, Vector3 } = await import('three');
+  const world = new Group();
+  const robots = new Robots(world, () => {});
+  robots.reset(infos.slice(0, 1));
+  if (meshes) await robots.install('rebot_arm', template);
+  const raised = frame(0);
+  raised.truthById.get(1).pose.z = 1.1;
+  robots.pose(raised, raised, 1);
+  const robot = robots.list[0];
+  assert.equal(robot.handle.position.z, 1.1 + robot.height / 2);
+  assert.deepEqual(robot.shadowProxy.position, robot.handle.position);
+  world.updateMatrixWorld(true);
+  const ray = new Raycaster(new Vector3(0, -3, robot.handle.position.z), new Vector3(0, 1, 0));
+  assert.equal(robots.pick(ray), robot.id, 'raised handle selects the robot');
+  robots.reset([]);
+});

@@ -4,9 +4,9 @@ import { gunzipSync } from 'node:zlib';
 import { parseRecording } from '../replay.js';
 
 const { hello, frames } = parseRecording(gunzipSync(readFileSync(
-  new URL('../recordings/demo.jsonl.gz', import.meta.url))).toString());
+  new URL('../recordings/figure8.jsonl.gz', import.meta.url))).toString());
 const captions = JSON.parse(readFileSync(
-  new URL('../recordings/demo.captions.json', import.meta.url)));
+  new URL('../recordings/figure8.captions.json', import.meta.url)));
 const start = frames[0].t;
 // An arm has started to tuck once its base joint leaves the work cycle's fixed 0 rad.
 const TUCK_STARTED_RAD = 0.3;

@@ -27,6 +27,9 @@ mod platform;
 #[path = "local/qnx.rs"]
 mod platform;
 
+/// Controller IPC deadline, shared by the host acceptance proofs.
+pub const QUERY_TIMEOUT: Duration = Duration::from_millis(5);
+
 /// The start of the name `fored` serves queries under, unless told another.
 pub const DEFAULT_NAME: &str = "fore-query";
 
@@ -83,6 +86,8 @@ pub enum Answer {
         neighbour: u32,
         /// How old that neighbour's state is, in nanoseconds.
         neighbour_age_ns: u64,
+        /// Minimum positive plan-minus-current gap over every close neighbour; zero disables retreat.
+        retreat_gain_m: f32,
         /// Last sampled base pose, present only for advisory watched-robot queries.
         watched_pose: Option<crate::wire::Pose>,
     },
@@ -243,7 +248,7 @@ fn lossy(name: &CStr) -> String {
 /// keeps the types up to `_IO_MAX` (0x1FF) for its own I/O messages, so this is above them.
 const QUERY_KIND: u16 = 0x4651;
 const REPLY_KIND: u16 = 0x4652;
-const VERSION: u16 = 7;
+const VERSION: u16 = 8;
 
 const STATUS_MEASURED: u32 = 0;
 const STATUS_NO_NEIGHBOURS: u32 = 1;
@@ -283,7 +288,7 @@ struct RawReply {
     ready: u32,
     sampled_ns: u64,
     sample_seq: u32,
-    reserved: u32,
+    retreat_gain_m: f32,
     watched_pose: [f32; 3],
     has_watched_pose: u32,
 }
@@ -328,7 +333,7 @@ impl RawReply {
         ready: 0,
         sampled_ns: 0,
         sample_seq: 0,
-        reserved: 0,
+        retreat_gain_m: 0.,
         watched_pose: [0.; 3],
         has_watched_pose: 0,
     };
@@ -345,6 +350,10 @@ impl RawReply {
             Answer::NoNeighbours => (STATUS_NO_NEIGHBOURS, 0., 0, 0),
             Answer::Untrusted { neighbour } => (STATUS_UNTRUSTED, 0., neighbour, 0),
         };
+        let retreat_gain_m = match answer {
+            Answer::Measured { retreat_gain_m, .. } => retreat_gain_m,
+            _ => 0.,
+        };
         let watched_pose = match answer {
             Answer::Measured { watched_pose, .. } => watched_pose,
             _ => None,
@@ -353,6 +362,7 @@ impl RawReply {
             watched_pose: watched_pose.map_or([0.; 3], |pose| [pose.x, pose.y, pose.yaw]),
             has_watched_pose: u32::from(watched_pose.is_some()),
             status,
+            retreat_gain_m,
             gap_m,
             neighbour,
             neighbour_age_ns,
@@ -515,8 +525,8 @@ mod bytes {
             );
             put(
                 &mut bytes,
-                offset_of!(Self, reserved),
-                self.reserved.to_ne_bytes(),
+                offset_of!(Self, retreat_gain_m),
+                self.retreat_gain_m.to_ne_bytes(),
             );
             put(
                 &mut bytes,
@@ -564,7 +574,7 @@ mod bytes {
                 ready: u32::from_ne_bytes(take(&bytes, offset_of!(Self, ready))),
                 sample_seq: u32::from_ne_bytes(take(&bytes, offset_of!(Self, sample_seq))),
                 sampled_ns: u64::from_ne_bytes(take(&bytes, offset_of!(Self, sampled_ns))),
-                reserved: u32::from_ne_bytes(take(&bytes, offset_of!(Self, reserved))),
+                retreat_gain_m: f32::from_ne_bytes(take(&bytes, offset_of!(Self, retreat_gain_m))),
             }
         }
     }
@@ -577,7 +587,9 @@ impl TryFrom<RawReply> for Reply {
         if (raw.kind, raw.version) != (REPLY_KIND, VERSION) {
             return Err(LocalError::BadReply);
         }
-        if raw.has_watched_pose > 1
+        if !raw.retreat_gain_m.is_finite()
+            || raw.retreat_gain_m < 0.
+            || raw.has_watched_pose > 1
             || (raw.has_watched_pose == 1
                 && !raw.watched_pose.iter().all(|value| value.is_finite()))
         {
@@ -587,6 +599,7 @@ impl TryFrom<RawReply> for Reply {
             STATUS_REFUSED => return Err(LocalError::Refused),
             STATUS_MEASURED if raw.gap_m.is_finite() => Answer::Measured {
                 gap_m: raw.gap_m,
+                retreat_gain_m: raw.retreat_gain_m,
                 neighbour: raw.neighbour,
                 neighbour_age_ns: raw.neighbour_age_ns,
                 watched_pose: (raw.has_watched_pose == 1).then_some(crate::wire::Pose {
@@ -654,6 +667,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn version_eight_reply_exact_bytes_and_invalid_gain() {
+        let answer = Answer::Measured {
+            gap_m: 0.024,
+            retreat_gain_m: 0.081,
+            neighbour: 10,
+            neighbour_age_ns: 22_000_000,
+            watched_pose: None,
+        };
+        let raw = RawReply::new(answer, rt::Priority(12));
+        let mut expected = [0u8; 64];
+        expected[0..2].copy_from_slice(&0x4652u16.to_ne_bytes());
+        expected[2..4].copy_from_slice(&8u16.to_ne_bytes());
+        expected[8..12].copy_from_slice(&0.024f32.to_ne_bytes());
+        expected[12..16].copy_from_slice(&10u32.to_ne_bytes());
+        expected[16..24].copy_from_slice(&22_000_000u64.to_ne_bytes());
+        expected[24..28].copy_from_slice(&12i32.to_ne_bytes());
+        expected[44..48].copy_from_slice(&0.081f32.to_ne_bytes());
+        assert_eq!(raw.to_bytes(), expected);
+        assert_eq!(
+            Reply::try_from(RawReply::from_bytes(expected))
+                .expect("valid version-eight reply")
+                .answer,
+            answer
+        );
+        for gain in [f32::NAN, f32::INFINITY, -0.01] {
+            assert!(
+                Reply::try_from(RawReply {
+                    retreat_gain_m: gain,
+                    ..raw
+                })
+                .is_err()
+            );
+        }
+        let request = RawRequest::from(REQUEST).to_bytes();
+        let mut expected_request = Vec::new();
+        expected_request.extend(0x4651u16.to_ne_bytes());
+        expected_request.extend(8u16.to_ne_bytes());
+        expected_request.extend(42u32.to_ne_bytes());
+        expected_request.extend(123u64.to_ne_bytes());
+        expected_request.extend([7u8; 32]);
+        for value in [1f32, 2., 3.] {
+            expected_request.extend(value.to_ne_bytes());
+        }
+        expected_request.extend(2u32.to_ne_bytes());
+        for value in [0.25f32, 0.5] {
+            for _ in 0..48 {
+                expected_request.extend(value.to_ne_bytes());
+            }
+        }
+        expected_request.extend(11u64.to_ne_bytes());
+        assert_eq!(request.as_slice(), expected_request);
+        assert!(Reply::try_from(RawReply { version: 7, ..raw }).is_err());
+    }
+
+    #[test]
     fn reply_identifies_each_checked_sample() {
         for (seq, sampled_ns, x) in [(42, 123, 1.), (43, 456, 2.)] {
             let request = Request {
@@ -669,6 +737,7 @@ mod tests {
                     gap_m: checked.pose[0],
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    retreat_gain_m: 0.,
                     watched_pose: None,
                 }
             });
@@ -680,6 +749,7 @@ mod tests {
                     gap_m: x,
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    retreat_gain_m: 0.,
                     watched_pose: None,
                 }
             );
@@ -706,6 +776,7 @@ mod tests {
         gap_m: 0.125,
         neighbour: 3,
         neighbour_age_ns: 4_000_000,
+        retreat_gain_m: 0.,
         watched_pose: None,
     };
     const REQUEST: Request = Request {
@@ -798,6 +869,7 @@ mod tests {
                     gap_m: request.pose[0],
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    retreat_gain_m: 0.,
                     watched_pose: None,
                 })
             })
@@ -823,6 +895,7 @@ mod tests {
             gap_m,
             neighbour: 3,
             neighbour_age_ns: 0,
+            retreat_gain_m: 0.,
             watched_pose: None,
         };
         assert_eq!(gaps, [measured(1.), measured(2.)]);
@@ -1019,6 +1092,7 @@ mod tests {
                 gap_m: 0.5,
                 neighbour: 10,
                 neighbour_age_ns: 20_000_000,
+                retreat_gain_m: 0.,
                 watched_pose: Some(crate::wire::Pose {
                     x: -2.2,
                     y: -1.8,
@@ -1044,6 +1118,7 @@ mod tests {
                     gap_m,
                     neighbour: 3,
                     neighbour_age_ns: 0,
+                    retreat_gain_m: 0.,
                     watched_pose: None,
                 },
             );

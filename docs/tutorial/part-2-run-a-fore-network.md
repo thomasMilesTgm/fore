@@ -167,7 +167,7 @@ then holds position. [Queries](../design.md#queries) explains the clearance rule
 **Terminal A:**
 
 ```bash
-scripts/viewer --interface 172.31.1.1 --verbose
+scripts/viewer --layout five --interface 172.31.1.1 --verbose
 ```
 
 Example output (excerpts):
@@ -444,7 +444,7 @@ Its options are listed in [`src/bin/fore_bridge.rs:48`](../../src/bin/fore_bridg
 **Terminal B:**
 
 ```bash
-target/debug/fore-bridge --interface 172.31.1.1 --port 8125 \
+target/debug/fore-bridge --layout five --interface 172.31.1.1 --port 8125 \
     --record target/tutorial-run.jsonl.gz --record-hz 20
 ```
 

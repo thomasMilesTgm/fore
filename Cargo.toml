@@ -47,3 +47,14 @@ required-features = ["bridge"]
 [[example]]
 name = "figure8_proof"
 required-features = ["bridge"]
+
+[[example]]
+name = "jobs_proof"
+test = true
+required-features = ["bridge"]
+
+# The jobs acceptance test performs CAD queries at every 10 ms simulation step.
+# Keep debug assertions while making the full proof practical in ordinary cargo test.
+[profile.test]
+opt-level = 2
+debug-assertions = true

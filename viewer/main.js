@@ -140,6 +140,9 @@ const handlers = {
     ui.setScene(scene);
     labels.reset(scene.robots);
     stage.setCells(scene.cells ?? []);
+    stage.setFixtures(scene.fixtures ?? []);
+    if (scene.fixtures?.length && !params.has("cam")) stage.resetView();
+    stage.setBox(null, null, 0);
     const wanted = params.get("select");
     const start = scene.robots.find((robot) => robot.name === wanted || String(robot.id) === wanted);
     if (start && selected === null) select(start.id);
@@ -181,7 +184,8 @@ const handlers = {
   },
 };
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-const replayUrl = params.get("replay") ?? (!local && !params.has("live") && !params.has("ws")
+const replayUrl = params.get("replay") ?? (params.get("recording") === "figure8"
+  ? "recordings/figure8.jsonl.gz" : null) ?? (!local && !params.has("live") && !params.has("ws")
   ? "recordings/demo.jsonl.gz" : null);
 if (replayUrl) {
   playRecording(replayUrl, handlers).then(control => { replayControl = control; }).catch(replayError);
@@ -304,6 +308,7 @@ function draw(now, dt) {
   if (built && to) {
     const t = replayUrl ? replayAlpha : Math.min(1, Math.max(0, (now - to.at) * (hello.rate_hz ?? 20) / 1000));
     robots.pose(from, to, t);
+    stage.setBox(from?.box_event, to.box_event, t);
     const view = selected === null ? undefined : to.viewsByViewer.get(selected);
     const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
     litCells.clear();

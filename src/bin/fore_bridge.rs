@@ -49,6 +49,7 @@ usage: fore-bridge [options]
   --robot ID@ADDR[:PORT] where robot ID takes set-delay messages; repeatable. By default it
                          is the address the robot's states come from
   --port N               the viewer's WebSocket port, on 127.0.0.1 (default 8124)
+  --layout five|jobs     required for live input; simulation defaults to five
   --arm-urdf PATH        default models/rebot_arm/urdf/ReBot_Arm_DM.urdf
   --humanoid-urdf PATH   default models/rpo/urdf/rpo.urdf
   --record FILE          record served frames as gzip JSON lines
@@ -71,6 +72,7 @@ const LOG_PERIOD_NS: u64 = NANOSECONDS_PER_SECOND;
 
 struct Options {
     simulate: bool,
+    jobs: bool,
     fault: Option<u32>,
     seed: u64,
     interface: Ipv4Addr,
@@ -89,6 +91,7 @@ impl Options {
     fn parse(mut arguments: impl Iterator<Item = String>) -> anyhow::Result<Option<Self>> {
         let mut options = Self {
             simulate: false,
+            jobs: false,
             fault: None,
             seed: DEFAULT_SEED,
             interface: DEFAULT_INTERFACE,
@@ -101,6 +104,7 @@ impl Options {
             replay: None,
             record_hz: FRAME_RATE_HZ,
         };
+        let mut layout_given = false;
         while let Some(flag) = arguments.next() {
             let mut value = || {
                 arguments
@@ -111,6 +115,14 @@ impl Options {
                 "--record" => options.record = Some(value()?.into()),
                 "--replay" => options.replay = Some(value()?.into()),
                 "--record-hz" => options.record_hz = parsed(&flag, &value()?)?,
+                "--layout" => {
+                    layout_given = true;
+                    options.jobs = match value()?.as_str() {
+                        "jobs" => true,
+                        "five" => false,
+                        other => bail!("unknown layout {other}; expected five or jobs"),
+                    }
+                }
                 "--simulate" => options.simulate = true,
                 "--quiet" => options.quiet = true,
                 "--help" | "-h" => return Ok(None),
@@ -142,6 +154,11 @@ impl Options {
         }
         if options.replay.is_some() && (options.record.is_some() || options.simulate) {
             bail!("--replay cannot be combined with --record or --simulate");
+        }
+        if !options.simulate && options.replay.is_none() && !layout_given {
+            bail!(
+                "live bridge requires --layout five or --layout jobs; model identities differ, so guessing would drop robots"
+            );
         }
         Ok(Some(options))
     }
@@ -200,7 +217,17 @@ fn run() -> anyhow::Result<()> {
         (fore::wire::Model::Rpo, &options.humanoid_urdf),
     ]
     .into_iter()
-    .map(|(model, path)| fore::bounds::Shape::load_urdf(model, path))
+    .map(|(model, path)| {
+        fore::bounds::Shape::load_urdf_with_sizes(
+            model,
+            path,
+            if options.jobs && model == fore::wire::Model::RebotArm {
+                &fore::model::JOBS_ARM
+            } else {
+                fore::model::Sizes::of(model)
+            },
+        )
+    })
     .collect::<Result<_, _>>()?;
     let scene = Scene::with_models(models)?;
     const INPUT_CAPACITY: usize = 4096;
@@ -213,7 +240,15 @@ fn run() -> anyhow::Result<()> {
 
     let mut source = match options.simulate {
         true => {
-            let simulation = Simulation::demo(scene.clone(), options.seed, options.fault)?;
+            let simulation = if options.jobs {
+                anyhow::ensure!(
+                    options.fault.is_none(),
+                    "jobs does not support fault injection"
+                );
+                Simulation::jobs(scene.clone(), options.seed)?
+            } else {
+                Simulation::demo(scene.clone(), options.seed, options.fault)?
+            };
             eprintln!(
                 "fore-bridge: simulating {} robots{}",
                 scene.robots.len(),
@@ -247,7 +282,7 @@ fn run() -> anyhow::Result<()> {
     let start_ns = now_ns();
     let clock = || now_ns() - start_ns;
     let mut world = World::new(scene, 0, options.record.is_some());
-    let hello = serde_json::to_string(&world.hello(options.simulate, options.fault))
+    let hello = serde_json::to_string(&world.hello(options.simulate, options.fault)?)
         .context("could not write the hello message")?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let mut recorder = options
@@ -421,4 +456,21 @@ fn status_line(frame: &Frame, world: &World, viewers: usize) -> String {
         metrics.cap_uncertain,
         world.unknown_model(),
     )
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn live_requires_explicit_layout_before_loading_models() {
+        let err = Options::parse(std::iter::empty())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("--layout five or --layout jobs"));
+        for layout in ["five", "jobs"] {
+            assert!(Options::parse(["--layout", layout].into_iter().map(String::from)).is_ok());
+        }
+        assert!(Options::parse(["--simulate"].into_iter().map(String::from)).is_ok());
+    }
 }

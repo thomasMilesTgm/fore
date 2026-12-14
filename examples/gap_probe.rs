@@ -43,6 +43,7 @@ fn main() -> anyhow::Result<()> {
                 gap_m: 0.,
                 neighbour: 10,
                 neighbour_age_ns: OBSERVATION_AGE_NS,
+                retreat_gain_m: 0.,
                 watched_pose: Some(Pose {
                     x: x + fore::motion::CELL_HALF_SPACING_M * yaw.cos(),
                     y: -1.,

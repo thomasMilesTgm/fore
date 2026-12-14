@@ -45,6 +45,7 @@ const FIXED_ANSWER: Answer = Answer::Measured {
     gap_m: 0.5,
     neighbour: 2,
     neighbour_age_ns: 3_000_000,
+    retreat_gain_m: 0.,
     watched_pose: None,
 };
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);

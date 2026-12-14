@@ -9,6 +9,7 @@ const ACCENT = 0x6fcf9b;
 const HOME = { position: [0, 2.8, 5.0], target: [0, 0.55, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
+const JOBS_HOME = { position: [0, 3.8, 7.5], target: [0, 0.8, 0.1] };
 
 export function createStage() {
   cinema.on("error", error => console.error("fore viewer: Cinema render failed", error));
@@ -60,6 +61,30 @@ export function createStage() {
   world.scale.setScalar(1000);
   scene.add(world);
 
+  // All vertices come from golf's tessellation in the hello, even without WASM.
+  const cargo = new THREE.Group();
+  cargo.visible = false;
+  world.add(cargo);
+  function clearMeshes(group) {
+    for (const mesh of [...group.children]) {
+      mesh.geometry.dispose(); mesh.material.dispose(); group.remove(mesh);
+    }
+  }
+  function environmentMesh(fixture) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(fixture.points.flat(), 3));
+    geometry.setIndex(fixture.triangles.flat());
+    geometry.computeVertexNormals();
+    const color = fixture.name === "parcel" ? 0xf5ba55
+      : fixture.name === "collection tray" ? 0x758b91 : 0x394c46;
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true }));
+    mesh.name = fixture.name;
+    mesh.receiveShadow = true; mesh.castShadow = true;
+    return mesh;
+  }
+
+  const fixtures = new THREE.Group();
+  world.add(fixtures);
   const cells = new THREE.Group();
   world.add(cells);
   const outlines = new Map();
@@ -68,9 +93,10 @@ export function createStage() {
   cinema.camera.filmOffset = 0;
 
   const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
-  function resetView(view = HOME) {
+  let home = HOME;
+  function resetView(view = home) {
     cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 0, 1],
-      position: millimetres(view === HOME ? (() => {
+      position: millimetres(view === home ? (() => {
         const rect = document.getElementById('scene').getBoundingClientRect();
         const scale = Math.max(1, 1.35 / (rect.width / rect.height));
         return view.position.map((x, i) => view.target[i] + (x - view.target[i]) * scale);
@@ -92,7 +118,23 @@ export function createStage() {
   return {
     cinema, renderer, scene, get camera() { return cinema.three.camera; }, world, resetView,
 
-    // Draws the outline and name of each cell: [{ id, name, x, y, w, d }].
+    // Cargo is display-only and is deliberately absent from robot cones.
+    setBox(before, after, t) {
+      cargo.visible = Boolean(after);
+      if (!after) return;
+      const a = before?.position ?? after.position;
+      cargo.position.set(...after.position.map((value, i) => a[i] + (value - a[i]) * t));
+    },
+
+    // Install the golf meshes supplied by this recording or live hello.
+    setFixtures(list) {
+      home = list.length ? JOBS_HOME : HOME;
+      clearMeshes(fixtures);
+      clearMeshes(cargo);
+      for (const fixture of list) {
+        (fixture.name === "parcel" ? cargo : fixtures).add(environmentMesh(fixture));
+      }
+    },
     async setCells(list) {
       // The names are painted to a canvas, which needs the font first. A blocked font host must
       // not stop the page.
