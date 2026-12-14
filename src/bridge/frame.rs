@@ -36,8 +36,8 @@ pub struct Hello {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Fixture {
     pub name: &'static str,
-    pub centre: [f32; 3],
-    pub size: [f32; 3],
+    pub points: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

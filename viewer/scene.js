@@ -61,11 +61,27 @@ export function createStage() {
   world.scale.setScalar(1000);
   scene.add(world);
 
-  const cargo = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16),
-    new THREE.MeshStandardMaterial({ color: 0xf5ba55, roughness: 0.7 }));
+  // All vertices come from golf's tessellation in the hello, even without WASM.
+  const cargo = new THREE.Group();
   cargo.visible = false;
-  cargo.castShadow = true;
   world.add(cargo);
+  function clearMeshes(group) {
+    for (const mesh of [...group.children]) {
+      mesh.geometry.dispose(); mesh.material.dispose(); group.remove(mesh);
+    }
+  }
+  function environmentMesh(fixture) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(fixture.points.flat(), 3));
+    geometry.setIndex(fixture.triangles.flat());
+    geometry.computeVertexNormals();
+    const color = fixture.name === "parcel" ? 0xf5ba55
+      : fixture.name === "collection tray" ? 0x758b91 : 0x394c46;
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true }));
+    mesh.name = fixture.name;
+    mesh.receiveShadow = true; mesh.castShadow = true;
+    return mesh;
+  }
 
   const fixtures = new THREE.Group();
   world.add(fixtures);
@@ -110,18 +126,13 @@ export function createStage() {
       cargo.position.set(...after.position.map((value, i) => a[i] + (value - a[i]) * t));
     },
 
-    // Draws the outline and name of each cell: [{ id, name, x, y, w, d }].
+    // Install the golf meshes supplied by this recording or live hello.
     setFixtures(list) {
       home = list.length ? JOBS_HOME : HOME;
-      for (const mesh of [...fixtures.children]) {
-        mesh.geometry.dispose(); mesh.material.dispose(); fixtures.remove(mesh);
-      }
+      clearMeshes(fixtures);
+      clearMeshes(cargo);
       for (const fixture of list) {
-        const mesh = new THREE.Mesh(new THREE.BoxGeometry(...fixture.size),
-          new THREE.MeshStandardMaterial({ color: fixture.name === "collection tray" ? 0x758b91 : 0x394c46, roughness: 0.85 }));
-        mesh.position.set(...fixture.centre);
-        mesh.receiveShadow = true; mesh.castShadow = true;
-        fixtures.add(mesh);
+        (fixture.name === "parcel" ? cargo : fixtures).add(environmentMesh(fixture));
       }
     },
     async setCells(list) {

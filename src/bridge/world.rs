@@ -524,7 +524,7 @@ impl World {
                     .geometry(crate::wire::Model::RebotArm)
                     .is_some_and(|g| g.base_height == crate::model::JOBS_PLATFORM_HEIGHT)
                 {
-                    crate::jobs::fixtures()
+                    crate::environment::fixtures()
                 } else {
                     Vec::new()
                 },

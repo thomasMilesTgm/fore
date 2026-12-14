@@ -31,7 +31,8 @@ pub const READY: [f32; 8] = [
 pub const TRANSFER: [f32; 8] = [
     -0.1693284, -2.0409371, -0.7837739, -0.9230772, -0.4774527, 1.6541651, 0.04, -0.04,
 ];
-pub const PARK: [f32; 8] = [0., -1.57, -0.1, 0., 0., 0., 0.04, -0.04];
+// Upright park clears the platform and keeps the two arms' cones separated.
+pub const PARK: [f32; 8] = [0., 0., 0., 0., 0., 0., 0.04, -0.04];
 pub const LOW: [f32; 5] = [-0.7361826, -0.0726721, -0.1646495, 0.9343663, 0.7464989];
 pub const HIGH: [f32; 5] = [-1.6279109, 0.1488712, 0.3876595, 0.6630362, 1.0589984];
 
@@ -148,6 +149,8 @@ enum Stage {
     Release,
     Retreat,
     Approach,
+    AlignTray,
+    AlignPick,
     Lift,
     Across,
     Place,
@@ -396,6 +399,14 @@ impl Job {
             }
             Stage::Approach => {
                 if arrived {
+                    let mut p = m.pose();
+                    p.yaw = std::f32::consts::FRAC_PI_2;
+                    m.target(p, &low);
+                    self.stage = Stage::AlignTray;
+                }
+            }
+            Stage::AlignTray => {
+                if arrived {
                     m.target(stance(tray(self.source)), &low);
                     self.stage = Stage::Take;
                 }
@@ -433,6 +444,14 @@ impl Job {
             }
             Stage::Across => {
                 if arrived {
+                    let mut p = m.pose();
+                    p.yaw = std::f32::consts::FRAC_PI_2;
+                    m.target(p, &high);
+                    self.stage = Stage::AlignPick;
+                }
+            }
+            Stage::AlignPick => {
+                if arrived {
                     m.target(stance(pick(1 - self.source)), &high);
                     self.stage = Stage::Place;
                 }
@@ -457,31 +476,6 @@ impl Job {
             _ => unreachable!(),
         }
     }
-}
-
-/// Static surroundings are presentation only, like the floor; robot claims exclude them.
-#[cfg(feature = "bridge")]
-pub fn fixtures() -> Vec<crate::bridge::frame::Fixture> {
-    let mut out = Vec::new();
-    for cell in 0..2 {
-        let h = crate::model::JOBS_PLATFORM_HEIGHT;
-        out.push(crate::bridge::frame::Fixture {
-            name: "platform",
-            centre: [transfer(cell)[0], 0., h / 2.],
-            size: [1.4, 0.6, h],
-        });
-        out.push(crate::bridge::frame::Fixture {
-            name: "pick ledge",
-            centre: [pick(cell)[0], -0.5, h - 0.04],
-            size: [0.32, 0.56, 0.08],
-        });
-        out.push(crate::bridge::frame::Fixture {
-            name: "collection tray",
-            centre: [tray(cell)[0], -0.65, TRAY_HEIGHT / 2.],
-            size: [0.42, 0.42, TRAY_HEIGHT],
-        });
-    }
-    out
 }
 
 #[cfg(test)]
