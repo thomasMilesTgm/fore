@@ -296,16 +296,19 @@ impl Shape {
         if state.model != self.model || state.model_id != self.id() {
             return Err(TwinError::ModelMismatch);
         }
-        let mut result = self.positioned(state.pose, &state.joints)?;
         if let Some(ball) = state.ballistic {
+            let model = self.robot.as_ref().ok_or(TwinError::ModelMismatch)?;
             let p = ball.position.map(|v| f64::from(v) * MM_PER_METRE);
             let base = Location::translation(p[0], p[1], p[2])?;
-            result
-                .geometry
-                .with_dependent_mut(|_, state| state.update(&[], base))?;
-            result.ballistic = Some(ball);
+            return Ok(OwnedState {
+                ballistic: Some(ball),
+                geometry: GeometryState::try_new(model.clone(), |model| {
+                    model.robot.state(&[], base)
+                })?,
+                sample: Some((state.pose, state.joints.iter().copied().collect())),
+            });
         }
-        Ok(result)
+        self.positioned(state.pose, &state.joints)
     }
 
     /// Validates model identity and joint limits. The plan is not checked.
@@ -1588,35 +1591,24 @@ impl OwnedState {
             return self.gap_f64(other, joints::f32_at_least(hi));
         };
         let sphere = ball.sphere(lo, hi)?;
-        let mut gap = f64::INFINITY;
-        for enclosure in self.borrow_dependent().enclosures().ok()? {
-            let [a, b] = enclosure.segment_mm.map(|p| p.map(|v| v / MM_PER_METRE));
-            let delta: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
-            let square = delta.iter().map(|v| v * v).sum::<f64>();
-            let u = if square == 0. {
-                0.
-            } else {
-                (delta
-                    .iter()
-                    .enumerate()
-                    .map(|(i, d)| (sphere.centre[i] - a[i]) * d)
-                    .sum::<f64>()
-                    / square)
-                    .clamp(0., 1.)
-            };
-            let point = std::array::from_fn(|i| a[i] + u * delta[i]);
-            let d = crate::ballistic::distance(point, sphere.centre);
-            let rounding = 128.
-                * f64::EPSILON
-                * (crate::ballistic::norm(a)
-                    + crate::ballistic::norm(b)
-                    + crate::ballistic::norm(sphere.centre)
-                    + d
-                    + 1.);
-            gap = gap.min(
-                (d - enclosure.radius_mm / MM_PER_METRE - sphere.radius - rounding).next_down(),
-            );
-        }
+        // Use Golf's certified query: raw enclosures omit accumulated FK uncertainty.
+        let p = sphere.centre.map(|v| v * MM_PER_METRE);
+        let base = Location::translation(p[0], p[1], p[2]).ok()?;
+        let model = other.borrow_owner();
+        let at = model.robot.state(&[], base).ok()?;
+        let zero = [0.; MAX_BOUND_CAPSULES];
+        // Golf already encloses the nominal body; grow it by the reachability uncertainty.
+        let growth =
+            [((sphere.radius - crate::ballistic::RADIUS).next_up() * MM_PER_METRE).next_up()];
+        let bound = self
+            .borrow_dependent()
+            .clearance(
+                &zero[..self.borrow_owner().robot.links().len()],
+                &at,
+                &growth,
+            )
+            .ok()??;
+        let gap = (bound.distance_mm / MM_PER_METRE).next_down();
         gap.is_finite().then_some(gap)
     }
 

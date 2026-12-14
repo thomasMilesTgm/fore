@@ -5,6 +5,8 @@ use crate::wire::Model;
 use crate::wire::Pose;
 use crate::wire::State;
 
+/// Arithmetic guard for the bounded number of operations in a sphere evaluation.
+const SPHERE_ROUNDING_OPS: f64 = 64.;
 pub const RADIUS: f64 = 0.04267 / 2.;
 pub const SIGMA_P: f64 = 0.005;
 pub const SIGMA_V: f64 = 0.05;
@@ -14,13 +16,24 @@ pub const GRAVITY: [f64; 3] = [0., 0., -9.80665];
 pub const SPEED_CAP: f64 = 40.;
 pub const URDF: &str = "<robot name='golf-ball'><link name='ball'><collision><geometry><sphere radius='0.021335'/></geometry></collision></link></robot>";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
-    /// Certified contact-free duration from this sample. Zero selects speed-cap fallback.
+    /// Nonnegative: contact-free duration, then unknown-contact fallback.
+    /// Negative (including -0): passive-only contacts after abs(duration).
+    /// Use `with_passive_contacts_after` to make this stronger environment promise.
     pub free_until: f32,
     pub contact: bool,
+}
+
+impl PartialEq for Sample {
+    fn eq(&self, other: &Self) -> bool {
+        self.position == other.position
+            && self.velocity == other.velocity
+            && self.free_until.to_bits() == other.free_until.to_bits()
+            && self.contact == other.contact
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +50,45 @@ pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Sample {
+    /// Resting observation. A subsequent external strike remains covered by the fallback
+    /// until a fresh post-strike flight sample; rest is not a no-future-contact promise.
+    pub fn resting(position: [f32; 3]) -> Self {
+        Self {
+            position,
+            velocity: [0.; 3],
+            free_until: 0.,
+            contact: true,
+        }
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.contact && self.velocity == [0.; 3]
+    }
+
+    /// Promise no contact before `seconds`, then nonincreasing world-frame centre speed
+    /// at impacts. Powered contacts and spin-to-translation energy transfer invalidate it.
+    pub fn with_passive_contacts_after(mut self, seconds: f32) -> Option<Self> {
+        if !seconds.is_finite() || seconds < 0. || self.contact {
+            return None;
+        }
+        self.free_until = -seconds.abs();
+        self.check()?;
+        Some(self)
+    }
+
+    pub fn passive_contacts(&self) -> bool {
+        self.free_until.is_sign_negative() && !self.contact
+    }
+
+    pub fn contact_free_until(&self) -> f64 {
+        f64::from(self.free_until.abs())
+    }
+
+    /// World-frame speed bound, including acceleration between any number of passive impacts.
+    pub fn passive_speed_bound(&self, t: f64) -> f64 {
+        norm(self.velocity.map(f64::from)) + SIGMA_V + (norm(GRAVITY) + A_MAX) * t
+    }
+
     pub fn check(&self) -> Option<()> {
         (self
             .position
@@ -44,7 +96,6 @@ impl Sample {
             .chain(&self.velocity)
             .all(|v| v.is_finite())
             && self.free_until.is_finite()
-            && self.free_until >= 0.
             && norm(self.velocity.map(f64::from)) + SIGMA_V <= SPEED_CAP)
             .then_some(())
     }
@@ -56,7 +107,9 @@ impl Sample {
             return None;
         }
         let p = self.position.map(f64::from);
-        let (centre, radius) = if self.contact || hi > f64::from(self.free_until) {
+        let (centre, radius) = if self.contact
+            || (!self.passive_contacts() && hi > self.contact_free_until())
+        {
             (p, RADIUS + SIGMA_P + SPEED_CAP * hi)
         } else {
             let mid = lo + (hi - lo) / 2.;
@@ -69,10 +122,25 @@ impl Sample {
                 RADIUS + SIGMA_P + SIGMA_V * hi + A_MAX * hi * hi / 2. + travel,
             )
         };
+        let (centre, radius) = if self.passive_contacts() && hi > self.contact_free_until() {
+            let tc = self.contact_free_until();
+            let flight = Self {
+                free_until: f32::MAX,
+                ..*self
+            }
+            .sphere(lo.min(tc), tc)?;
+            // Integrate the speed envelope after the earliest possible contact. This also
+            // encloses free flight until any later first contact and all subsequent impacts.
+            let travel = (norm(self.velocity.map(f64::from)) + SIGMA_V) * (hi - tc)
+                + (norm(GRAVITY) + A_MAX) * (hi - tc) * (hi + tc) / 2.;
+            (flight.centre, flight.radius + travel)
+        } else {
+            (centre, radius)
+        };
         // Outward allowance for the bounded number of f64 arithmetic operations, including
         // cancellation at large coordinates. Overflow is refused, never a clear result.
         let radius = (radius
-            + 64.
+            + SPHERE_ROUNDING_OPS
                 * f64::EPSILON
                 * (norm(p)
                     + norm(self.velocity.map(f64::from)) * hi
@@ -112,7 +180,7 @@ pub(crate) fn identity(geometry: crate::wire::ModelId) -> crate::wire::ModelId {
     use sha2::Digest;
     use sha2::Sha256;
     let mut hash = Sha256::new();
-    hash.update(b"fore-ballistic-v1\0");
+    hash.update(b"fore-ballistic-v2-passive\0");
     hash.update(geometry);
     hash.update(crate::bounds::SIMULATION_REVISION.as_bytes());
     for value in [

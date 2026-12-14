@@ -152,7 +152,6 @@ impl Args {
     }
 }
 
-/// A robot model by its command-line name: `rebot-arm`, `rpo` or `golf-ball`.
 impl FromStr for Model {
     type Err = Unreadable;
 

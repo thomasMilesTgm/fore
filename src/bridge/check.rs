@@ -36,7 +36,7 @@ pub fn claims(
         let sphere = ball.sphere(lo, hi).ok_or(TwinError::ModelMismatch)?;
         let mut upper = margin(sphere);
         let first = ball.sphere(lo, lo).ok_or(TwinError::ModelMismatch)?;
-        let travel = if ball.contact || lo > f64::from(ball.free_until) {
+        let travel = if ball.contact || lo > ball.contact_free_until() {
             0.
         } else {
             (crate::ballistic::norm(ball.velocity.map(f64::from))
@@ -45,11 +45,18 @@ pub fn claims(
         };
         let mut lower = (margin(first) - travel).next_down();
         // Crossing the expiry changes the centre; do not certify every possible clock age.
-        if !ball.contact && lo <= f64::from(ball.free_until) && hi > f64::from(ball.free_until) {
+        if !ball.contact && lo <= ball.contact_free_until() && hi > ball.contact_free_until() {
             lower = f64::NEG_INFINITY;
         }
         // A new contact cannot retroactively revoke the old sample's free-flight promise.
-        if actual.contact && !ball.contact && hi < f64::from(ball.free_until) {
+        if actual.contact && !ball.contact && hi < ball.contact_free_until() {
+            lower = -1.;
+            upper = -1.;
+        }
+        // Containment alone can miss an energy-adding impulse before displacement is visible.
+        if ball.passive_contacts()
+            && crate::ballistic::norm(actual.velocity.map(f64::from)) > ball.passive_speed_bound(hi)
+        {
             lower = -1.;
             upper = -1.;
         }

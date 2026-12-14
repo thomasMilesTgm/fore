@@ -232,3 +232,15 @@ exceed the 40 m/s global cap. Ball packets without the extension, v2 ball packet
 STATEs, invalid flags, inconsistent x/y, joints, box events, and truncated extensions are refused.
 STATE's existing sequence/restart/late-packet rules also order contact and fresh flight samples.
 `free_until` and the contact fallback contract are specified in design.md.
+
+#### Passive-contact ball semantics
+
+The `fore-ballistic-v2-passive` model digest extends the existing v3 ball payload
+without changing its byte layout. Nonnegative `free_until` retains flight-then-
+unknown-contact fallback. Negative values (including negative zero, whose sign
+bit must survive serialization) certify passive-only contacts after its absolute
+value; use `Sample::with_passive_contacts_after`. The contact flag always selects
+the existing fallback, regardless of duration sign. Zero velocity with contact
+set is the resting observation, not a promise against future external strikes.
+Old model digests cannot certify these new semantics. See the passive-contact
+proof and physical assumptions in `docs/design.md`.

@@ -135,7 +135,7 @@ impl Request {
         };
         if poses[0].offset_ns != 0
             || poses[1].offset_ns <= elapsed
-            || poses[n - 1].offset_ns > 1_500_000_000
+            || poses[n - 1].offset_ns > crate::twin::PROJECTED_HORIZON_NS
             || poses.windows(2).any(|p| p[0].offset_ns >= p[1].offset_ns)
             || poses[..2]
                 .iter()

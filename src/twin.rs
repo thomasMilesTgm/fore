@@ -774,6 +774,8 @@ pub struct TimedPose<'a> {
 
 pub const PROJECTED_MAX_QUERIES: usize = 128;
 pub const PROJECTED_MAX_POSES: usize = 129;
+/// Maximum controller lookahead, bounded to keep IPC and geometry work within budget.
+pub const PROJECTED_HORIZON_NS: u64 = 1_500_000_000;
 pub const PROJECTED_DEADLINE: std::time::Duration = std::time::Duration::from_millis(4);
 
 #[derive(Debug, Default)]
@@ -811,7 +813,9 @@ impl Snapshot {
                 || poses.len() > PROJECTED_MAX_POSES
                 || poses[0].offset_ns != 0
                 || poses.windows(2).any(|p| p[0].offset_ns >= p[1].offset_ns)
-                || poses.last().is_none_or(|p| p.offset_ns > 1_500_000_000)
+                || poses
+                    .last()
+                    .is_none_or(|p| p.offset_ns > PROJECTED_HORIZON_NS)
             {
                 return refused;
             }

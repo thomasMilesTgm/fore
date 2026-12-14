@@ -50,7 +50,9 @@ fn analytic_containment_random_acceleration_histories_and_uncertain_ages() {
             }
             let t = k as f64 * 0.01;
             for (lo, hi) in [(t, t), (0., t + 0.02), ((t - 0.01).max(0.), t + 0.02)] {
-                let s = ball.sphere(lo, hi).unwrap();
+                let s = ball
+                    .sphere(lo, hi)
+                    .expect("valid ballistic test fixture or operation");
                 assert!(distance(p, s.centre) + RADIUS <= s.radius);
             }
         }
@@ -59,12 +61,12 @@ fn analytic_containment_random_acceleration_histories_and_uncertain_ages() {
 
 #[test]
 fn wire_v3_exact_bytes_and_refusals() {
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     assert_eq!(
         shape.id(),
         [
-            198, 65, 38, 179, 4, 126, 239, 101, 226, 196, 107, 151, 234, 122, 124, 3, 70, 15, 109,
-            156, 10, 104, 121, 57, 211, 71, 110, 207, 120, 200, 121, 127
+            133, 16, 42, 182, 25, 138, 229, 218, 34, 244, 253, 47, 3, 153, 204, 22, 241, 84, 183,
+            107, 78, 85, 10, 57, 182, 95, 218, 60, 124, 42, 137, 129
         ]
     );
     let ball = Sample {
@@ -79,7 +81,9 @@ fn wire_v3_exact_bytes_and_refusals() {
         sent_ns: 123,
         body: Body::State(ball.state(&shape, 1)),
     };
-    let bytes = msg.encode().unwrap();
+    let bytes = msg
+        .encode()
+        .expect("valid ballistic test fixture or operation");
     let mut expected = b"FORE\x03\x01\x00\x00".to_vec();
     expected.extend(42_u32.to_le_bytes());
     expected.extend(7_u32.to_le_bytes());
@@ -96,7 +100,10 @@ fn wire_v3_exact_bytes_and_refusals() {
     expected.extend([1, 0, 0, 0]);
     assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), 108);
-    assert_eq!(Message::decode(&bytes).unwrap(), msg);
+    assert_eq!(
+        Message::decode(&bytes).expect("valid ballistic test fixture or operation"),
+        msg
+    );
     for n in 0..bytes.len() {
         assert!(Message::decode(&bytes[..n]).is_err(), "{n}");
     }
@@ -111,7 +118,7 @@ fn wire_v3_exact_bytes_and_refusals() {
 }
 
 fn snapshot(ball: Sample) -> Snapshot {
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     Snapshot {
         at_ns: 0,
         hold_ns: 0,
@@ -123,7 +130,9 @@ fn snapshot(ball: Sample) -> Snapshot {
             age_ns: Some(0),
             delay_ns: Some(0),
             geometry: Some(Arc::new(
-                shape.positioned_state(&ball.state(&shape, 0)).unwrap(),
+                shape
+                    .positioned_state(&ball.state(&shape, 0))
+                    .expect("valid ballistic test fixture or operation"),
             )),
         }]
         .into_iter()
@@ -135,7 +144,7 @@ fn human() -> fore::bounds::OwnedState {
         Model::Rpo,
         std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
     )
-    .unwrap();
+    .expect("valid ballistic test fixture or operation");
     let joints = shape
         .tree()
         .moving_joints()
@@ -154,7 +163,7 @@ fn human() -> fore::bounds::OwnedState {
             },
             &joints,
         )
-        .unwrap()
+        .expect("valid ballistic test fixture or operation")
 }
 fn gap(a: Answer) -> f32 {
     match a {
@@ -211,14 +220,22 @@ fn projected_humanoid_impact_wide_flight_budget_and_deadline() {
 #[test]
 fn contact_and_expiry_keep_old_packets_conservative() {
     let ball = sample(0.);
-    let expired = ball.sphere(2., 3.).unwrap();
+    let expired = ball
+        .sphere(2., 3.)
+        .expect("valid ballistic test fixture or operation");
     assert_eq!(expired.centre, ball.position.map(f64::from));
     assert!(expired.radius >= RADIUS + SIGMA_P + 3. * SPEED_CAP);
     let contact = Sample {
         contact: true,
         ..ball
     };
-    assert!(contact.sphere(0., 0.1).unwrap().radius >= RADIUS + SIGMA_P + 4.);
+    assert!(
+        contact
+            .sphere(0., 0.1)
+            .expect("valid ballistic test fixture or operation")
+            .radius
+            >= RADIUS + SIGMA_P + 4.
+    );
     assert!(ball.sphere(0., f64::INFINITY).is_none());
     assert!(ball.sphere(1., 0.).is_none());
 }
@@ -226,9 +243,11 @@ fn contact_and_expiry_keep_old_packets_conservative() {
 #[cfg(feature = "bridge")]
 #[test]
 fn bridge_catches_extra_unmodelled_acceleration() {
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     let ball = sample(0.);
-    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    let held = shape
+        .positioned_state(&ball.state(&shape, 0))
+        .expect("valid ballistic test fixture or operation");
     for acceleration in [0., 0.25, 5.] {
         let t = 0.5;
         let position = std::array::from_fn(|i| {
@@ -238,8 +257,12 @@ fn bridge_catches_extra_unmodelled_acceleration() {
                 as f32
         });
         let truth = Sample { position, ..ball };
-        let truth = shape.positioned_state(&truth.state(&shape, 0)).unwrap();
-        let claims = truth.claim(&held, 500_000_000, 0.5).unwrap();
+        let truth = shape
+            .positioned_state(&truth.state(&shape, 0))
+            .expect("valid ballistic test fixture or operation");
+        let claims = truth
+            .claim(&held, 500_000_000, 0.5)
+            .expect("valid ballistic test fixture or operation");
         assert_eq!(claims[0].cap.1.metres >= 0., acceleration < 1.);
     }
 }
@@ -252,7 +275,7 @@ fn world_uses_receiver_cones_and_records_motion_model_failure() {
     use fore::bridge::scene::Scene;
     use fore::bridge::world::World;
     use fore::wire::ViewEntry;
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     let scene = Scene {
         models: vec![shape.clone()],
         cells: vec![],
@@ -323,7 +346,7 @@ fn corridor_cannot_skip_a_collision_between_clear_endpoints() {
         Model::Rpo,
         std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
     )
-    .unwrap();
+    .expect("valid ballistic test fixture or operation");
     let joints = shape
         .tree()
         .moving_joints()
@@ -342,7 +365,7 @@ fn corridor_cannot_skip_a_collision_between_clear_endpoints() {
             },
             &joints,
         )
-        .unwrap();
+        .expect("valid ballistic test fixture or operation");
     let b = shape
         .positioned(
             Pose {
@@ -352,7 +375,7 @@ fn corridor_cannot_skip_a_collision_between_clear_endpoints() {
             },
             &joints,
         )
-        .unwrap();
+        .expect("valid ballistic test fixture or operation");
     let ball = Sample {
         position: [0., 0., 1.],
         velocity: [0., 0., 4.903325],
@@ -360,9 +383,20 @@ fn corridor_cannot_skip_a_collision_between_clear_endpoints() {
         contact: false,
     };
     let snap = snapshot(ball);
-    let other = snap.seen[0].geometry.as_deref().unwrap();
-    assert!(a.projected_gap(other, 0., 0.).unwrap() > 0.);
-    assert!(b.projected_gap(other, 1., 1.).unwrap() > 0.);
+    let other = snap.seen[0]
+        .geometry
+        .as_deref()
+        .expect("valid ballistic test fixture or operation");
+    assert!(
+        a.projected_gap(other, 0., 0.)
+            .expect("valid ballistic test fixture or operation")
+            > 0.
+    );
+    assert!(
+        b.projected_gap(other, 1., 1.)
+            .expect("valid ballistic test fixture or operation")
+            > 0.
+    );
     let poses = [
         TimedPose {
             offset_ns: 0,
@@ -388,37 +422,42 @@ fn golf_physics_truth_is_contained_and_excess_acceleration_fails() {
     use golf_simulation::physics::Body as PhysicsBody;
     use golf_simulation::physics::Settings;
     use golf_simulation::physics::Simulation;
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     let part = shape
         .collision_parts()
         .into_iter()
         .next()
-        .unwrap()
+        .expect("valid ballistic test fixture or operation")
         .1
         .into_iter()
         .next()
-        .unwrap();
+        .expect("valid ballistic test fixture or operation");
     let ball = Sample {
         position: [0., 0., 10.],
         velocity: [0.; 3],
         free_until: 2.,
         contact: false,
     };
-    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    let held = shape
+        .positioned_state(&ball.state(&shape, 0))
+        .expect("valid ballistic test fixture or operation");
     for extra in [0.25, 5.] {
         let mut sim = Simulation::new(Settings {
             gravity_mm_s2: [extra * 1000., 0., GRAVITY[2] * 1000.],
             ..Settings::default()
         })
-        .unwrap();
+        .expect("valid ballistic test fixture or operation");
         sim.add_part(
             "ball",
             &part,
             PhysicsBody::Dynamic { mass_kg: 0.046 },
-            Location::translation(0., 0., 10000.).unwrap(),
+            Location::translation(0., 0., 10000.)
+                .expect("valid ballistic test fixture or operation"),
         )
-        .unwrap();
-        let report = sim.run_for(1.5).unwrap();
+        .expect("valid ballistic test fixture or operation");
+        let report = sim
+            .run_for(1.5)
+            .expect("valid ballistic test fixture or operation");
         let mut failed = false;
         for frame in report.frames {
             let p = frame.parts[0].location.position();
@@ -426,14 +465,16 @@ fn golf_physics_truth_is_contained_and_excess_acceleration_fails() {
                 position: [p.x as f32 / 1000., p.y as f32 / 1000., p.z as f32 / 1000.],
                 ..ball
             };
-            let truth = shape.positioned_state(&sample.state(&shape, 0)).unwrap();
+            let truth = shape
+                .positioned_state(&sample.state(&shape, 0))
+                .expect("valid ballistic test fixture or operation");
             let claims = truth
                 .claim(
                     &held,
                     (frame.time_seconds * 1e9).round() as u64,
                     frame.time_seconds as f32,
                 )
-                .unwrap();
+                .expect("valid ballistic test fixture or operation");
             failed |= claims[0].cap.1.metres < 0.;
         }
         assert_eq!(failed, extra > A_MAX);
@@ -443,9 +484,11 @@ fn golf_physics_truth_is_contained_and_excess_acceleration_fails() {
 #[cfg(feature = "bridge")]
 #[test]
 fn unbounded_belief_does_not_disable_the_ball_cap_check() {
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     let ball = sample(0.);
-    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    let held = shape
+        .positioned_state(&ball.state(&shape, 0))
+        .expect("valid ballistic test fixture or operation");
     let truth = shape
         .positioned_state(
             &Sample {
@@ -454,8 +497,10 @@ fn unbounded_belief_does_not_disable_the_ball_cap_check() {
             }
             .state(&shape, 0),
         )
-        .unwrap();
-    let claims = truth.claim(&held, 500_000_000, f32::INFINITY).unwrap();
+        .expect("valid ballistic test fixture or operation");
+    let claims = truth
+        .claim(&held, 500_000_000, f32::INFINITY)
+        .expect("valid ballistic test fixture or operation");
     assert!(claims[0].cap.1.metres < 0.);
     assert_eq!(claims[0].belief.metres, f64::INFINITY);
 }
@@ -468,7 +513,7 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
     use fore::twin::Heard;
     use fore::twin::Neighbours;
     use fore::twin::ingest;
-    let shape = shape().unwrap();
+    let shape = shape().expect("embedded ball geometry");
     let models = Models::new([shape.clone()]);
     let mut table = Neighbours::new(10);
     let mut workspace = Workspace::default();
@@ -478,9 +523,15 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
         sent_ns: 0,
         body: Body::State(sample(0.).state(&shape, 0)),
     };
-    let decoded = Message::decode(&message.encode().unwrap()).unwrap();
+    let decoded = Message::decode(
+        &message
+            .encode()
+            .expect("valid ballistic test fixture or operation"),
+    )
+    .expect("valid ballistic test fixture or operation");
     assert_eq!(
-        ingest(&mut table, &mut workspace, &models, &decoded, 0).unwrap(),
+        ingest(&mut table, &mut workspace, &models, &decoded, 0)
+            .expect("valid ballistic test fixture or operation"),
         Heard::Kept
     );
     table.ping(42, 0);
@@ -497,8 +548,15 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
     let human = human();
     assert!(
         human
-            .projected_gap(snap.seen[0].geometry.as_deref().unwrap(), 0.5, 0.5)
-            .unwrap()
+            .projected_gap(
+                snap.seen[0]
+                    .geometry
+                    .as_deref()
+                    .expect("valid ballistic test fixture or operation"),
+                0.5,
+                0.5
+            )
+            .expect("valid ballistic test fixture or operation")
             < 0.
     );
     message.seq = 2;
@@ -510,11 +568,13 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
         .state(&shape, 0),
     );
     assert_eq!(
-        ingest(&mut table, &mut workspace, &models, &message, 0).unwrap(),
+        ingest(&mut table, &mut workspace, &models, &message, 0)
+            .expect("valid ballistic test fixture or operation"),
         Heard::Kept
     );
     assert_eq!(
-        ingest(&mut table, &mut workspace, &models, &decoded, 0).unwrap(),
+        ingest(&mut table, &mut workspace, &models, &decoded, 0)
+            .expect("valid ballistic test fixture or operation"),
         Heard::Late
     );
     let snap = table.snapshot(100_000_000);
@@ -522,9 +582,9 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
         snap.seen[0]
             .geometry
             .as_deref()
-            .unwrap()
+            .expect("valid ballistic test fixture or operation")
             .capsules(0.1)
-            .unwrap()[0]
+            .expect("valid ballistic test fixture or operation")[0]
             .radius
             > 4.
     );
@@ -533,7 +593,8 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
         state.model_id[0] ^= 1;
     }
     assert_eq!(
-        ingest(&mut table, &mut workspace, &models, &message, 100_000_000).unwrap(),
+        ingest(&mut table, &mut workspace, &models, &message, 100_000_000)
+            .expect("valid ballistic test fixture or operation"),
         Heard::UnknownModel
     );
     assert!(matches!(
@@ -548,20 +609,23 @@ fn wire_ingest_preserves_flight_and_contact_sequence() {
 fn file_and_embedded_ball_identity_agree() {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .expect("valid ballistic test fixture or operation")
         .as_nanos();
     let path = std::env::temp_dir().join(format!("fore-ball-{}-{stamp}.urdf", std::process::id()));
-    std::fs::write(&path, URDF).unwrap();
-    let embedded = shape().unwrap();
+    std::fs::write(&path, URDF).expect("valid ballistic test fixture or operation");
+    let embedded = shape().expect("valid ballistic test fixture or operation");
     assert_eq!(
-        fore::bounds::file_model_id(&path, Model::GolfBall).unwrap(),
+        fore::bounds::file_model_id(&path, Model::GolfBall)
+            .expect("valid ballistic test fixture or operation"),
         embedded.id()
     );
     assert_eq!(
-        Shape::load_urdf(Model::GolfBall, &path).unwrap().id(),
+        Shape::load_urdf(Model::GolfBall, &path)
+            .expect("valid ballistic test fixture or operation")
+            .id(),
         embedded.id()
     );
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("valid ballistic test fixture or operation");
 }
 
 #[test]
@@ -572,7 +636,7 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
         Model::Rpo,
         std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
     )
-    .unwrap();
+    .expect("valid ballistic test fixture or operation");
     let joints = vec![0.; shape.tree().joint_count()];
     let pose = Pose {
         x: 0.,
@@ -591,13 +655,16 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
         box_event: None,
     };
     let request = Request::new(7, 0, &state)
-        .unwrap()
+        .expect("valid ballistic test fixture or operation")
         .project(
             &(0..=60)
-                .map(|i| Waypoint::new(i * 25_000_000, pose, &joints).unwrap())
+                .map(|i| {
+                    Waypoint::new(i * 25_000_000, pose, &joints)
+                        .expect("valid ballistic test fixture or operation")
+                })
                 .collect::<Vec<_>>(),
         )
-        .unwrap();
+        .expect("valid ballistic test fixture or operation");
     let mut snap = snapshot(sample(4.));
     snap.at_ns = 1_000_000;
     snap.seen[0].age_ns = Some(1_000_000);
@@ -608,7 +675,9 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
         age_ns: Some(1_000_000),
         delay_ns: Some(0),
         geometry: Some(Arc::new(
-            shape.positioned(Pose { x: 30., ..pose }, &joints).unwrap(),
+            shape
+                .positioned(Pose { x: 30., ..pose }, &joints)
+                .expect("valid ballistic test fixture or operation"),
         )),
     });
     let mut work = ProjectedWork::default();
@@ -639,7 +708,8 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
 
     // The same geometry through the actual transport, including reconstruction in the server.
     let name = format!("fore-projection-{}", std::process::id());
-    let mut server = fore::local::Server::bind(&name).unwrap();
+    let mut server =
+        fore::local::Server::bind(&name).expect("valid ballistic test fixture or operation");
     let serving = std::thread::spawn(move || {
         for _ in 0..200 {
             server
@@ -654,20 +724,25 @@ fn projected_ipc_uses_absolute_time_and_refuses_invalid_paths() {
                         true,
                     )
                 })
-                .unwrap();
+                .expect("valid ballistic test fixture or operation");
         }
     });
-    let mut client = fore::local::Client::connect(&name, fore::local::QUERY_TIMEOUT).unwrap();
+    let mut client = fore::local::Client::connect(&name, fore::local::QUERY_TIMEOUT)
+        .expect("valid ballistic test fixture or operation");
     let mut worst = std::time::Duration::ZERO;
     for _ in 0..200 {
         let start = std::time::Instant::now();
-        let reply = client.query(request).unwrap();
+        let reply = client
+            .query(request)
+            .expect("valid ballistic test fixture or operation");
         worst = worst.max(start.elapsed());
         assert!(reply.ready);
         assert!(gap(reply.answer) > 0.);
         assert_eq!(reply.sample_seq, 7);
     }
-    serving.join().unwrap();
+    serving
+        .join()
+        .expect("valid ballistic test fixture or operation");
     assert!(worst < fore::local::QUERY_TIMEOUT);
     println!(
         "v9 projected IPC: 200 x 60 intervals x 2 neighbours including FK and transport, worst {worst:?}"
@@ -682,7 +757,7 @@ fn expired_flight_promise_blocks_chip_shot_escape_horizon() {
         Model::Rpo,
         std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
     )
-    .unwrap();
+    .expect("valid ballistic test fixture or operation");
     let joints = vec![0.; shape.tree().joint_count()];
     let snap = snapshot(Sample {
         position: [0., 0., 0.05],
@@ -704,7 +779,7 @@ fn expired_flight_promise_blocks_chip_shot_escape_horizon() {
                         },
                         &joints,
                     )
-                    .unwrap()
+                    .expect("valid ballistic test fixture or operation")
             })
             .collect::<Vec<_>>();
         let poses = geometry
@@ -720,4 +795,132 @@ fn expired_flight_promise_blocks_chip_shot_escape_horizon() {
         println!("contact-expiry probe: direction={direction:+}, certified gap={gap:.3} m");
         assert!(gap < -40., "fallback must not grant a dodge: {answer:?}");
     }
+}
+
+#[test]
+fn passive_ground_bounces_remain_contained_over_twenty_seeds() {
+    for seed in 0..20 {
+        let ball = Sample {
+            position: [0., 0., 1.],
+            velocity: [3. + seed as f32 * 0.1, 0., -1.],
+            free_until: 0.,
+            contact: false,
+        }
+        .with_passive_contacts_after(0.3)
+        .expect("passive ground contract");
+        let mut p = ball.position.map(f64::from);
+        let mut v = ball.velocity.map(f64::from);
+        let mut contacts = 0;
+        for k in 1..=1500 {
+            let dt = 0.001;
+            let acceleration = [-0.1, 0., GRAVITY[2]];
+            for i in 0..3 {
+                p[i] += v[i] * dt + acceleration[i] * dt * dt / 2.;
+                v[i] += acceleration[i] * dt;
+            }
+            if p[2] < RADIUS {
+                p[2] = RADIUS;
+                v[2] = v[2].abs() * (0.4 + seed as f64 * 0.01);
+                contacts += 1;
+            }
+            let t = k as f64 * dt;
+            for (lo, hi) in [(t, t), ((t - 0.01).max(0.), t + 0.01), (0., t)] {
+                let sphere = ball.sphere(lo, hi).expect("finite bounce envelope");
+                assert!(
+                    distance(p, sphere.centre) + RADIUS <= sphere.radius,
+                    "seed {seed}, t={t}"
+                );
+            }
+        }
+        assert!(contacts > 0, "seed {seed} must exercise ground contact");
+    }
+}
+
+#[cfg(feature = "bridge")]
+#[test]
+fn bridge_catches_energy_gain_at_contact_before_displacement() {
+    let shape = shape().expect("ball geometry");
+    // An elastic wall moving at the humanoid cap can launch a resting ball at 2u.
+    for (before, after) in [(1., 30.), (0., 2. * fore::model::RPO_WALKING_SPEED as f32)] {
+        let ball = Sample {
+            position: [0., 0., 1.],
+            velocity: [before, 0., 0.],
+            free_until: 0.,
+            contact: false,
+        }
+        .with_passive_contacts_after(0.)
+        .expect("passive-only environment");
+        let held = shape
+            .positioned_state(&ball.state(&shape, 0))
+            .expect("held ball");
+        let truth = shape
+            .positioned_state(
+                &Sample {
+                    velocity: [after, 0., 0.],
+                    contact: true,
+                    ..ball
+                }
+                .state(&shape, 0),
+            )
+            .expect("energy-adding contact");
+        let claims = truth.claim(&held, 1_000_000, 0.001).expect("cap query");
+        assert!(claims[0].cap.1.metres < 0.);
+    }
+}
+
+#[test]
+fn passive_contract_roundtrips_and_unknown_contact_retains_fallback() {
+    let shape = shape().expect("ball geometry");
+    for seconds in [0., 0.3, 1.2] {
+        let ball = sample(0.)
+            .with_passive_contacts_after(seconds)
+            .expect("passive contract");
+        let message = Message {
+            robot: 21,
+            seq: 1,
+            sent_ns: 0,
+            body: Body::State(ball.state(&shape, 0)),
+        };
+        let bytes = message.encode().expect("encode passive sample");
+        assert_eq!(&bytes[100..104], &(-seconds).to_le_bytes());
+        let decoded = Message::decode(&bytes).expect("decode passive sample");
+        let Body::State(state) = decoded.body else {
+            panic!("STATE expected")
+        };
+        assert!(state.ballistic.expect("ball sample").passive_contacts());
+        let unknown = Sample {
+            contact: true,
+            ..ball
+        }
+        .sphere(0., 1.)
+        .expect("fallback");
+        assert!(unknown.radius >= RADIUS + SIGMA_P + SPEED_CAP);
+    }
+}
+
+#[test]
+fn resting_observation_covers_a_later_external_strike() {
+    let ball = Sample::resting([0., 0., 0.05]);
+    assert!(ball.is_resting());
+    assert!(!ball.passive_contacts());
+    let sphere = ball.sphere(0., 0.1).expect("resting fallback");
+    assert!(sphere.radius >= RADIUS + SIGMA_P + SPEED_CAP * 0.1);
+}
+
+#[test]
+fn passive_zero_duration_is_distinct_from_unknown_contact_expiry() {
+    let unknown = Sample {
+        free_until: 0.,
+        ..sample(0.)
+    };
+    let passive = unknown
+        .with_passive_contacts_after(0.)
+        .expect("passive contract");
+    assert_ne!(unknown, passive);
+    assert!(
+        unknown
+            .with_passive_contacts_after(-0.)
+            .expect("signed zero duration")
+            .passive_contacts()
+    );
 }

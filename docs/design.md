@@ -1618,7 +1618,7 @@ timetable and reject an answer received too late; shifting the whole plan later 
 query. The in-process API timing excludes waypoint reconstruction and IPC transport; the
 v9 IPC timing test includes both.
 
-## Fore scene: contact horizon prerequisite
+## Fore scene: original contact horizon prerequisite
 
 The scene is not implemented yet. Local projection is available through v9 IPC, but
 using the round-1 contact model unchanged presents a certification problem that must
@@ -1641,9 +1641,69 @@ failure and cannot be fixed by increasing sample density. A contact flag arrivin
 later does not repair a previously issued flight promise or certify this horizon.
 Ground contact creates the same issue when it enters the moving horizon.
 
-A potential resolution is a separately hash-bound, conservative reachable set for
-known ground/target contact modes, retaining the 40 m/s fallback for unknown
-contacts. It needs an explicit physical contract and containment proof, including
-lost contact packets. Alternatively, change the planning-horizon requirement.
+The passive-contact extension below now supplies a separately hash-bound reachable
+set and proof. It retains the 40 m/s fallback for unknown contacts. The current
+parameter sweep still refuses every tested escape; see `docs/measurements.md`.
 Do not extend `free_until` past possible contact just to obtain a clear result,
 reduce `a_max`, or treat refusal as permission to move.
+
+### Passive post-contact extension and precision repair
+
+The ball identity now binds `fore-ballistic-v2-passive\0`. Existing nonnegative
+`free_until` samples keep their old meaning, including unknown-contact expiry and
+contact-flag fallback. `Sample::with_passive_contacts_after(c)` encodes a stronger
+contract as negative `free_until` (including IEEE negative zero): contact-free
+through `c = abs(free_until)`, then only world-frame non-energy-increasing impacts.
+The wire layout stays v3; the changed model digest prevents an old receiver from
+accepting the new semantics. Receivers must not normalize the duration's sign.
+
+This contract is stronger than a contacting robot obeying its own cone. A wall
+moving toward a stationary ball at speed `u` can launch it at `2u` in an elastic
+impact, even if the wall obeys its speed cap. Powered bodies, unknown external
+contacts, and the club strike therefore require the existing fallback **before**
+they can happen, until a fresh post-strike sample is received. Here passivity means nonincreasing **centre speed**, not merely conservation of
+total translational-plus-rotational energy. The simulated ball is treated as a
+point mass for this contract: spin cannot transfer stored rotational energy into
+translation at impact. Ground restitution must be at most one, with no active
+energy injection. A resting
+observation uses `Sample::resting`: zero velocity and contact/fallback set. It is
+reported by `is_resting()` and does not promise that a future strike cannot occur.
+
+Let `s = ||v0|| + sigma_v` and `G = ||g|| + a_max`. Integration between contacts,
+combined with nonincreasing speed at every passive impulse, proves
+`||v(t)|| <= V(t) = s + G*t`, including arbitrarily many passive impacts. A speed
+bound **at impact alone** cannot bound later travel under gravity: acceleration
+continues after contact. We integrate `V` over that travel instead.
+
+At the earliest possible contact time `c`, the original ballistic sphere contains
+the true body. For any later time `t`, its centre travels at most
+`D(c,t) = s*(t-c) + G*(t-c)*(t+c)/2`. Thus that sphere grown by `D` encloses all
+later trajectories. This includes the union over every possible first-contact
+time: motion before that first contact also obeys `V`, and every subsequent impact
+preserves it. It needs no sampling of contact time or bound on contact count.
+For an age interval crossing `c`, first enclose ballistic ages `[min(lo,c),c]`,
+then grow by `D(c,hi)`. For intervals wholly after `c`, the centre is fixed and
+the radius is monotone. The ordinary free-flight formula remains before `c`.
+The 64-operation floating-point guard includes input position, velocity travel,
+gravity travel and the grown radius, not merely the final cancelled coordinates.
+Nonfinite arithmetic refuses certification.
+
+The bridge uses the same post-contact sphere for containment and additionally
+checks observed velocity against `V(hi)`. This catches a large energy-adding
+impulse immediately, even before a displacement becomes visible. This is a
+necessary contract check, not a measurement of every individual impact: a small
+energy gain within accumulated acceleration slack may not be distinguishable
+from allowed acceleration using two samples. Clock bands that cross the contact
+boundary remain uncertain on the lower cap bound, never an asserted pass.
+Twenty deterministic bounce seeds exercise contact containment at exact and
+uncertain ages; a separate test injects an energy-adding contact.
+
+Projected clearance now constructs the bounded ball at its predicted centre and
+calls Golf's certified `RobotState::clearance`, growing its nominal collision
+sphere by the reachability uncertainty. This retains Golf's accumulated placement
+and kinematic error allowance, including large intermediate translations that
+cancel in final coordinates. The copied `tests/review_precision.rs` regression
+uses fixed translations `+1e16,+0.1,-1e16`; it now refuses separation. No allowance
+based only on final coordinates can fix that case. The former duplicate local
+segment-distance and rounding calculation has been removed. The shared named
+`PROJECTED_HORIZON_NS` documents the 1.5 s controller/IPC work limit.
