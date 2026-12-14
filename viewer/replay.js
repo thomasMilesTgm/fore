@@ -73,6 +73,7 @@ export async function playRecording(url, handlers) {
   }
   const player = new Playback(parseRecording(await new Blob(chunks).text()));
   handlers.onHello({ ...player.hello, recorded: true });
+  handlers.onRecording?.(player.frames);
   const panel = document.getElementById("replay-controls");
   panel.hidden = false;
   const play = document.getElementById("replay-play");

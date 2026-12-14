@@ -58,3 +58,12 @@ required-features = ["bridge"]
 [profile.test]
 opt-level = 2
 debug-assertions = true
+
+[[example]]
+name = "fore_proof"
+test = true
+required-features = ["bridge"]
+
+[[example]]
+name = "recording_golf_gap"
+required-features = ["bridge"]

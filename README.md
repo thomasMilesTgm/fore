@@ -20,6 +20,18 @@ fog, because an arm never hears the other cell.
 Robot models and renderer are credited below; this is a rendered still, not redistributed mesh
 data.
 
+The two QNX golf takes are also available: [dodge](https://thomasmilestgm.github.io/fore/?recording=fore)
+and [deaf target](https://thomasmilestgm.github.io/fore/?recording=fore-deaf). The listening target
+sidesteps; the deaf target is hit and falls. Both report zero claim violations.
+The viewer's link row switches between Jobs and the two takes; Jobs stays the default.
+See [timings, sampled mesh gaps and counter scope](docs/measurements.md#hosted-golf-recordings-14-december-2026).
+
+[![The full golf flight from golfer to stepped-aside target at 4.800 seconds](docs/images/golf/fore-key.png)](https://thomasmilestgm.github.io/fore/?recording=fore)
+
+Dodge close-up at 4.800 s, with the target selected and Visual geometry. The yellow ball
+marker is enlarged for visibility; the measured mesh gap is 0.248 m. Models and renderer
+are credited below.
+
 ## How it works
 
 A robot publishes joint positions, base pose and a model hash. Its neighbors reconstruct the
@@ -137,8 +149,8 @@ and zero claim/belief violations.
 See [the jobs design and acceptance report](docs/design.md#jobs-parcel-demo).
 `five` remains the figure-eight layout used by Tutorial Part 2; `arms` is unchanged.
 
-Live viewing requires `--layout jobs` or `--layout five`; the bridge refuses
-startup without it because the layouts have distinct arm model identities.
+Live viewing requires an explicit `--layout` (`jobs`, `five`, `arms`, `fore`, or
+`fore-deaf`); the bridge refuses startup without it because layouts have distinct model identities.
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.
@@ -188,3 +200,22 @@ See [SETUP.md](SETUP.md) to run the network and viewer.
 
 Robot models are fetched, never committed; they retain their upstream licences.
 Fore is licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The golf-ball motion model is the start of a “fore!” demo: a fast object shares
+its trajectory model so another robot can plan against a predicted cone instead
+of a top-speed blob. It now includes deterministic quadratic drag, bounded
+integration error, 0.2 m/s² residual uncertainty, and a passive-contact envelope.
+Club strikes and unknown or energy-adding contacts retain conservative fallback.
+
+Run `scripts/viewer --simulate --layout fore` for the golf scene, or use `--layout fore-deaf`
+to see the target hit and topple. `scripts/demo start fore` and `fore-deaf` run the three
+controllers across the two nodes. The golfer's attached club strikes a ball toward a target
+16.5 m away. As with the arms' watched-robot advisory, the predicted flight chooses a sidestep;
+only positive clearance over a 40 ms portion grants movement, refreshed every 20 ms through
+local IPC v9. The joke has a real point: a fast object can share its trajectory model, and a
+robot can choose against its predicted arc while checking permission against conservative
+cones. Select target 22 and add `&arc=1` to show its conditional free-flight advisory. The yellow
+ball halo is a visibility marker, not collision geometry. Run
+`cargo run --release --features bridge --example fore_proof` for 20 seeds of each take,
+including IPC deadlines, containment and all listening pairs. See the
+[scene contract](docs/design.md#fore-golf-scene) and [measurements](docs/measurements.md).

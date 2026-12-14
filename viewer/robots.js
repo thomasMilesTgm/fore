@@ -10,6 +10,9 @@ export { loadModels } from "./robot-model.js";
 // Models come from local models/ or their pinned upstream sources. Colours and the rough
 // sizes used for picking and labels are the viewer's own.
 const MODELS = {
+  golfer: { color: 0xe9e4d8, height: 1.32, girth: 0.3 },
+  target: { color: 0xe9e4d8, height: 1.32, girth: 0.3 },
+  "golf-ball": { color: 0xffff55, height: 0.1, girth: 0.12 },
   rebot_arm: { color: 0xc9d2cc, height: 0.72, girth: 0.3 },
   rpo: { color: 0xe9e4d8, height: 1.32, girth: 0.3 },
 };
@@ -42,6 +45,10 @@ export class Robots {
   reset(robots) {
     for (const robot of this.list) {
       this.world.remove(robot.root, robot.published, robot.handle, robot.shadowProxy);
+      if (robot.marker) {
+        this.world.remove(robot.marker);
+        robot.marker.geometry.dispose(); robot.marker.material.dispose();
+      }
       robot.shadowProxy.geometry.dispose();
       robot.shadowProxy.material.dispose();
       for (const material of robot.materials) material.dispose();
@@ -83,7 +90,13 @@ export class Robots {
       shadowProxy.castShadow = true;
       shadowProxy.visible = false;
       this.world.add(root, handle, shadowProxy);
+      const marker = info.model === 'golf-ball' ? new THREE.Mesh(
+        new THREE.SphereGeometry(0.07, 16, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffff55, transparent: true, opacity: 0.9, fog: false, wireframe: true, depthWrite: false }),
+      ) : null;
+      if (marker) { marker.visible = false; this.world.add(marker); }
       const robot = {
+        marker,
         capsuleOnly: true, id: info.id, name: info.name, model: info.model, color, height, root, published, handle, shadowProxy, material, materials,
         look: "solid", stale: false, heard: false, cell: info.cell,
         // Where it stands now, in the data's frame.
@@ -134,9 +147,10 @@ export class Robots {
       robot.heard = b !== undefined;
       robot.published.visible = robot.heard && (robot.capsuleOnly || this.mode === "capsules");
       robot.shadowProxy.visible = robot.heard && (robot.capsuleOnly || this.mode === "capsules");
-      if (!b) { this.dress(robot, robot.look); continue; }
+      if (!b) { if (robot.marker) robot.marker.visible = false; this.dress(robot, robot.look); continue; }
       robot.x = lerp(a.pose.x, b.pose.x, t);
       robot.y = lerp(a.pose.y, b.pose.y, t);
+      if (robot.marker) { robot.marker.visible = true; robot.marker.position.set(robot.x, robot.y, lerp(a.pose.z, b.pose.z, t)); }
       if (robot.capsuleOnly || this.mode === "capsules") {
         const current = to.twinsById.get(robot.id)?.capsules ?? [];
         const previous = from.twinsById.get(robot.id)?.capsules ?? [];

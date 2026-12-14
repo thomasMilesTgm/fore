@@ -32,6 +32,7 @@ fn golf_queries_and_snapshot_release_do_not_use_the_allocator() {
         };
         let joints = vec![0.; shape.tree().joint_count()];
         let state = State {
+            ballistic: None,
             box_event: None,
             model,
             model_id: shape.id(),

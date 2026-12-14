@@ -140,6 +140,9 @@ pub struct View {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Neighbor {
+    /// Conditional free-flight advice, never a permission envelope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisory_arc: Option<Vec<[f32; 3]>>,
     pub id: u32,
     pub seq: u32,
     pub bounded: bool,

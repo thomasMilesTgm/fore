@@ -11,6 +11,7 @@ use crate::wire::Body;
 use crate::wire::Message;
 use crate::wire::State;
 use crate::wire::ViewEntry;
+pub mod fore_sim;
 pub mod frame;
 pub mod live;
 pub mod recording;

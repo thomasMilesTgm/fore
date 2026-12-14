@@ -1,0 +1,1 @@
+<link name="fall_pivot"/><link name="fall_riser"/><joint name="fall" type="revolute"><parent link="fall_pivot"/><child link="fall_riser"/><axis xyz="0 1 0"/><limit lower="0" upper="1.5707964" velocity="1.5" effort="0"/></joint><joint name="pelvis_mount" type="fixed"><parent link="fall_riser"/><child link="base_link"/><origin xyz="0 0 0.754"/></joint>

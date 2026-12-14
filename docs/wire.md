@@ -24,7 +24,7 @@ A robot's twin: where it is, where it plans to be, where it could be.
 
 | Offset | Size | Field | Notes |
 | --- | --- | --- | --- |
-| 24 | 1 | model | `0` reBot arm B601-DM, `1` roboto_origin humanoid |
+| 24 | 1 | model | `0` reBot arm, `1` RPO, `2` golf ball, `3` golfer with club, `4` target with fall joint |
 | 25 | 1 | cell | the cell being published to |
 | 26 | 1 | J | number of joints, at most 48 |
 | 27 | 1 | flags | bit 0: trailing box event; zero for ordinary states |
@@ -155,18 +155,42 @@ than the last state heard on that cell. Leaving the last heard cell discards the
 including its clock and delayed states. Silence alone never discards a neighbour.
 
 
-## Local controller IPC version 8
+## Local controller IPC version 9
 
 This native-endian same-host protocol is separate from UDP STATE. The request
-remains 456 bytes and the reply 64 bytes. Both start with a u16 kind (0x4651
-request, 0x4652 reply) and u16 version **8**. Version 7 peers are rejected.
-Request fields and offsets are unchanged (including current joints, plan and
-`watch` at byte 448).
+is 14,504 bytes and the reply 64 bytes. Both start with a u16 kind (0x4651
+request, 0x4652 reply) and u16 version **9**. Older peers are rejected.
+The first 456 request bytes retain their offsets (current joints, plan and `watch`
+at byte 448). The v9 suffix is:
+
+| Request offset | Bytes | Field |
+| --- | --- | --- |
+| 456 | 4 | waypoint count, u32; zero selects ordinary clearance |
+| 460 | 4 | reserved zero |
+| 464 | 14,040 | 65 waypoint slots of 216 bytes each |
+
+Each waypoint is an offset in nanoseconds (u64), base x/y/yaw (three f32),
+48 joint positions (f32), and four reserved zero bytes. Offsets are relative
+to `sampled_ns`, **not reply arrival**. Counts 1 and above 65 are refused, as
+are nonzero reserved fields and projected requests with nonzero `watch`. Unused
+slots are zero from the constructor; unused joint values do not participate.
+A projected path starts at offset zero, increases strictly, and ends by 1.5 s.
+The first two poses must equal the sampled pose and joints: this initial hold
+covers dispatch and computation. The server subtracts elapsed time from later
+offsets; if the hold has expired, it refuses the request. The controller must
+also reject replies arriving after that hold and follow the original absolute
+timetable. No automatic shift or retry can grant motion.
+
+Each request carries one candidate. Geometry reconstruction and continuous
+projection share the 4 ms work deadline and 128-query budget; ordinary readiness
+and expected-peer checks apply before projection. Controllers retain the 5 ms
+transport deadline and actuator limiter and split candidates across control
+steps when necessary. Projection returns zero retreat gain.
 
 | Reply offset | Bytes | Field |
 | --- | --- | --- |
 | 0 | 2 | kind 0x4652 |
-| 2 | 2 | version 8 |
+| 2 | 2 | version 9 |
 | 4 | 4 | status |
 | 8 | 4 | planned gap, f32 |
 | 12 | 4 | nearest neighbour, u32 |
@@ -184,3 +208,52 @@ pose has strictly positive plan-minus-current clearance against the same aged
 cone; otherwise it is the minimum of those gains. Non-finite or negative gains
 are rejected. Watched advisory answers cannot grant retreat. There is no UDP
 wire change. Exact-byte local tests cover version, gain offset and rejection.
+
+## Ballistic STATE version 3
+
+Existing arm/walker messages are still encoded as version 2, byte for byte, and remain accepted.
+Only ball STATE uses header version 3 and model tag 2. Old readers refuse version 3; they cannot
+safely join a golf fleet. Version 3 is not a silent reinterpretation of an old robot's packet.
+The common header, model hash and pose fields keep their offsets. For a ball, J=0, flags=0,
+pose x/y equal the sample position x/y, yaw=0, no box event. Append these 32 bytes at offset 76:
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 76 | 12 | p0 x/y/z, finite f32 metres |
+| 88 | 12 | v0 x/y/z, finite f32 metres/second |
+| 100 | 4 | free_until, finite nonnegative f32 seconds from sample time |
+| 104 | 1 | contact, exactly 0 or 1 |
+| 105 | 3 | reserved, must be zero |
+
+A ball STATE is exactly 108 bytes before any ignored trailing data. The original `sent_ns` is
+the position **and velocity** sample time. Norm error bounds and gravity are hash-bound model
+constants, not independently changeable packet fields. Velocity norm plus sigma_v must not
+exceed the 40 m/s global cap. Ball packets without the extension, v2 ball packets, v3 articulated
+STATEs, invalid flags, inconsistent x/y, joints, box events, and truncated extensions are refused.
+STATE's existing sequence/restart/late-packet rules also order contact and fresh flight samples.
+`free_until` and the contact fallback contract are specified in design.md.
+
+#### Passive-contact ball semantics
+
+The passive extension (now identified by `fore-ballistic-v3-drag`) extends the existing v3 ball payload
+without changing its byte layout. Nonnegative `free_until` retains flight-then-
+unknown-contact fallback. Negative values (including negative zero, whose sign
+bit must survive serialization) certify passive-only contacts after its absolute
+value; use `Sample::with_passive_contacts_after`. The contact flag always selects
+the existing fallback, regardless of duration sign. Zero velocity with contact
+set is the resting observation, not a promise against future external strikes.
+Old model digests cannot certify these new semantics. See the passive-contact
+proof and physical assumptions in `docs/design.md`.
+
+The current ball identity additionally binds deterministic quadratic drag and the
+bounded integrator step. This changes the nominal trajectory, not the STATE
+layout. Receiver-only self-contact exclusion is a local conditional clearance
+proof and is never serialized into STATE or bridge beliefs.
+
+
+The golf controller uses the existing local IPC **v9** waypoint bytes unchanged.
+The `fore` daemon selects the trusted ground-only scene contract locally; no
+client field can activate receiver-only exclusion. Short permission portions
+expire on their original sampled timeline, including the dispatch hold. An
+advisory arc is a viewer-only optional `advisory_arc` array on target 22's held
+ball entry; it is not a wire promise or a permission reply.

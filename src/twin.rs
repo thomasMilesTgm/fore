@@ -568,7 +568,7 @@ pub fn ingest(
             return Err(TwinError::ModelMismatch);
         }
         shape
-            .map(|shape| workspace.robot_state(shape, state.pose, &state.joints))
+            .map(|shape| workspace.received_state(shape, state))
             .transpose()
             .map(Option::flatten)
     })();
@@ -762,6 +762,279 @@ impl Snapshot {
                 injected_ns: saturated(self.hold_ns),
             })
             .collect()
+    }
+}
+
+/// A pose at an offset from the snapshot time. Between poses the controller must follow
+/// linear base/joint interpolation; arbitrary motion through the same waypoints is not certified.
+pub struct TimedPose<'a> {
+    pub offset_ns: u64,
+    pub geometry: &'a bounds::OwnedState,
+}
+
+pub const PROJECTED_MAX_QUERIES: usize = 128;
+pub const PROJECTED_MAX_POSES: usize = 129;
+/// Maximum controller lookahead, bounded to keep IPC and geometry work within budget.
+pub const PROJECTED_HORIZON_NS: u64 = 1_500_000_000;
+pub const PROJECTED_DEADLINE: std::time::Duration = std::time::Duration::from_millis(4);
+
+#[derive(Debug, Default)]
+pub struct ProjectedWork {
+    pub queries: usize,
+    pub exhausted: bool,
+    pub elapsed: std::time::Duration,
+}
+
+impl Snapshot {
+    /// Receiver-only first-contact proof in a cell whose sole unlisted obstacle is the
+    /// horizontal ground plane. The caller must establish complete membership and this
+    /// environment contract. Never use the conditional envelopes as published beliefs.
+    /// Unknown/contact samples, an expired original promise, and all other bodies retain
+    /// their ordinary semantics. Negative answers do not authorise a retreat.
+    pub fn projected_clearance_above_ground(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        ground_z: f64,
+        work: &mut ProjectedWork,
+    ) -> Answer {
+        let start = std::time::Instant::now();
+        let answer =
+            self.projected_clearance_above_ground_since(own_robot, poses, ground_z, work, start);
+        work.elapsed = start.elapsed();
+        answer
+    }
+
+    pub(crate) fn projected_clearance_above_ground_since(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        ground_z: f64,
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+    ) -> Answer {
+        *work = ProjectedWork::default();
+        let refused = Answer::Untrusted {
+            neighbour: own_robot,
+        };
+        if !ground_z.is_finite() || self.unlisted.is_some() || poses.len() < 2 {
+            return refused;
+        }
+        let mut conditional = self.clone();
+        let mut contact_queries = 0;
+        for (index, seen) in self.seen.iter().enumerate() {
+            let Some(other) = seen.geometry.as_deref() else {
+                return refused;
+            };
+            let Some(ball) = other.ballistic else {
+                continue;
+            };
+            let Some(age) = seen.age_ns else {
+                return refused;
+            };
+            // The published promise must cover history up to the start of our planned path.
+            if !ball.passive_contacts()
+                || f64::from(clock::seconds_up(age)) > ball.contact_free_until()
+            {
+                continue;
+            }
+            let horizon = poses.last().map_or(0., |p| p.offset_ns as f64 / 1e9);
+            if horizon > PROJECTED_HORIZON_NS as f64 / 1e9 {
+                return refused;
+            }
+            let drift = crate::clock::MAX_DRIFT_PPM as f64 / 1e6;
+            let end = (f64::from(clock::seconds_up(age)) + horizon * (1. + drift) / (1. - drift))
+                .next_up();
+            let flight = crate::ballistic::Sample {
+                free_until: f32::MAX,
+                ..ball
+            };
+            let mut until = 0.;
+            // Quadratic subdivisions resolve a low tee without spending work uniformly.
+            for k in 1..=32 {
+                if start.elapsed() >= PROJECTED_DEADLINE {
+                    work.exhausted = true;
+                    return refused;
+                }
+                let hi = (end * (k as f64 / 32.).powi(2)).next_up();
+                let Some(sphere) = flight.sphere(until, hi) else {
+                    return refused;
+                };
+                if (sphere.centre[2] - sphere.radius).next_down() <= ground_z {
+                    break;
+                }
+                let mut clear = true;
+                for neighbour in &self.seen {
+                    if neighbour.robot == own_robot || neighbour.robot == seen.robot {
+                        continue;
+                    }
+                    let Some((body, body_age)) =
+                        neighbour.geometry.as_deref().zip(neighbour.age_ns)
+                    else {
+                        return refused;
+                    };
+                    // Using the larger age also encloses the possible offset between samples.
+                    if body.ballistic.is_some() {
+                        clear = false;
+                        break;
+                    }
+                    if contact_queries == PROJECTED_MAX_QUERIES
+                        || start.elapsed() >= PROJECTED_DEADLINE
+                    {
+                        work.exhausted = true;
+                        return refused;
+                    }
+                    contact_queries += 1;
+                    work.queries = contact_queries;
+                    let upper = (hi + f64::from(clock::seconds_up(body_age))).next_up();
+                    // Grow the other body's speed-cap cone, then compare with the flight ball.
+                    let Some(gap) = body.projected_ball_gap(flight, other, until, hi, upper) else {
+                        return refused;
+                    };
+                    if gap <= 0. {
+                        clear = false;
+                        break;
+                    }
+                }
+                if !clear {
+                    break;
+                }
+                until = hi;
+            }
+            if until > ball.contact_free_until() {
+                let Some(extended) = ball.with_passive_contacts_after((until as f32).next_down())
+                else {
+                    return refused;
+                };
+                let Some(geometry) = other.conditional_ball(extended) else {
+                    return refused;
+                };
+                conditional.seen[index].geometry = Some(std::sync::Arc::new(geometry));
+            }
+        }
+        conditional.projected_clearance_budget(own_robot, poses, work, start, contact_queries)
+    }
+
+    /// Certifies every continuous segment against every held neighbour. Any budget, clock,
+    /// geometry or input failure returns Untrusted. A nonpositive gap refuses separation.
+    pub fn projected_clearance(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        work: &mut ProjectedWork,
+    ) -> Answer {
+        self.projected_clearance_since(own_robot, poses, work, std::time::Instant::now())
+    }
+
+    pub(crate) fn projected_clearance_since(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+    ) -> Answer {
+        self.projected_clearance_budget(own_robot, poses, work, start, 0)
+    }
+
+    fn projected_clearance_budget(
+        &self,
+        own_robot: u32,
+        poses: &[TimedPose<'_>],
+        work: &mut ProjectedWork,
+        start: std::time::Instant,
+        queries: usize,
+    ) -> Answer {
+        *work = ProjectedWork {
+            queries,
+            ..ProjectedWork::default()
+        };
+        let mut run = || {
+            let refused = Answer::Untrusted {
+                neighbour: own_robot,
+            };
+            if poses.len() < 2
+                || poses.len() > PROJECTED_MAX_POSES
+                || poses[0].offset_ns != 0
+                || poses.windows(2).any(|p| p[0].offset_ns >= p[1].offset_ns)
+                || poses
+                    .last()
+                    .is_none_or(|p| p.offset_ns > PROJECTED_HORIZON_NS)
+            {
+                return refused;
+            }
+            if let Some(neighbour) = self.unlisted {
+                return Answer::Untrusted { neighbour };
+            }
+            let mut best = None;
+            for segment in poses.windows(2) {
+                let Some(travel) = segment[0].geometry.corridor_bound(segment[1].geometry) else {
+                    return refused;
+                };
+                for seen in &self.seen {
+                    let fail = Answer::Untrusted {
+                        neighbour: seen.robot,
+                    };
+                    let Some((other, age)) = seen
+                        .geometry
+                        .as_deref()
+                        .zip(seen.age_ns)
+                        .filter(|_| seen.state.is_some())
+                    else {
+                        return fail;
+                    };
+                    if work.queries == PROJECTED_MAX_QUERIES
+                        || start.elapsed() >= PROJECTED_DEADLINE
+                    {
+                        work.exhausted = true;
+                        return fail;
+                    }
+                    work.queries += 1;
+                    // Future physical time includes both clock-rate directions. Existing age
+                    // is only an upper bound, so the lower age starts at the future offset.
+                    let drift = crate::clock::MAX_DRIFT_PPM as f64 / 1e6;
+                    let lo = (segment[0].offset_ns as f64 / 1e9 / (1. + drift))
+                        .next_down()
+                        .max(0.);
+                    let hi = (f64::from(clock::seconds_up(age))
+                        + segment[1].offset_ns as f64 / 1e9 * (1. + drift) / (1. - drift))
+                        .next_up();
+                    let Some(gap) = segment[0]
+                        .geometry
+                        .projected_gap(other, lo, hi)
+                        .map(|gap| (gap - travel).next_down())
+                        .filter(|gap| gap.is_finite())
+                    else {
+                        return fail;
+                    };
+                    if best.is_none_or(|(old, _, _)| gap < old) {
+                        best = Some((gap, seen.robot, age));
+                    }
+                }
+            }
+            if start.elapsed() >= PROJECTED_DEADLINE {
+                work.exhausted = true;
+                return refused;
+            }
+            best.map_or(
+                Answer::NoNeighbours,
+                |(gap, neighbour, neighbour_age_ns)| {
+                    let gap_m = (gap as f32).next_down();
+                    if !gap_m.is_finite() {
+                        return refused;
+                    }
+                    Answer::Measured {
+                        gap_m,
+                        neighbour,
+                        neighbour_age_ns,
+                        retreat_gain_m: 0.,
+                        watched_pose: None,
+                    }
+                },
+            )
+        };
+        let answer = run();
+        work.elapsed = start.elapsed();
+        answer
     }
 }
 
@@ -1801,6 +2074,7 @@ mod tests {
             seq: 9,
             sent_ns: JOINT_STATE_NS,
             body: wire::Body::State(State {
+                ballistic: None,
                 box_event: None,
                 model,
                 cell: 0,

@@ -45,14 +45,23 @@ pub enum Model {
     RebotArm = 0,
     /// roboto_origin humanoid: the joints in the order its URDF lists them.
     Rpo = 1,
+    GolfBall = 2,
+    Golfer = 3,
+    Target = 4,
 }
 
 impl Model {
     fn from_byte(byte: u8) -> Result<Self, WireError> {
-        [Self::RebotArm, Self::Rpo]
-            .into_iter()
-            .find(|model| *model as u8 == byte)
-            .ok_or(WireError::UnknownModel(byte))
+        [
+            Self::RebotArm,
+            Self::Rpo,
+            Self::GolfBall,
+            Self::Golfer,
+            Self::Target,
+        ]
+        .into_iter()
+        .find(|model| *model as u8 == byte)
+        .ok_or(WireError::UnknownModel(byte))
     }
 }
 
@@ -128,6 +137,7 @@ impl BoxEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    pub ballistic: Option<crate::ballistic::Sample>,
     pub box_event: Option<BoxEvent>,
     pub model: Model,
     pub model_id: ModelId,
@@ -142,7 +152,21 @@ pub struct State {
 }
 
 impl State {
-    fn check(&self) -> Result<(), WireError> {
+    pub(crate) fn check(&self) -> Result<(), WireError> {
+        if (self.model == Model::GolfBall) != self.ballistic.is_some() {
+            return Err(WireError::BadValue);
+        }
+        if let Some(ball) = self.ballistic {
+            ball.check().ok_or(WireError::BadValue)?;
+            if !self.joints.is_empty()
+                || self.box_event.is_some()
+                || self.pose.x != ball.position[0]
+                || self.pose.y != ball.position[1]
+                || self.pose.yaw != 0.
+            {
+                return Err(WireError::BadValue);
+            }
+        }
         if let Some(event) = self.box_event {
             event.check()?;
         }
@@ -265,7 +289,10 @@ impl Message {
                 let floats = 8 * state.joints.len();
                 (
                     KIND_STATE,
-                    STATE_FIXED_LEN + floats + if state.box_event.is_some() { 32 } else { 0 },
+                    STATE_FIXED_LEN
+                        + floats
+                        + if state.box_event.is_some() { 32 } else { 0 }
+                        + if state.ballistic.is_some() { 32 } else { 0 },
                 )
             }
             Body::Leave { .. } => (KIND_LEAVE, LEAVE_LEN),
@@ -281,7 +308,12 @@ impl Message {
         };
         out.reserve(HEADER_LEN + body_len);
         out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&[VERSION, kind, 0, 0]);
+        let version = if matches!(&self.body, Body::State(s) if s.ballistic.is_some()) {
+            3
+        } else {
+            VERSION
+        };
+        out.extend_from_slice(&[version, kind, 0, 0]);
         out.extend_from_slice(&self.robot.to_le_bytes());
         out.extend_from_slice(&self.seq.to_le_bytes());
         out.extend_from_slice(&self.sent_ns.to_le_bytes());
@@ -306,6 +338,16 @@ impl Message {
                         .chain(&state.plan)
                         .flat_map(|v| v.to_le_bytes()),
                 );
+                if let Some(ball) = state.ballistic {
+                    out.extend(
+                        ball.position
+                            .iter()
+                            .chain(&ball.velocity)
+                            .flat_map(|v| v.to_le_bytes()),
+                    );
+                    out.extend_from_slice(&ball.free_until.to_le_bytes());
+                    out.extend_from_slice(&[u8::from(ball.contact), 0, 0, 0]);
+                }
                 if let Some(event) = state.box_event {
                     out.extend_from_slice(b"BOX1");
                     out.extend_from_slice(&event.seq.to_le_bytes());
@@ -350,10 +392,13 @@ impl Message {
             return Err(WireError::BadMagic);
         }
         let version = r.u8()?;
-        if version != VERSION {
+        if version != VERSION && version != 3 {
             return Err(WireError::UnsupportedVersion(version));
         }
         let kind = r.u8()?;
+        if version == 3 && kind != KIND_STATE {
+            return Err(WireError::BadValue);
+        }
         r.take::<2>()?;
         let robot = u32::from_le_bytes(r.take()?);
         let seq = u32::from_le_bytes(r.take()?);
@@ -363,7 +408,11 @@ impl Message {
                 let model = Model::from_byte(r.u8()?)?;
                 let cell = r.u8()?;
                 let joints = usize::from(r.u8()?);
-                let has_box = r.u8()? & 1 != 0;
+                let state_flags = r.u8()?;
+                let has_box = state_flags & 1 != 0;
+                if model == Model::GolfBall && state_flags != 0 {
+                    return Err(WireError::BadValue);
+                }
                 let model_id = r.take::<32>()?;
                 if joints > MAX_JOINTS {
                     return Err(WireError::BadCount);
@@ -377,6 +426,26 @@ impl Message {
                 r.take::<2>()?;
                 let joints = r.f32s(joints)?;
                 let plan = r.f32s(joints.len())?;
+                if (model == Model::GolfBall) != (version == 3) {
+                    return Err(WireError::BadValue);
+                }
+                let ballistic = if version == 3 {
+                    let position = [r.f32()?, r.f32()?, r.f32()?];
+                    let velocity = [r.f32()?, r.f32()?, r.f32()?];
+                    let free_until = r.f32()?;
+                    let flags = r.take::<4>()?;
+                    if flags[0] > 1 || flags[1..] != [0; 3] {
+                        return Err(WireError::BadValue);
+                    }
+                    Some(crate::ballistic::Sample {
+                        position,
+                        velocity,
+                        free_until,
+                        contact: flags[0] == 1,
+                    })
+                } else {
+                    None
+                };
                 let box_event = if has_box {
                     if r.take::<4>()? != *b"BOX1" {
                         return Err(WireError::BadValue);
@@ -397,6 +466,7 @@ impl Message {
                     None
                 };
                 let state = State {
+                    ballistic,
                     box_event,
                     model,
                     cell,
@@ -503,6 +573,7 @@ mod tests {
 
     fn arm_state() -> State {
         State {
+            ballistic: None,
             box_event: None,
             model: Model::RebotArm,
             cell: 1,
@@ -716,6 +787,7 @@ mod tests {
             seq: 2,
             sent_ns: 3,
             body: Body::State(State {
+                ballistic: None,
                 box_event: None,
                 model: Model::Rpo,
                 cell: 2,

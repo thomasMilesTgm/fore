@@ -10,6 +10,7 @@
 #   scripts/demo logs <node> [n]   the last n lines (default 20) of each log on a node
 #
 # Layouts:
+#   fore / fore-deaf   node1: golfer and ball; node2: listening or deaf target
 #   jobs   elevated arms circulate a parcel through collection trays and a humanoid courier
 #   arms   node1 runs arm-a1 and node2 runs arm-a2, facing each other in cell A
 #   five   every robot of docs/design.md: node1 runs cell A's arms and the humanoid, node2
@@ -63,6 +64,13 @@ node1 1 rebot-arm 0 - -1.7,0,0 reach 0 - -
 node2 2 rebot-arm 0 - -0.9,0,3.1415927 reach 1 - -
 END
         ;;
+    fore|fore-deaf)
+        cat <<'END'
+node1 20 golfer 0 - -0.24483505,-0.17275,0 golf 0 - -
+node1 21 golf-ball 0 - 0,0,0 ball 0 - -
+node2 22 target 0 - 16.5,0,3.1415927 dodge 0 - -
+END
+        ;;
     jobs)
         cat <<'END'
 node1 1 rebot-arm 0 - -2.7,0,0 jobs 0 - -
@@ -81,14 +89,14 @@ node2 3 rebot-arm 1 - 1.35,0,0 reach 2 1.4 -
 node2 4 rebot-arm 1 - 3.05,0,3.1415927 reach 3 1.4 -
 END
         ;;
-    *) die "unknown layout: $1 (the layouts are arms, five and jobs)" ;;
+    *) die "unknown layout: $1 (the layouts are arms, five, jobs, fore and fore-deaf)" ;;
     esac
 }
 
 urdf_of() {
     case $1 in
     rebot-arm) echo /data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf ;;
-    rpo) echo /data/models/rpo/urdf/rpo.urdf ;;
+    rpo|golfer|target|golf-ball) echo /data/models/rpo/urdf/rpo.urdf ;;
     *) die "no URDF for model $1" ;;
     esac
 }

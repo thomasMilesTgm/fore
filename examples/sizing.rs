@@ -93,6 +93,9 @@ fn main() -> anyhow::Result<()> {
     let urdf = |model| match model {
         Model::RebotArm => &options.arm,
         Model::Rpo => &options.humanoid,
+        Model::Golfer | Model::Target | Model::GolfBall => {
+            unreachable!("sizing covers articulated models")
+        }
     };
     let bodies = MODELS
         .iter()
@@ -233,6 +236,9 @@ impl Body {
         match self.model {
             Model::RebotArm => "arm",
             Model::Rpo => "humanoid",
+            Model::GolfBall => "golf-ball",
+            Model::Golfer => "golfer",
+            Model::Target => "target",
         }
     }
 
@@ -332,6 +338,7 @@ impl Robot {
                     seq: seed as u32,
                     sent_ns: FIXTURE_NOW_NS,
                     body: wire::Body::State(State {
+                        ballistic: None,
                         box_event: None,
                         model: body.model,
                         cell: CELL,

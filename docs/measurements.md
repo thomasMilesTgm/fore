@@ -365,3 +365,566 @@ unchecked, invalid and dropped inputs are zero; worst cap margin is
 The previous committed recording, of the straight-line walk: 116.75 seconds, 2,598,978 claim
 checks, 0 certificate failures, 0 belief violations, 2,323 cap-uncertain checks and 24
 unchecked samples. Earlier measurements above describe separate runs.
+
+## Ballistic trajectory cones, round 1 (14 December 2026)
+
+Host x86_64; existing pinned golf revision; no QNX timing claim. The ball is a golf-generated
+42.67 mm sphere. Model constants, the containment proof, contact-free validity contract and
+Rust controller API are in [design.md](design.md#ballistic-cones-round-1). Local IPC remains v8;
+projection is an in-process snapshot query. The existing five, arms and jobs layouts and both
+proof source files are unchanged.
+
+Validation commands and final results:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --check` | Pass |
+| `cargo clippy --all-targets -- -D warnings` | Pass |
+| `cargo clippy --all-targets --features bridge -- -D warnings` | Pass |
+| `cargo test` | 209 passed, 1 existing ignored test |
+| `cargo test --features bridge` | 285 passed, 2 existing ignored tests |
+| `cargo test --features bridge --test ballistic -- --nocapture` | 12 passed |
+| `npm ci --prefix viewer`, then `npm test --prefix viewer` | 22 passed |
+| `cargo run --release --features bridge --example figure8_proof` | Normal run plus stress seeds 1–5; three laps each; pass |
+| `cargo run --release --features bridge --example jobs_proof` | Seeds 1–20; three complete cycles each; pass |
+
+The ballistic suite checks 500 reproducible random trajectories, each with 150 varying-acceleration
+steps and three age intervals per step (225,000 analytic containment comparisons). It also
+checks exact v3 bytes and hash, truncation/invalid fields, unchanged v2 fixtures in the existing
+suite, file/embedded identity agreement, ordinary ingestion and late contact sequences, unknown
+model trust, expiry fallback, a stationary humanoid in an aimed or wide flight, a collision
+between clear endpoints, shared work exhaustion and unbounded age. Actual golf_simulation
+physics truth stays contained under 0.25 m/s² extra acceleration; 5 m/s² produces a cap failure.
+A separate World fixture records the failure through the real bridge path. Unbounded belief
+age does not disable the cap check.
+
+| Timed workload | Requests | Worst wall time | 5 ms misses |
+| --- | ---: | ---: | ---: |
+| Projected humanoid clearance, 1.5 s, 75 continuous segments, one ball | 200 | 1.009038 ms | 0 |
+| Figure-eight normal plus five stress runs | 1,200,860 | 1.908818 ms | 0 |
+| Jobs, all twenty stress seeds | 6,343,245 | 2.166075 ms | 0 |
+
+Projection timing excludes waypoint construction and transport. Two neighbours with 75 segments
+each exceed the shared 128-query budget and return Untrusted exactly at 128, without partial
+permission. The 4 ms compute guard is fail-closed; the controller still needs its end-to-end
+5 ms timeout. These host observations are not a hard scheduling guarantee.
+
+All serial proof runs have zero cap/belief violations, deadlocks, invalid or unchecked samples,
+and full 12/12 directed-pair coverage. Jobs retains minimum humanoid/environment clearance
+9.344515 mm and arm/environment clearance 29.343565 mm, with environment checks every 10 ms.
+The total timed proof workload is 7,544,105 requests.
+
+An initial figure-eight invocation overlapped compilation and test execution. It completed its
+normal-run safety, liveness and coverage assertions but failed the timing assertion: seven
+misses, worst 13.475517 ms. It is not counted as a timing pass. After compilation/tests completed,
+the entire unchanged figure-eight proof was run serially, followed by the entire jobs proof;
+those are the zero-miss results above. No proof threshold was relaxed.
+
+## Round 2 IPC and contact-horizon investigation (2026-12-14)
+
+This is a partial round-2 result: the fore scene, both takes, viewer additions and
+20-seed fore acceptance proof are **not implemented**. No fore seed table or dodge
+margin is claimed. The prerequisite is described under “Fore scene: contact horizon
+prerequisite” in `docs/design.md`.
+
+Local IPC v9 carries 65 waypoint slots, reconstructs each candidate outside the
+neighbour lock, and shares the projection work deadline with reconstruction.
+The host Unix-socket benchmark ran 200 requests, each with 60 continuous segments
+against two neighbours (120 geometry queries), including FK, encoding and transport.
+Its worst round trip was **2.917497 ms**, below the 5 ms deadline. The existing
+in-process benchmark ran 200 requests of 75 intervals; worst **0.919149 ms**.
+These are host observations, not a QNX timing guarantee.
+
+The contact-expiry regression uses 14.765 m/s at 28.301 degrees, target x=16.5 m,
+nominal target passage 1.269 s at z=1.036 m, and ground contact about 1.435 s.
+A flight promise ending at 1.2 s cannot certify any of the tested 1.5 s paths:
+
+| Candidate | Lateral speed | Certified gap |
+| --- | --- | --- |
+| Stay | 0 m/s | -43.737 m |
+| Left | 0.5 m/s | -43.741 m |
+| Right | 0.5 m/s | -43.741 m |
+
+These are conservative query results, not collision measurements or scene outcomes.
+The test has a 25 ms initial hold, 60 segments, and the unchanged round-1 bounds.
+
+Validation ran serially, with no simultaneous proof/build workload:
+
+- `cargo fmt --check` and clippy `--all-targets -D warnings`, with and without bridge.
+- `cargo test -- --test-threads=1`: 213 passed, one existing ignored test.
+- `cargo test --features bridge -- --test-threads=1`: 289 passed, one existing ignored test.
+- Final ballistic/projection suite: 14 passed with bridge, including the 16.5 m probe.
+- Unchanged figure-eight proof: normal plus stress seeds 1–5; 1,200,860 requests,
+  worst 1.902598 ms, zero misses, zero claim/belief violations, full 12/12 coverage.
+- Unchanged jobs proof: seeds 1–20; 6,343,245 requests, worst 2.178785 ms,
+  zero misses, zero claim/belief violations, full 12/12 coverage on every seed.
+- `npm test --prefix viewer`: all 22 tests passed; existing dependencies sufficed.
+
+Together the existing proofs made 7,544,105 requests with no missed deadlines.
+The IPC test additionally checks invalid counts, clocks, holds, waypoint order,
+nonfinite geometry, exact bytes, expected-peer readiness and real transport.
+
+## Passive contacts and precision review, 14 December 2026
+
+The precision regression supplied by the reviewer is copied into
+`tests/review_precision.rs`. Certified Golf clearance replaces the raw enclosure
+query; the cancellation reproduction now returns a negative bound (about
+−100,000 m), rather than the unsound +0.0713 m separation. That large uncertainty
+is appropriate to the pathological intermediate placements; it is not a claim
+that the real parts penetrate by that amount.
+
+The passive-contact model and its assumptions are proved beside round 1 in
+`docs/design.md`. Twenty deterministic seeds check containment through ground
+bounces, with 1,500 samples per seed and three age intervals per sample. All pass.
+A bridge test injects a 30 m/s contact impulse into a 1 m/s held sample, at 1 ms
+elapsed and with unchanged position: its cap check fails, so displacement slack
+cannot hide that energy gain. A second case checks a resting ball launched at
+1 m/s by an elastic wall moving at the humanoid’s permitted 0.5 m/s: cap
+compliance of the contacting body does not establish passivity. Resting samples
+keep the unknown-contact fallback.
+
+`examples/fore_probe.rs` is a feasibility probe, **not** a completed scene or
+acceptance proof. It checks the real humanoid geometry against the passive ball
+cone, with 60 continuous corridor segments, 25 ms startup hold, and 0.5 m/s lateral
+speed. Distances are 12, 14, 16.5 and 18 m; horizontal speeds are 10, 13, 16 and
+20 m/s; horizons are 0.75, 1, 1.25 and 1.5 s, retaining only horizons containing
+the nominal encounter. Vertical launch speed targets z=1 m at that encounter.
+The conservative contact time accounts for a 0.6 m target extent, possible
+0.5 m/s approach, ballistic error, and ground contact. The probe includes only
+the ball neighbour; adding a golfer cannot turn a refused candidate into a clear
+one. No geometry/estimator bound or controller cap is reduced.
+
+| Distance | Horizontal / vertical speed | Encounter | Horizon | Stay gap | Left/right gap |
+|---|---|---|---|---|---|
+| 16.5 m | 13 / 6.9719 m/s | 1.2692 s | 1.5 s | −8.9841 m | −8.8969 m |
+| 12 m | 16 / 4.9442 m/s | 0.7500 s | 0.75 s | −0.9018 m | −0.9079 m |
+
+The 16.5 m probe launches at 14.7515 m/s and 28.2048 degrees, with nominal ground
+contact at 1.4260 s. Its earliest possible contact is conservatively 1.1415 s.
+At 1.5 s the passive envelope has radius about 10.5963 m, compared with the
+old 60.0263 m fallback. The target's 25 ms hold leaves at most 0.7375 m of lateral
+travel. The new bound is substantially narrower but still does not certify this
+candidate. These are probe parameters, not an implemented swing or measured take.
+
+All 105 tested candidates are refused. These results demonstrate failure of these
+candidate certificates, not impossibility of every possible policy or tighter
+sound enclosure. The release probe's worst query was 0.477 ms. An initial
+unoptimized dev run hit the work deadline and returned `Untrusted`; it was not
+counted as a successful measurement.
+
+The requested golfer, attached club, actual chip/contact simulation, dodge/deaf
+control takes, topple rendering, `fore`/`fore-deaf` layouts and `fore_proof.rs`
+remain **unimplemented**. The existing v9 projected IPC implementation remains
+available. There are no completed scene parameters, all-pair coverage results or
+query-deadline acceptance results for those takes.
+
+| Seeds | Passive bounce containment | Fore dodge take | Fore deaf take |
+|---|---|---|---|
+| 0–19 | Passed individually | Not run; scene absent | Not run; scene absent |
+
+Do not interpret the bounce seeds or the candidate grid as the requested two-take
+20-seed acceptance proof.
+
+Validation is serial. Both all-target clippy configurations use `-D warnings`.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | Passed |
+| `cargo clippy --all-targets -- -D warnings` | Passed |
+| `cargo clippy --all-targets --features bridge -- -D warnings` | Passed |
+| `cargo test -- --test-threads=1` | 218 passed |
+| `cargo test --features bridge -- --test-threads=1` | 295 passed |
+| Release figure-eight proof | Normal take and stress seeds 1–5 passed; 1,200,860 requests, worst 1.905536 ms, no deadline misses |
+| Release jobs proof | Seeds 1–20 passed; 6,343,245 requests, worst 2.176163 ms, no deadline misses |
+| `npm test --prefix viewer` | 22 passed |
+| `python3 scripts/test-viewer-server.py` | 2 passed |
+| Final ballistic and copied precision tests, without bridge | 15 passed |
+| Final ballistic and copied precision tests, with bridge | 20 passed |
+| Requested `fore_proof` and two scene takes | Not run: not implemented |
+
+The existing proofs made 7,544,105 requests with zero cap/belief violations,
+zero deadline misses, and full required 12/12 pair coverage in every run. Final
+focused tests also exercise the signed-zero passive contract and moving-wall
+counterexample. Fmt and both clippy configurations were repeated after those edits.
+
+| Final focused query workload | Worst |
+|---|---|
+| In-process projection, 200 × 75 intervals, without bridge | 0.870220 ms |
+| In-process projection, 200 × 75 intervals, with bridge | 0.868370 ms |
+| IPC v9, 200 × 60 intervals × two neighbours, without bridge | 2.771447 ms |
+| IPC v9, same workload with bridge | 3.111163 ms |
+| Release passive-contact feasibility probe | 0.476714 ms |
+
+IPC times include FK reconstruction and transport. These measured requests all
+met the 5 ms deadline. They are API regression timings, not golf-scene acceptance
+timings. The figure-eight and jobs proof sources, existing launch layouts and
+viewer implementation remain unchanged.
+
+## Drag and receiver exclusion follow-up (14 December 2026)
+
+Changes 1 and 3 are implemented in the core; change 2's single `2u_max` increment
+is rejected because moving impacts can repeat. Change 4 cannot reuse the existing
+retreat certificate when its starting projected gap is nonpositive. See the
+[analysis and proofs](design.md#drag-receiver-only-contact-exclusion-and-the-retreat-limit).
+No geometry, sensor bound, work budget or humanoid cap was weakened. The drag
+term is now part of the nominal dynamics, separately from the requested residual.
+
+`fore_probe` retunes each launch for quadratic drag so that it still passes
+through `(distance,0,1)` at the requested encounter time. It retains the original
+105-candidate grid, 60 continuous segments and 25 ms initial hold, with the
+receiver-only ground/environment query. Only the ball neighbour is present:
+this is an optimistic feasibility calculation, not an all-pair scene proof.
+Each sample's published passive contact threshold is zero; the receiver query
+conditionally recomputes the threshold while preserving its original snapshot.
+Ground contacts retain the passive reachable set and unknown contacts retain
+fallback. All 105 full-horizon candidates still fail.
+
+| Distance | Launch vx / vz (m/s) | Encounter (s) | Horizon (s) | Stay gap (m) | Best sidestep gap (m) |
+|---|---|---|---|---|---|
+| 16.5 | 13.55023 / 7.09627 | 1.269231 | 1.5 | -7.664306 | -7.351576 |
+| 12 | 16.47519 / 5.0192 | 0.750000 | 0.75 | -0.298491 | -0.126638 |
+
+The reference target can travel 0.622115 m laterally by the encounter at its
+0.5 m/s cap after the 25 ms hold. The ball radius remains 21.335 mm; sigma_p is
+5 mm, sigma_v is 0.05 m/s and residual acceleration is 0.2 m/s². These are probe
+parameters, not a built golfer, club, strike or complete flight simulation.
+
+At the fixed reference encounter, fresh ideal samples narrow the conditional
+free-flight sphere as follows. The radius includes the ball body, estimator and
+residual errors, and bounded integration error, but not a full time-segment's
+additional age-interval travel. The other column uses the full rolling 1.5 s
+horizon along a hypothetical continuous sidestep; these movements are NOT
+permission granted by the requested policy.
+
+| Sample time (s) | Radius at encounter (m) | Full-horizon sidestep gap (m) |
+|---|---|---|
+| 0.00 | 0.251128 | -7.351576 |
+| 0.25 | 0.181315 | -13.020112 |
+| 0.50 | 0.124040 | -17.304764 |
+| 0.75 | 0.079291 | -20.366732 |
+| 1.00 | 0.047057 | -23.752235 |
+| 1.20 | 0.030278 | -27.301890 |
+| 1.25 | 0.027334 | -27.743310 |
+
+Thus the rough encounter-radius budget is borne out, but it is not the minimum
+over the requested horizon. The horizon keeps moving beyond ground contact,
+where a fresh sample still has to cover possible later bounces. Preserving an
+improved negative lower bound would not certify the next executed step.
+
+The smallest demonstrated alternative changes only the policy's permission
+horizon: 40 ms portions refreshed every 20 ms, with positive projected separation
+required for every portion. Over the ideal prescribed path from t=0 through
+1.34 s, the minimum continuous lower gap is 0.361959 m. The minimum sampled
+surface lower gap at 20 ms samples is 0.380099 m (includes 5 mm position
+uncertainty); it is not an exact measured physical miss. There is no final miss
+distance from an executed scene, because the requested policy authorises no
+sidestep. The alternative needs controller deadline/expiry handling, a viability
+argument for subsequent steps, and validation with delayed/noisy samples. This
+probe is evidence for that change, not a substitute for those requirements.
+
+| Seeds | Bounded drag truth, residual 0.1 m/s² | Excess residual 1 m/s² | Passive ground bounce | Requested dodge take | Requested deaf take |
+|---|---|---|---|---|---|
+| 0–19 | All contained | All detected by bridge cap check | All contained | Not run | Not run |
+| Requested scene seeds 1–20 | Not a scene test | Not a scene test | Not a scene test | Scene absent | Scene absent |
+
+The golfer, attached club, swing/strike, two IPC-controlled takes, topple,
+`fore`/`fore-deaf` launch and bridge layouts, scene viewer changes and
+`fore_proof.rs` remain absent. The in-process receiver exclusion is not activated
+in the v9 daemon without a trusted scene environment configuration. Existing
+five/arms/jobs code and proofs retain their behavior.
+
+Serial validation of the final model and unchanged layouts:
+
+| Check | Result | Wall time (s) |
+|---|---|---|
+| fmt | Passed | 0 |
+| clippy | Passed | 1 |
+| clippy-bridge | Passed | 1 |
+| tests | Passed; 222 passed, 1 existing ignored | 17 |
+| tests-bridge | Passed; 299 passed, 2 existing ignored | 53 |
+| ballistic | Passed | 5 |
+| probe | Passed | 2 |
+| figure8 | Passed | 176 |
+| jobs | Passed | 751 |
+| viewer | Passed | 0 |
+| viewer-server | Passed | 1 |
+
+The final core checks were repeated after tightening numerical rounding/local
+speed checks, eliminating unnecessary post-contact integration, and adding the
+shared-budget regression. Proof sources and their exercised five/jobs paths
+are unchanged. No builds or tests ran concurrently with the proofs.
+
+Existing figure8 proof (zero cap/belief violations and full pair coverage in every run):
+
+| Run/seed | Requests | Worst query | Deadline misses |
+|---|---|---|---|
+| normal 1 | 199670 | 2.001216ms | 0 |
+| stress 1 | 200940 | 1.954588ms | 0 |
+| stress 2 | 200080 | 1.969267ms | 0 |
+| stress 3 | 199970 | 1.980847ms | 0 |
+| stress 4 | 200370 | 1.972187ms | 0 |
+| stress 5 | 199830 | 2.004967ms | 0 |
+
+Existing jobs proof (zero cap/belief violations and full pair coverage in every run):
+
+| Run/seed | Requests | Worst query | Deadline misses |
+|---|---|---|---|
+| 1 | 317025 | 2.161264ms | 0 |
+| 2 | 317115 | 1.982597ms | 0 |
+| 3 | 317400 | 2.311618ms | 0 |
+| 4 | 317160 | 2.143031ms | 0 |
+| 5 | 316965 | 2.015893ms | 0 |
+| 6 | 317415 | 1.972844ms | 0 |
+| 7 | 317055 | 1.986374ms | 0 |
+| 8 | 317355 | 2.215ms | 0 |
+| 9 | 316935 | 2.128832ms | 0 |
+| 10 | 317355 | 1.987945ms | 0 |
+| 11 | 317970 | 1.883776ms | 0 |
+| 12 | 317025 | 1.885706ms | 0 |
+| 13 | 317430 | 1.890216ms | 0 |
+| 14 | 317475 | 1.881196ms | 0 |
+| 15 | 316905 | 1.882306ms | 0 |
+| 16 | 316905 | 1.885307ms | 0 |
+| 17 | 317205 | 1.982676ms | 0 |
+| 18 | 316470 | 1.883277ms | 0 |
+| 19 | 316980 | 1.880937ms | 0 |
+| 20 | 317100 | 1.882417ms | 0 |
+
+Combined existing proof workload: 7,544,105 requests.
+
+Final timing samples:
+
+- projected clearance: 200 x 75 intervals, worst 1.124856ms
+- v9 projected IPC: 200 x 60 intervals x 2 neighbours including FK and transport, worst 3.058862ms
+- `BEST gap=-0.12663795 distance=12 mean_vx=16 launch_vx=16.47518641485087 vz=5.0192 impact=0.7500 horizon=0.75 published_contact_after=0.0000 direction=+1; worst query=704.252µs`
+- `REFERENCE launch=[13.550230535257812, 0.0, 7.0962675899269945] speed=15.295939 angle=27.641090 encounter=1.269231 nominal_ground=1.427860`
+- `ALTERNATIVE positive-step-only minimum_gap=0.361959 hypothetical_sampled_surface_lower_gap=0.380099 worst=478.554µs; no terminal viability or scene acceptance claim`
+
+
+## Fore scene with advisory and expiring permission
+
+This completed scene supersedes the earlier scene blockers above. The long-range
+arc is advisory, in the same sense as the arms' watched-robot advisory. Only
+positive all-neighbour projected clearance grants a short motion portion.
+
+The target is 16.5 m from a ball resting at `(0,0,0.05)` m. The club head
+launches it at `(13.55023,0,7.09627)` m/s: 15.296 m/s at 27.64 degrees,
+with nominal encounter 1.269 s after launch and about 1.43 s to first ground
+contact on the undisturbed arc. The quadratic drag coefficient is
+0.00477056 m⁻¹, residual acceleration cap 0.2 m/s², and position/velocity
+uncertainties 5 mm and 0.05 m/s. The scripted address lasts 2 s;
+the proof's deaf contact occurs at scene time 4.260 s. Drag, residual
+acceleration and passive-contact bounds are unchanged. Seeded lateral residual
+acceleration is at most 0.04 m/s², identical between takes. Ground bounce uses
+vertical restitution 0.45 and horizontal retention 0.8; target contact retains
+0.2 of speed while deflecting backward/down. The fall reaches π/2 at 1.5 rad/s.
+
+Each permission covers 40 ms, refreshed every 20 ms, including a 5 ms dispatch
+hold. The moving part is capped at 0.5 m/s, yielding nominal 0.375 m/s progress
+with repeated dispatch holds. Permission expires on its absolute timeline or
+IPC reconnection. The v9 server uses the shared 128-query budget and 4 ms guard;
+the controller refuses replies at or after 5 ms. Receiver-only contact
+exclusion retains all other bodies and ground, with the original promise
+covering history. The publisher conservatively allows passive contact from
+zero, so these results do not rely on extending a contact-free promise from
+unstamped plant truth.
+
+No viability argument is needed for the containment claim: refusal holds,
+and both hold and permitted motion respect the caps. Holding does not guarantee
+that a moving ball misses. Liveness is demonstrated below, not claimed generally.
+
+The release proof uses actual local IPC v9 transport, six-second takes, 10 ms
+truth sampling, 20 ms publication/control, random 0–20 ms delivery delays and
+1% additional 60 ms delays. All 40 takes pass: zero claim/belief violations,
+600 ball-containment checks per take, all six directed pairs covered in dodge
+and all five listening pairs in deaf. The intentionally unheard pair is absent,
+not a violation. Every dodge responds 10 ms after its first in-flight sample,
+and every deaf take contacts and falls. There are 1,340 projected requests,
+no deadline misses, and a worst release IPC round trip of 0.373 ms.
+
+Mesh miss is physical Golf collision-mesh separation near the encounter; the
+other distance is the conservative geometry-clearance lower bound. Both are
+sampled at 10 ms, not exact continuous-time minima. Negative deaf lower bounds
+are overlapping enclosures; actual mesh contact separately confirms the hit.
+These are complete-scene miss measurements, distinct from the earlier
+idealized 0.362 m minimum permission gap. This scene includes dispatch holds,
+delayed samples, the attached club, tee and target collision meshes. Its
+smallest sampled mesh miss is 0.223816 m; the smallest sampled geometry lower
+bound is 0.202353 m.
+
+| Seed | Take | Mesh miss (m) | Clearance lower bound (m) | Response (ms) | Contact (s) | Fell | Queries | Worst (ms) |
+|---|---|---:|---:|---:|---:|---|---:|---:|
+| 1 | dodge | 0.228501 | 0.207019 | 10 | — | false | 67 | 0.276 |
+| 2 | dodge | 0.245698 | 0.224139 | 10 | — | false | 67 | 0.218 |
+| 3 | dodge | 0.239432 | 0.217912 | 10 | — | false | 67 | 0.242 |
+| 4 | dodge | 0.234758 | 0.213242 | 10 | — | false | 67 | 0.259 |
+| 5 | dodge | 0.250364 | 0.228811 | 10 | — | false | 67 | 0.266 |
+| 6 | dodge | 0.223816 | 0.202353 | 10 | — | false | 67 | 0.259 |
+| 7 | dodge | 0.250388 | 0.228811 | 10 | — | false | 67 | 0.260 |
+| 8 | dodge | 0.234747 | 0.213242 | 10 | — | false | 67 | 0.255 |
+| 9 | dodge | 0.239446 | 0.217912 | 10 | — | false | 67 | 0.258 |
+| 10 | dodge | 0.245678 | 0.224139 | 10 | — | false | 67 | 0.373 |
+| 11 | dodge | 0.228509 | 0.207019 | 10 | — | false | 67 | 0.259 |
+| 12 | dodge | 0.255079 | 0.233485 | 10 | — | false | 67 | 0.261 |
+| 13 | dodge | 0.230063 | 0.208575 | 10 | — | false | 67 | 0.272 |
+| 14 | dodge | 0.244135 | 0.222582 | 10 | — | false | 67 | 0.291 |
+| 15 | dodge | 0.240993 | 0.219468 | 10 | — | false | 67 | 0.257 |
+| 16 | dodge | 0.233195 | 0.211686 | 10 | — | false | 67 | 0.220 |
+| 17 | dodge | 0.251927 | 0.230369 | 10 | — | false | 67 | 0.259 |
+| 18 | dodge | 0.225378 | 0.203909 | 10 | — | false | 67 | 0.261 |
+| 19 | dodge | 0.248825 | 0.227254 | 10 | — | false | 67 | 0.257 |
+| 20 | dodge | 0.236309 | 0.214799 | 10 | — | false | 67 | 0.248 |
+| 1 | deaf | 0.000000 | -0.138598 | — | 4.260 | true | 0 | 0.000 |
+| 2 | deaf | 0.000000 | -0.121323 | — | 4.260 | true | 0 | 0.000 |
+| 3 | deaf | 0.000000 | -0.127605 | — | 4.260 | true | 0 | 0.000 |
+| 4 | deaf | 0.000000 | -0.132316 | — | 4.260 | true | 0 | 0.000 |
+| 5 | deaf | 0.000000 | -0.116612 | — | 4.260 | true | 0 | 0.000 |
+| 6 | deaf | 0.000000 | -0.143309 | — | 4.260 | true | 0 | 0.000 |
+| 7 | deaf | 0.000000 | -0.116612 | — | 4.260 | true | 0 | 0.000 |
+| 8 | deaf | 0.000000 | -0.132316 | — | 4.260 | true | 0 | 0.000 |
+| 9 | deaf | 0.000000 | -0.127605 | — | 4.260 | true | 0 | 0.000 |
+| 10 | deaf | 0.000000 | -0.121323 | — | 4.260 | true | 0 | 0.000 |
+| 11 | deaf | 0.000000 | -0.138598 | — | 4.260 | true | 0 | 0.000 |
+| 12 | deaf | 0.000000 | -0.111901 | — | 4.260 | true | 0 | 0.000 |
+| 13 | deaf | 0.000000 | -0.137028 | — | 4.260 | true | 0 | 0.000 |
+| 14 | deaf | 0.000000 | -0.122894 | — | 4.260 | true | 0 | 0.000 |
+| 15 | deaf | 0.000000 | -0.126035 | — | 4.260 | true | 0 | 0.000 |
+| 16 | deaf | 0.000000 | -0.133887 | — | 4.260 | true | 0 | 0.000 |
+| 17 | deaf | 0.000000 | -0.115042 | — | 4.260 | true | 0 | 0.000 |
+| 18 | deaf | 0.000000 | -0.141739 | — | 4.260 | true | 0 | 0.000 |
+| 19 | deaf | 0.000000 | -0.118183 | — | 4.260 | true | 0 | 0.000 |
+| 20 | deaf | 0.000000 | -0.130746 | — | 4.260 | true | 0 | 0.000 |
+
+Validation ran serially; wall times include command startup/builds.
+Both clippy invocations used `--all-targets -- -D warnings`. The default tests
+passed 227 tests (one ignored); bridge tests passed 305 (two ignored), including
+the complete 40-take golf proof. Viewer unit tests passed all 24 checks.
+
+| Check | Seconds | Result |
+|---|---:|---|
+| fmt | 0.246 | passed |
+| clippy | 0.287 | passed |
+| clippy-bridge | 0.242 | passed |
+| tests | 15.808 | passed |
+| tests-bridge | 61.355 | passed |
+| viewer | 0.703 | passed |
+| viewer-server | 1.066 | passed |
+| live | 36.101 | passed |
+| fore | 20.889 | passed |
+| figure8 | 163.953 | passed |
+| jobs | 726.733 | passed |
+| probe | 2.462 | passed |
+| browser | 225.353 | passed |
+| golf-browser | 73.109 | passed |
+
+The unchanged figure8 proof passed 1,200,860 requests; worst query 1.935202 ms, with zero deadline misses and violations.
+
+The unchanged jobs proof passed 6,343,245 requests; worst query 2.177898 ms, with zero deadline misses and violations.
+
+The complete browser regression passed, including mesh imports, picking, lifecycle,
+controls, captions, corrupt STL, network/kernel fallback, the original live
+layout and both golf takes. A focused rerun after widening the golf camera
+verified that golfer 20 and target 22 are inside the viewport, the club and tee
+are loaded, the ball marker is visible, and the upright/fallen poses render.
+Generated geometry WASM was built from the existing pinned vendor source.
+
+`node scripts/test-fore-live.mjs` also passed both takes using separate host
+daemons and controllers. The final listening target moved 0.457499 m and
+remained upright; the deaf target held its base and fell to 1.570796 rad.
+There were zero invalid states, zero cap/claim violations and zero belief
+violations. The runs performed 80,958 and 80,036 cap checks respectively;
+248 and 111 belief checks were explicitly uncertain, not counted as successes.
+The 5 ms flight substeps and per-sample physical-contact ingestion prevent the
+20 ms publisher from skipping the mesh impact. These are host measurements,
+not a measured QNX scheduling bound. No VM files or paths were inspected.
+
+## Hosted golf recordings (14 December 2026)
+
+The committed two-node QNX takes are selectable at `?recording=fore` (dodge) and
+`?recording=fore-deaf` (deaf). Jobs remains the hosted default. The headers identify
+three robots, `simulated: false`, 20 Hz and `golf_displacement` checks. These are
+recordings of the robot plant on QNX, not footage of physical robots.
+
+All times below are playback seconds: frame time minus the first frame time.
+The dodge starts at stored time 0.000; the deaf take starts at 0.049. The takes
+contain 209 and 204 frames, spanning 10.400 and 10.151 playback seconds respectively.
+Poses are rounded to millimetres and joint angles to three decimal places.
+
+| Observation | Dodge | Deaf |
+| --- | --- | --- |
+| First airborne ball frame (strike evidence) | 3.551 s, following the tee frame at 3.500 s | 3.500 s, following the tee frame at 3.451 s |
+| First target sidestep | 3.600 s, y = 0.023 m; 49 ms after first airborne frame | None; y stays 0 |
+| Target displacement at first ball frame beyond x = 16.5 m | 0.458 m at 4.800 s | Ball rebounds before crossing |
+| Closest sampled ball surface to target collision mesh | 0.247763938 m at 4.800 s | 0.003811341 m at 4.751 s |
+| Contact evidence | No fall or backward rebound | Fall first becomes 0.030 rad at 4.751 s; backward ball motion appears at 4.800 s |
+| Fully fallen | Never; fall remains 0 | 1.571 rad at 5.800 s |
+| Final cumulative claim checks / cap passes | 58,298 / 58,298 | 56,754 / 56,754 |
+| Claim checks added between first and last retained frames | 53,794 | 52,170 |
+| Final belief passes / uncertain | 58,056 / 242 | 56,641 / 113 |
+| Claim violations / belief violations | 0 / 0 | 0 / 0 |
+| Worst reported claim margin | 12.198487411491211 mm | 6.351134863121222 mm |
+
+Every retained frame has zero violations, belief violations, unchecked samples,
+invalid samples and dropped samples; both final cap-uncertain counts are zero.
+The closing captions quote the real final cumulative counters, as the jobs caption
+does. Trimming did not reset counters: the first retained frames already contain
+4,504 and 4,584 checks. Thus the closing totals include checks before the trim.
+The worst margins are the recorded claim margins, not physical miss distances.
+
+The dodge target has a bounded ball neighbor when it starts moving. The deaf target
+never has the ball in its neighbor list: it still hears the golfer. The ball's IMU
+state and trajectory cone explain the difference; the claim is about containment
+in listeners' beliefs, so the deaf collision does not itself violate that claim.
+The controller uses clearance-permitted 40 ms motion portions (`src/fore_scene.rs`
+and the projected-clearance path in `src/bin/fore_robot.rs`). The 20 Hz recording
+shows the resulting motion and views, but does not contain individual permission
+replies and cannot independently audit every 40 ms decision. Likewise, the 49 ms
+sample-to-sample response is not an exact sensor-to-controller latency.
+
+Mesh gaps are reproducible without simulation or QNX access:
+
+```sh
+cargo run --features bridge --example recording_golf_gap -- \
+  viewer/recordings/fore.jsonl.gz viewer/recordings/fore-deaf.jsonl.gz
+```
+
+This reconstructs each retained ball and target pose against the same collision
+meshes used by the plant's narrow-phase contact test. It clamps the rounded final
+fall angle from 1.571 to its actual π/2 joint limit. The minimum is over recorded
+frames only; it is not a continuous minimum. In particular, the deaf contact falls
+between samples: the first falling frame already has a small positive mesh gap.
+The rebound and growing fall joint establish impact without inventing a zero-gap
+sample. The dodge's 0.458 m sidestep is distinct from its 0.248 m sampled mesh miss.
+
+`fore-recording-captions.mjs` and `fore-deaf-recording-captions.mjs` share event
+assertions for address/backswing, strike, reception, immediate dodge, passing,
+contact/rebound, fall, caption order and all frame violations. Mutation checks used
+temporary copies: delaying caption 2 by 0.5 s in each take, removing each strike,
+injecting a belief violation in each take, removing the dodge, and removing the
+deaf fall. All eight invocations failed with exit 1; originals remained unchanged.
+
+Validation: all 27 viewer test entries passed, `cargo fmt --all -- --check` and
+`cargo clippy --all-targets --features bridge -- -D warnings` passed. No jobs or
+figure-eight proofs were rerun. The browser test loads both committed takes through
+their public query selectors, checks local meshes, default framing, captions,
+dodge/fall and console errors. The key screenshots use the default elevated side camera in ground truth: `docs/images/golf/fore-key.png` at 4.800 s and
+`docs/images/golf/fore-deaf-key.png` at 5.200 s (rebound and falling target).
+
+The first browser run exposed slider rounding of 4.751 s to 4.750 s; the impact
+capture now uses 4.800 s. A later end-pose check exposed the rounded 1.571 rad fall
+exceeding the renderer joint limit. `poseInputs` now absorbs only the half-milliradian
+rounding interval above π/2 for `fall`; larger invalid angles still reach kernel
+validation. A unit regression and the browser's final-pose mesh assertion cover it.
+Both key images were opened and inspected; the dodge image is in the README.
+
+Camera follow-up: both golf selectors default to solid meshes in ground truth, so
+all three robots remain visible even when the deaf target hears no ball. The
+side camera shows the flight from left to right, and Reset view restores it.
+Golf fog starts beyond the scene. A yellow marker and the last two seconds of
+recorded ball positions make the small ball and its arc readable; this trail is
+observed ground truth, not a predicted cone, and reconstructs on seeking or looping.
+Jobs keeps its existing camera and overlay default. Browser checks cover all three
+robots at the key moment, left-to-right separation, reset, and trail framing at
+backswing/apex and after a backward seek. All 27 viewer tests and both recorded-take
+browser cases passed again; no Rust changed, so fmt/clippy were not repeated.
+Unreferenced `fore.png` and `fore-deaf.png` captures were removed.

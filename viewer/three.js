@@ -17,6 +17,7 @@ export const {
   InstancedBufferAttribute,
   InstancedMesh,
   LessEqualDepth,
+  Line,
   LineBasicMaterial,
   LineLoop,
   Matrix4,

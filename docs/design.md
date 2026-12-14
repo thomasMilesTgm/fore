@@ -295,7 +295,7 @@ This argument depends on all of the following, in addition to the cone and clock
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
   neighbour. Once established, ordinary clearance and explicit departures apply. The local query
-  protocol is version 8 (456-byte request, 64-byte reply); the reply includes readiness and the
+  protocol is version 9 (14,504-byte request, 64-byte reply); the reply includes readiness and the
   checked sample's sequence and time.
   The controller needs both readiness and clearance for its prospective plan to move. Ten seconds
   without readiness reports startup failure on the status line and keeps holding; it never treats
@@ -450,7 +450,8 @@ no timing promise there, and a ticker's priority is ignored.
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
-  Both joint arrays have 48 fixed slots. IPC version 8 uses a 456-byte native request.
+  Both joint arrays have 48 fixed slots. IPC version 9 adds bounded projected waypoints
+  after the original 456 request bytes.
   The final native u64 `watch` is zero for the authoritative all-neighbour query, or robot id
   plus one for an advisory query restricted to that neighbour. All preceding offsets are
   unchanged, including the QNX message kind at offset zero. Unknown versions are refused.
@@ -1496,3 +1497,441 @@ tests and the jobs browser regression with capsule fallback and no browser
 exceptions. Existing ignored tests remain ignored. That host verification did not
 include a QNX run; the subsequent [hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
 captures the deadline-bounded code on two QNX nodes.
+
+## Ballistic cones (round 1)
+
+The claim remains **"a robot is always inside the space its neighbors think it could be in"**.
+Arms and walkers retain their existing speed-cap geometry and identities. `Model::GolfBall`
+selects a second motion model. `ballistic::shape()` builds a golf_simulation robot from the
+embedded sphere URDF: diameter 42.67 mm, no joints, world position supplied in three dimensions.
+There is no golfer, swing, dodge policy or golf scene in this round.
+
+For a sample `(p0,v0)`, the current model solves `p'=v`,
+`v'=g-k ||v|| v` with a known quadratic drag coefficient. Truth may additionally
+have residual acceleration of norm at most `a_max`. The centre is computed by
+bounded numerical integration, with its error added to the radius. The original
+vacuum model is superseded; see the drag proof below.
+
+The model constants are deterministic simulation assumptions: position error
+5 mm, velocity error 0.05 m/s, residual acceleration 0.2 m/s², gravity
+`(0,0,-9.80665)` m/s², radius 21.335 mm and fallback speed 40 m/s.
+The current identity is SHA-256 over `fore-ballistic-v3-drag\0`, the legacy
+geometry digest, pinned simulation revision, then the little-endian f64 values
+radius, sigma_p, sigma_v, a_max, gravity x/y/z, fallback speed, drag coefficient
+and integration step. Only the embedded sphere geometry and exact sizes/limits
+may use this model. Its wire model tag remains 2 and STATE version remains 3;
+the changed digest rejects old model semantics.
+
+### Age uncertainty and contacts
+
+An upper age bound is insufficient to place a moving sphere at one exact age: it might already
+have passed the true ball. `Sample::sphere(lo,hi)` encloses all ages in the interval. During
+free flight it uses the nominal centre at the midpoint and adds
+`(||v0|| + ||g||*hi)*(hi-lo)/2` to the error radius at `hi`. This bounds nominal centre travel
+by integrating its speed. Ordinary receiver clearance and the bridge belief check use `[0,age]`.
+Projection uses `[future_lo, age + future_hi]`, with clock drift included. Thus the bound follows
+flight without mistaking an age upper bound for an exact age. Numeric operations include outward
+rounding allowances; non-finite bounds refuse the query.
+
+An impulse/contact violates the bounded-acceleration premise. Every ball sample therefore also
+publishes `free_until`, a guaranteed contact-free duration measured from that sample, and a
+`contact` flag. Zero duration or a contact sample selects fallback. If **any** age in the queried
+interval exceeds that duration, use a sphere at the old sampled position of radius
+`r_body + sigma_p + 40 m/s * hi`. The simulator must enforce this global centre speed cap,
+including after impulses, and cannot teleport the ball. At a bounce/hit publish a new sample
+with `contact=true`, then a newer free-flight estimate when valid. Ordinary STATE sequences
+reject delayed/duplicate packets; no separate contact sequence is needed.
+
+Crucially, publishing a contact flag alone cannot repair an old, already delivered flight promise:
+the contact packet can be lost. Round 2 must certify `free_until` no later than the earliest
+possible contact (or publish zero when it cannot). Receivers expire the promise independently of
+packet delivery and retain the fallback indefinitely during silence. An unexpected earlier
+contact is a model violation, explicitly detected by the bridge when truth reports it. This
+contract is a simulation assumption, not a guarantee that arbitrary real-world impacts can be
+predicted. No finite narrow ballistic tube can contain an arbitrary unannounced impulse.
+
+The bridge reconstructs the ball's three-dimensional state through the same `positioned_state`
+path as ingestion. Its cap check compares the true centre to the held model's sphere at elapsed
+sample time, with a clock-rate uncertainty band; its belief check uses the receiver's interval
+sphere. Speed-cap checks are unchanged. Tests inject extra lateral acceleration and verify that
+the World records a cap violation, rather than treating a failed check as missing geometry.
+
+### Forward-projected controller API
+
+Round 2 can use the in-process API `Snapshot::projected_clearance(own_robot, poses, work)`.
+Prepare `TimedPose { offset_ns, geometry: &OwnedState }` entries with `Shape::positioned`:
+first offset zero, strictly increasing times, last at most 1.5 s, at least two and at most
+129 poses. The authoritative snapshot must come from the neighbour table at the start of the
+plan; readiness/expected-peer checks still apply. `Sample::state(&ball_shape, cell)` creates
+ball STATEs; use `Shape::positioned_state` or the ordinary ingest worker to reconstruct them.
+`fored` now registers the embedded ball alongside the arm and humanoid.
+
+The controller must execute linear interpolation of the supplied base x/y/yaw and joints
+between consecutive poses. Golf's `speed_bounds_with`, with each corridor delta as a rate,
+bounds all enclosure-point travel over the whole segment, including simultaneous base and joint
+motion. At each segment's start, compute clearance to the neighbour's cone covering that whole
+future age interval, then subtract the entire own-point travel bound. A positive lower gap
+certifies separation everywhere in the segment by the distance function's Lipschitz property.
+This conservative whole-segment certificate avoids an unjustified dense-sampling heuristic.
+Smaller segments can improve the answer; the query never silently resamples or retries.
+For speed-cap neighbours the existing golf gap computation simply uses the larger future age.
+Ball neighbours use the flight interval sphere. Every held neighbour participates.
+
+`ProjectedWork` reports query count, exhaustion and wall time. The request shares a limit of
+128 geometry queries across **all** segments and neighbours. Invalid paths, model mismatches,
+missing geometry, unbounded clocks, unlisted publishers, non-finite arithmetic and exhausted
+work return `Answer::Untrusted`; no positive permission survives partial work. A 4 ms wall-time
+guard is checked before geometry work and before returning the answer, reserving 1 ms of the
+existing 5 ms host deadline. An individual geometry operation is not preemptible; the external
+controller must still enforce its deadline. `Measured.gap_m > 0` means the certified tube is
+separated; a nonpositive result does not assert a physical collision. `NoNeighbours` is still
+only absence of heard neighbours, not discovery readiness.
+
+The two-process IPC now exposes projection in version 9. `Request::project` installs
+one candidate with 2–65 `local::Waypoint` entries; `Client::query` uses the same native
+QNX message path or host Unix socket as ordinary clearance. The daemon applies its
+ordinary expected-peer readiness checks, reconstructs geometry outside the neighbour
+lock, and calls the same projection implementation. Geometry reconstruction shares
+the 4 ms deadline with the bounded queries. See `docs/wire.md` for exact fields.
+The path uses absolute `sampled_ns + offset_ns` timestamps. Its first segment is a
+hold at the sampled pose; the daemon trims only elapsed hold time when anchoring to
+its snapshot. Expired holds fail closed. The controller must reject a late reply
+and enforce its own gait and joint limits; a projected answer never bypasses them.
+
+A ball publisher can use `fored --model golf-ball` with the usual id, cell, fleet and socket
+options; omit `--urdf` for its embedded model. The existing `fore-robot` script runner explicitly
+refuses this family: the round-2 ball controller must publish `Sample::state` on the bus with
+position and velocity sampled together. It cannot reuse an arm/walker motion script.
+
+Projection certifies clearance, not actuator feasibility: each controller still enforces its
+own model's rate caps. Waypoint offsets refer to `Snapshot::at_ns`, not to reply receipt.
+Include an initial hold covering computation/dispatch latency, follow the certified absolute
+timetable and reject an answer received too late; shifting the whole plan later needs a new
+query. The in-process API timing excludes waypoint reconstruction and IPC transport; the
+v9 IPC timing test includes both.
+
+## Fore scene: original contact horizon prerequisite
+
+The scene is not implemented yet. Local projection is available through v9 IPC, but
+using the round-1 contact model unchanged presents a certification problem that must
+be resolved before claiming a successful dodge.
+
+A concrete probe uses a ball at `(0,0,0.05)` m with velocity `(13,0,7)` m/s:
+14.765 m/s at 28.301 degrees. A stationary target at x=16.5 m meets the nominal
+trajectory at 1.269 s, z=1.036 m; nominal ground contact is at about 1.435 s.
+The probe expires the guaranteed flight interval at 1.2 s, before the possible
+encounter, and checks 1.5 s trajectories for staying and stepping left/right at
+0.5 m/s. It includes a 25 ms initial hold. All three are refused by the unchanged
+projection implementation. This probe is a regression for conservative refusal,
+not the requested 20-seed scene acceptance proof.
+
+At horizon expiry the round-1 fallback sphere has radius
+`0.021335 + 0.005 + 40*1.5 = 60.026335 m`, centred on the sampled ball position.
+The target can travel at most 0.75 m over that horizon. No such sidestep at the
+requested 12–18 m separation escapes that sphere. This is not a geometry budget
+failure and cannot be fixed by increasing sample density. A contact flag arriving
+later does not repair a previously issued flight promise or certify this horizon.
+Ground contact creates the same issue when it enters the moving horizon.
+
+The passive-contact extension below now supplies a separately hash-bound reachable
+set and proof. It retains the 40 m/s fallback for unknown contacts. The current
+parameter sweep still refuses every tested escape; see `docs/measurements.md`.
+Do not extend `free_until` past possible contact just to obtain a clear result,
+reduce `a_max`, or treat refusal as permission to move.
+
+### Passive post-contact extension and precision repair
+
+The passive extension originally bound `fore-ballistic-v2-passive\0`; the current
+drag identity supersedes it. Existing nonnegative
+`free_until` samples keep their old meaning, including unknown-contact expiry and
+contact-flag fallback. `Sample::with_passive_contacts_after(c)` encodes a stronger
+contract as negative `free_until` (including IEEE negative zero): contact-free
+through `c = abs(free_until)`, then only world-frame non-energy-increasing impacts.
+The wire layout stays v3; the changed model digest prevents an old receiver from
+accepting the new semantics. Receivers must not normalize the duration's sign.
+
+This contract is stronger than a contacting robot obeying its own cone. A wall
+moving toward a stationary ball at speed `u` can launch it at `2u` in an elastic
+impact, even if the wall obeys its speed cap. Powered bodies, unknown external
+contacts, and the club strike therefore require the existing fallback **before**
+they can happen, until a fresh post-strike sample is received. Here passivity means nonincreasing **centre speed**, not merely conservation of
+total translational-plus-rotational energy. The simulated ball is treated as a
+point mass for this contract: spin cannot transfer stored rotational energy into
+translation at impact. Ground restitution must be at most one, with no active
+energy injection. A resting
+observation uses `Sample::resting`: zero velocity and contact/fallback set. It is
+reported by `is_resting()` and does not promise that a future strike cannot occur.
+
+Let `s = ||v0|| + sigma_v` and `G = ||g|| + a_max`. Integration between contacts,
+combined with nonincreasing speed at every passive impulse, proves
+`||v(t)|| <= V(t) = s + G*t`, including arbitrarily many passive impacts. A speed
+bound **at impact alone** cannot bound later travel under gravity: acceleration
+continues after contact. We integrate `V` over that travel instead.
+
+At the earliest possible contact time `c`, the original ballistic sphere contains
+the true body. For any later time `t`, its centre travels at most
+`D(c,t) = s*(t-c) + G*(t-c)*(t+c)/2`. Thus that sphere grown by `D` encloses all
+later trajectories. This includes the union over every possible first-contact
+time: motion before that first contact also obeys `V`, and every subsequent impact
+preserves it. It needs no sampling of contact time or bound on contact count.
+For an age interval crossing `c`, first enclose ballistic ages `[min(lo,c),c]`,
+then grow by `D(c,hi)`. For intervals wholly after `c`, the centre is fixed and
+the radius is monotone. The ordinary free-flight formula remains before `c`.
+The 64-operation floating-point guard includes input position, velocity travel,
+gravity travel and the grown radius, not merely the final cancelled coordinates.
+Nonfinite arithmetic refuses certification.
+
+The bridge uses the same post-contact sphere for containment and additionally
+checks observed velocity against `V(hi)`. This catches a large energy-adding
+impulse immediately, even before a displacement becomes visible. This is a
+necessary contract check, not a measurement of every individual impact: a small
+energy gain within accumulated acceleration slack may not be distinguishable
+from allowed acceleration using two samples. Clock bands that cross the contact
+boundary remain uncertain on the lower cap bound, never an asserted pass.
+Twenty deterministic bounce seeds exercise contact containment at exact and
+uncertain ages; a separate test injects an energy-adding contact.
+
+Projected clearance now constructs the bounded ball at its predicted centre and
+calls Golf's certified `RobotState::clearance`, growing its nominal collision
+sphere by the reachability uncertainty. This retains Golf's accumulated placement
+and kinematic error allowance, including large intermediate translations that
+cancel in final coordinates. The copied `tests/review_precision.rs` regression
+uses fixed translations `+1e16,+0.1,-1e16`; it now refuses separation. No allowance
+based only on final coordinates can fix that case. The former duplicate local
+segment-distance and rounding calculation has been removed. The shared named
+`PROJECTED_HORIZON_NS` documents the 1.5 s controller/IPC work limit.
+
+
+### Drag, receiver-only contact exclusion, and the retreat limit
+
+The December 14 follow-up accepts changes 1 and 3, rejects change 2 as stated,
+and does not extend the retreat permission to overlapping projected cones.
+These were core model changes and feasibility measurements at that stage. The
+subsequent short-portion scene and acceptance proof are described below.
+
+**Receiver-only first-contact induction.** Suppose the receiver follows its
+queried continuous plan, and consider the first time that ball touches it.
+Before that time, excluding receiver contact changes no possible ball dynamics.
+Ground and all other bodies still constrain the contact-free duration. If every
+receiver pose is separated from this conditional reachable envelope, a first
+contact would both belong to and be outside that envelope, a contradiction.
+This also works after a ground contact when the post-contact envelope covers
+all allowed dynamics except contact with the receiver. It does not establish
+unconditional containment for observers, the bridge, or a different plan.
+
+`Snapshot::projected_clearance_above_ground` implements this scoped query for
+a known ground-only environment. Its caller must establish complete membership
+and that the horizontal plane is the only unlisted obstacle. It is not enabled
+by default in the daemon: an IPC client cannot assert the environment contract.
+The helper checks the contact-free ball against ground interval enclosures and
+all OTHER robots' cap-grown geometry, with 32 bounded subdivisions. Other ball
+models prevent extension. It excludes only the named receiver, only inside this
+query, and never modifies the original snapshot, wire state, ordinary query or
+bridge claim check. Unknown/contact samples retain fallback. The original
+published contact-free promise must cover the entire age up to the start of
+the plan: checking future poses cannot exclude an earlier receiver contact.
+Shared geometry work stays at 128 queries and the 4 ms guard includes contact
+analysis. Failure, unknown geometry/ages, missing membership or exhaustion is
+fail-closed. Negative answers carry zero retreat gain. A positive answer is a
+conditional separation proof for that whole plan, not a replacement belief.
+
+**Moving impacts: rejected one-time allowance.** One elastic impact against a
+body moving no faster than `u` increases centre speed by at most `2u`. Two
+impacts can increase it by `4u`. For example, start at +10 m/s, reflect from a
+wall moving at -0.5 m/s to -11 m/s, then from a wall moving at +0.5 m/s to
++12 m/s. Put the walls close enough for both impacts within 2 ms. The proposed
+bound is only `10 + (9.80665+0.2)*0.002 + 1 = 11.020014 m/s`.
+Both walls respect their cap; no spin transfer is needed. Arbitrarily many
+impacts defeat a single `2u_max` allowance. A sound replacement needs a certified
+contact count `N(t)` and `2 sum(u_i)`, or fallback at the first possible moving
+contact. Taking a maximum over link caps alone supplies neither contact count
+nor total injected energy. The implementation retains the stronger passive
+contract (nonincreasing world-frame centre speed at every impact), and retains
+fallback for powered/unknown impacts, including the club strike until a fresh
+post-strike sample. No moving-body broadening was silently adopted. Spin to
+translation remains excluded from the passive contract.
+
+**Known drag and bounded integration.** The acceleration model uses
+`k = rho Cd A / (2m) = 1.225 * 0.25 * 1.43e-3 / (2 * 0.0459)`, approximately
+0.00477056 per metre. At 14 m/s its drag acceleration is about 0.935 m/s².
+The equation is the [NASA drag equation](https://www.nasa.gov/aeronautics/aeronautics-stem/bga/drag-equation/).
+Mass, Cd and area are the supplied scene assumptions; density 1.225 kg/m³ is
+our still-air model assumption. The residual 0.2 m/s² is the requested simulated
+bound on coefficient error, wind and spin together, not a published measurement
+or universal real-ball bound. [NASA's sphere discussion](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/drag-of-a-sphere/)
+explains that Cd varies with Reynolds number; a real ball requires calibration.
+For example, at 14 m/s a 0.2 m/s² coefficient-error budget alone allows about
+21% error, leaving no remaining wind/spin budget at that extreme.
+
+The map `v -> ||v||v` is monotone. For true and nominal velocities, drag therefore
+contributes a nonpositive term to the derivative of their squared difference.
+Consequently `||dv(t)|| <= sigma_v + a_max*t`, and integrating again gives
+`||dp(t)|| <= sigma_p + sigma_v*t + a_max*t²/2`. This retains the familiar
+uncertainty radius about the DRAG trajectory; it does not treat drag as residual.
+Nominal speed is at most `||v0||+||g||t`, since drag dissipates energy. This also
+justifies the existing age-interval travel allowance and passive speed envelope.
+
+The production integrator uses explicit midpoint steps no larger than 10 ms,
+with at most 4096 steps; larger/unrepresentable requests fail closed. Over a
+requested integration let `S=||v0||+||g||t+1`, `L=2kS`, `F=||g||+kS²`, and
+`H=6k`. Exact global and local solution velocities, and every numeric midpoint/node, must lie inside
+this speed ball, or integration refuses. The drag Jacobian norm is bounded by
+L and its derivative is Lipschitz with bound H, including through zero velocity.
+The velocity local error is bounded by
+`K h³`, where `K=7HF²/24 + L²F/6`; the position local error is at most
+`LFh³/6`. This follows by Taylor remainder for the exact solution and the
+midpoint evaluation, not by comparison with a finer grid.
+
+Accumulate upper errors by
+`ep_next = ep + h(1+Lh/2)ev + LFh³/6 + rounding` and
+`ev_next = (1+Lh+L²h²/2)ev + Kh³ + rounding`.
+Each step adds a 128-epsilon scale allowance covering the bounded arithmetic,
+input-coordinate cancellation and bound computation; error sums round outward.
+The final sphere adds ep separately from estimator/residual uncertainty. No
+integration error consumes a_max. The bridge's lower cap bound removes twice
+the initial numeric centre error before applying the nominal travel bound,
+because changing step counts need not give continuous numerical centres.
+The ordinary upper cap and belief checks use the full error-enlarged sphere.
+
+Independent fine-step RK4 tests exercise random bounded residuals and estimator
+errors, exact and uncertain ages, numerical error containment, 20 bounce seeds,
+and 20 bridge truth seeds. Truth uses the same drag law with 0.1 m/s² lateral
+residual; injecting 1 m/s² is detected by the bridge cap check. This does not
+claim to detect every instantaneous exceedance hidden within estimator slack.
+There is still no full golf scene simulator; the old vacuum-only physics fixture
+was replaced with this explicit drag truth fixture rather than mislabelling its
+missing drag as a valid 0.2 m/s² residual.
+
+**Projected retreats: positive floors remain mandatory.** For a FIXED snapshot,
+taking a minimum over future time preserves a common Lipschitz displacement
+bound. Thus a continuous corridor proof can transfer to projected cones when
+its starting clearance floor is positive, it uses the same time-indexed cones,
+and it covers the entire executed path and timing. A strict increase in a
+negative minimum (for example -0.20 m to -0.10 m) proves no separation. The
+existing retreat rule explicitly refuses nonpositive starting gaps; it cannot
+bootstrap this dodge from an overlapping projected envelope. Recomputing from
+fresh samples also does not prove that every realisation's next envelope is a
+subset of the previous one. Fresh packets can fail to arrive or change the
+estimate within its allowed errors. No negative-gap motion permission was added.
+
+The probe separately shows positive certificates for successive 40 ms portions
+of an ideal, already specified sidestep, refreshed every 20 ms. That is the
+smallest demonstrated policy change: require positive clearance for the actual
+execution/dispatch interval, and use the long-horizon comparison only to choose
+a direction. It requires its own control/expiry and viability argument; it is
+not the requested long-horizon retreat proof and is not wired into the controller.
+A stronger long-horizon solution could instead use a certified ground-specific
+post-bounce reachable set or a verified finite contact count. Neither can be
+replaced by the invalid single moving-impact increment.
+
+
+## Fore golf scene
+
+`fore` places golfer 20, ball 21 and target 22 in a 40 × 8 m cell 0. `fore-deaf` deliberately
+omits ball 21 from target 22's daemon view. The bridge checks every listening
+pair; an unheard pair is absent, not a violation or a fabricated successful check.
+The proof explicitly requires all six directed pairs for the dodge and the five
+listening pairs for the control take.
+
+The golfer is a variant of the pinned RPO model. Golf imports its shaft (radius
+6 mm, length 763.626 mm), grip (radius 14 mm, length 200 mm) and 120 × 60 × 40 mm
+head as collision solids on a fixed hand link. A two-second address pause lets
+the viewer load before the swing. The variant's mesh digests, XML,
+geometry sizes and caps participate in its identity. The club contributes to
+published geometry, discovery reach and link-speed cones. The swing moves the
+left shoulder pitch from 0.2 to 0.6 rad over 0.5 s, then toward −0.6 rad at
+1.2 rad/s. Its contact test uses Golf collision geometry plus a club-head-only
+check; a nearby shaft or body cannot launch the ball. On the distributed plant,
+the golfer holds its starting posture until both other plants have published
+and its daemon reports fleet readiness. It then runs the intentional strike
+script; this is not a collision-avoiding golfer.
+
+The initial powered launch is prescribed by this kinematic demonstration, not
+computed from a calibrated club/ball restitution model.
+
+The tee is `(0,0,0.05)` m, target base `(16.5,0,π)`, launch velocity
+`(13.55023,0,7.09627)` m/s (15.296 m/s at 27.64°). The nominal drag encounter
+is about 1.269 s after launch. The bridge plant strikes after the address and downswing; a deaf target
+contacts near the nominal encounter. Ground restitution is 0.45 vertically and 0.8 horizontally.
+Target contact deflects the ball backward/down with 0.2 of each speed component.
+Every modeled impact after the initial powered strike is non-energy-adding;
+spin-to-translation remains excluded. The residual lateral acceleration in the
+seeded truth is at most 0.04 m/s² and identical between takes for each seed, inside the unchanged 0.2 m/s² residual budget.
+The 28.665 mm tee support is included as a fixed part of the golfer assembly,
+so its geometry and conservative motion cone are listed too. The ground plane
+is the only unlisted obstacle.
+
+**Advisory chooses; clearance gates.** From the first received in-flight sample,
+the target evaluates the conditional free-flight arc at its encounter plane and
+chooses the side away from it, with a deterministic tie-break. It recomputes the
+choice from the latest received sample every control step. This is advisory in
+exactly the arms' watched-robot sense: it selects a desired motion, never grants
+motion, never narrows a published belief and never changes the bridge checker.
+The optional faint arc in target 22's viewer uses the sample that this target
+actually holds. It is explicitly conditional advice, not a safe corridor.
+
+The ordinary all-neighbour IPC gate accepts a timed sidestep portion instead of
+a timeless endpoint. Each 40 ms portion contains a 5 ms dispatch hold followed
+by at most 0.5 m/s lateral translation, with fixed joint posture and heading.
+Replanning every 20 ms gives nominal progress of 7.5 mm per refresh, or
+0.375 m/s including dispatch holds. Both neighbours must be ready. The request
+uses v9 waypoints; its first two poses are identical. Every continuous segment
+is checked at the neighbours' future age bounds, sharing the existing 128-query
+budget and 4 ms server guard. A ready, finite, strictly positive lower gap,
+returned before the 5 ms dispatch cutoff, permits only that absolute timeline.
+Missing state, unknown age, nonpositive gap, budget exhaustion, a late reply or
+an IPC error holds position. A late wake past 40 ms does not jump to the missed
+endpoint. Reconnection invalidates the stored certificate. Tests cover those
+acceptance and expiry rules; the proof uses the actual local client/server
+transport, not a mocked reply.
+
+The `fore` daemon enables receiver-only contact exclusion under the trusted
+scene environment contract. It is never selected by an IPC request bit. All
+other bodies and ground remain in the calculation, and the original promise
+must still cover history up to the query. The current IMU publisher deliberately
+promises passive contacts from time zero after each free-flight sample: it does
+not infer a contact-free interval from unstamped plant observations. Thus an
+aged sample usually retains its ordinary passive envelope even in the scoped
+query. This stricter case passes the full proof. No full-horizon clearance or
+negative-gap retreat is used to authorise a portion.
+
+No viability argument is needed for the cap-and-age safety claim. If the next
+portion is refused, the controller holds; it need not prove that a later escape
+will exist. Both a rate-limited sidestep and a hold respect the advertised caps,
+so the containment claim remains conditional only on the model contracts and
+age bounds. This does **not** assert that holding prevents a moving ball from
+hitting a stationary robot. Dodge success is a separate liveness observation,
+shown over the proof's seeds and randomized delays, not guaranteed in general.
+In particular the full rolling horizon still crosses possible ground contact
+and can refuse motion even when a short portion is clear.
+
+A hit is confirmed on Golf's placed collision meshes, including the case where
+the ball lies inside a closed link. An overlapping clearance enclosure alone
+does not trigger it. A hit drives the target's explicit fall joint at 1.5 rad/s about its feet until
+π/2, about 1.047 s later. This joint is included in the target variant's caps,
+truth, published samples, identity and viewer FK; the fall is not a visual-only
+rotation. The ball publishes contact fallback on impact. The target's physical
+contact sensor can trigger a fall in the deaf take, but cannot supply advisory
+or motion permission. The distributed stand-in plant uses truth datagrams only
+for physical contact, and cell samples only for the listening target's advice.
+Its flight integration uses at most 5 ms substeps inside each 20 ms publication
+interval to detect narrow mesh contacts. It publishes the confirmed impact
+position before integrating the deflection, and the target inspects every
+received physical sample even when several arrive in one batch.
+The simulator and the distributed plant both publish the conservative passive
+promise above. Host proof timing does not establish a QNX scheduling bound.
+
+`examples/fore_proof.rs` runs 20 seeds per take and is an ordinary bridge-feature
+cargo test. Delivery delays are 0–20 ms with occasional extra 60 ms packets;
+older packets cannot replace newer held states. It requires a strike, response
+within 100 ms of the first in-flight sample, no dodge contact, all listening
+pairs covered, zero claim/belief violations, ball containment at every 10 ms
+truth sample, and every IPC round trip within 5 ms. The deaf take must contact
+and finish falling. Reported misses include both physical mesh separation in the encounter window
+and the conservative geometry-clearance lower bound, at 10 ms resolution.
+Neither is an exact continuous-time minimum.
+
+After building the bridge-feature binaries, `node scripts/test-fore-live.mjs`
+runs both takes with three separate daemons and three separate controllers,
+checking the live bridge for the dodge, fall and zero claim/belief violations.
+Its logs are kept under `target/fore-live-*`.
