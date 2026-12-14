@@ -13,6 +13,9 @@ use std::time::Duration;
 use anyhow::Context;
 use fore::cli;
 use fore::cli::Args;
+use fore::controller::Answered;
+use fore::controller::Publisher;
+use fore::controller::Twin;
 use fore::joints::Tree;
 use fore::local;
 use fore::local::Answer;
@@ -45,9 +48,6 @@ fore-robot --id <n> --model rebot-arm|rpo|golfer|golf-ball|target --cell <n> --b
            [--quiet]                no status line each second
 ";
 
-/// How long the controller waits for the daemon's answer before it holds position.
-const QUERY_TIMEOUT: Duration = local::QUERY_TIMEOUT;
-const RECONNECT_PERIOD: Duration = Duration::from_secs(1);
 const STATUS_PERIOD: Duration = Duration::from_secs(1);
 const NS_PER_US: f64 = 1_000.;
 
@@ -111,56 +111,6 @@ impl Startup {
     fn update(&mut self, ready: bool) -> bool {
         self.released |= ready;
         self.released
-    }
-}
-
-/// The controller's connection to the twin daemon, kept or retried.
-struct Twin {
-    name: String,
-    client: Option<local::Client>,
-    /// When to next try to connect, on [`time::now_ns`]'s clock.
-    retry_at_ns: u64,
-}
-
-/// What one answered query told the controller.
-struct Answered {
-    answer: Answer,
-    ready: bool,
-    server_priority: Priority,
-    round_trip_ns: u64,
-}
-
-impl Twin {
-    /// The daemon's answer, or `None` while there is no connection to it. Without an answer,
-    /// nothing is checking the path.
-    fn ask(
-        &mut self,
-        now_ns: u64,
-        request: local::Request,
-        quiet: bool,
-    ) -> Option<Result<Answered, LocalError>> {
-        if self.client.is_none() && now_ns >= self.retry_at_ns {
-            self.retry_at_ns = now_ns.saturating_add(duration_ns(RECONNECT_PERIOD));
-            match local::Client::connect(&self.name, QUERY_TIMEOUT) {
-                Ok(client) => self.client = Some(client),
-                Err(error) if !quiet => log(format_args!("holding position: {error}")),
-                Err(_) => {}
-            }
-        }
-        let client = self.client.as_mut()?;
-        let asked_ns = time::now_ns();
-        let reply = client.query(request);
-        let round_trip_ns = time::now_ns() - asked_ns;
-        // A daemon that has gone needs a new connection; one too slow this time keeps it.
-        if let Err(LocalError::NotRunning { .. }) = reply {
-            self.client = None;
-        }
-        Some(reply.map(|reply| Answered {
-            answer: reply.answer,
-            ready: reply.ready,
-            server_priority: reply.server_priority,
-            round_trip_ns,
-        }))
     }
 }
 
@@ -320,7 +270,7 @@ fn main() -> anyhow::Result<()> {
         None
     };
     let mut cargo_bytes = [0u8; wire::MAX_DATAGRAM];
-    let socket = net::sender(interface)?;
+    let mut publisher = Publisher::new(interface, bus_port)?;
     let bus = SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port);
     let truth = SocketAddrV4::new(net::TRUTH_GROUP, net::TRUTH_PORT);
     eprintln!(
@@ -338,11 +288,7 @@ fn main() -> anyhow::Result<()> {
     );
 
     cli::set_priority(PROGRAM, Priority::CONTROL)?;
-    let mut twin = Twin {
-        name,
-        client: None,
-        retry_at_ns: 0,
-    };
+    let mut twin = Twin::new(name);
     let mut ticker = Ticker::new(motion::CONTROL_PERIOD, Priority::CONTROL)?;
     let mut status = Status::new();
     let mut status_due_ns = time::now_ns().saturating_add(duration_ns(STATUS_PERIOD));
@@ -351,7 +297,6 @@ fn main() -> anyhow::Result<()> {
     let mut speed_scale = 0.;
     let mut sampled_ns = None;
     let mut seq: u32 = 0;
-    let mut bytes = Vec::with_capacity(wire::MAX_DATAGRAM);
     loop {
         let tick = ticker.wait()?;
         status.missed += tick.missed;
@@ -394,15 +339,9 @@ fn main() -> anyhow::Result<()> {
             sent_ns: now_ns,
             body: wire::Body::State(state),
         };
-        joint_state
-            .encode_into(&mut bytes)
+        status.unsent += publisher
+            .publish(&joint_state)
             .context("encoding a joint state")?;
-        // A stopped robot still reports its joints, and a send the system refuses is one lost
-        // datagram: the daemon stops publishing if too many are.
-        status.unsent += [bus, truth]
-            .iter()
-            .filter(|to| socket.send_to(&bytes, to).is_err())
-            .count() as u64;
 
         let answered = match twin.ask(now_ns, request, quiet) {
             Some(Ok(answered)) => {
@@ -426,11 +365,7 @@ fn main() -> anyhow::Result<()> {
         };
         seq = seq.wrapping_add(1);
         let was_released = startup.released;
-        speed_scale = startup.answer(
-            now_ns,
-            twin.client.as_ref().map(local::Client::generation),
-            answered.as_ref(),
-        );
+        speed_scale = startup.answer(now_ns, twin.generation(), answered.as_ref());
         speed_scale = speed_scale.min(
             motion.speed_scale(
                 answered
@@ -552,12 +487,8 @@ fn run_fore(mut args: Args, deaf: bool) -> anyhow::Result<()> {
     truth_in.set_nonblocking(true)?;
     let advice_in = net::listener(net::STATE_PORT, &[net::cell_group(0)?], interface)?;
     advice_in.set_nonblocking(true)?;
-    let sender = net::sender(interface)?;
-    let mut twin = Twin {
-        name,
-        client: None,
-        retry_at_ns: 0,
-    };
+    let mut publisher = Publisher::new(interface, bus_port)?;
+    let mut twin = Twin::new(name);
     let mut ticker = Ticker::new(
         Duration::from_nanos(fore::dodge::REFRESH_NS),
         Priority::CONTROL,
@@ -570,7 +501,6 @@ fn run_fore(mut args: Args, deaf: bool) -> anyhow::Result<()> {
     let mut advice = None;
     let mut truth: [Option<State>; 3] = [None, None, None];
     let mut bytes = [0; wire::MAX_DATAGRAM];
-    let mut output = Vec::new();
     let mut seq = 0;
     let started = time::now_ns();
     let mut previous = started;
@@ -585,9 +515,8 @@ fn run_fore(mut args: Args, deaf: bool) -> anyhow::Result<()> {
         let dt = now.saturating_sub(previous).min(fore::dodge::REFRESH_NS) as f64 / 1e9;
         previous = now;
         if let Some(p) = portion.take().and_then(|p| {
-            twin.client
-                .as_ref()
-                .and_then(|c| p.pose(now, c.generation()))
+            twin.generation()
+                .and_then(|generation| p.pose(now, generation))
         }) {
             pose = p;
         }
@@ -714,19 +643,12 @@ fn run_fore(mut args: Args, deaf: bool) -> anyhow::Result<()> {
         {
             swing_started = Some(now);
         }
-        Message {
+        publisher.publish(&Message {
             robot,
             seq,
             sent_ns: now,
             body: wire::Body::State(state),
-        }
-        .encode_into(&mut output)?;
-        for destination in [
-            SocketAddrV4::new(Ipv4Addr::LOCALHOST, bus_port),
-            SocketAddrV4::new(net::TRUTH_GROUP, net::TRUTH_PORT),
-        ] {
-            let _ = sender.send_to(&output, destination);
-        }
+        })?;
         if robot == 22
             && fall.is_none()
             && let Some(direction) = advice
@@ -735,14 +657,14 @@ fn run_fore(mut args: Args, deaf: bool) -> anyhow::Result<()> {
         {
             let projected = fore::dodge::Portion::request(request, direction)?;
             if let Some(Ok(reply)) = twin.ask(now, projected, quiet)
-                && let Some(client) = &twin.client
+                && let Some(generation) = twin.generation()
             {
                 portion = fore::dodge::Portion::accept(
                     &projected,
                     reply.answer,
                     reply.ready,
                     time::now_ns(),
-                    client.generation(),
+                    generation,
                 );
             }
         }
@@ -856,13 +778,10 @@ mod tests {
             }
             sessions
         });
-        let mut twin = Twin {
-            name: name.clone(),
-            client: Some(
-                local::Client::connect(&name, Duration::from_millis(100)).expect("server bound"),
-            ),
-            retry_at_ns: 0,
-        };
+        let mut twin = Twin::connected(
+            name.clone(),
+            local::Client::connect(&name, Duration::from_millis(100)).expect("server bound"),
+        );
         let request = local::Request {
             watch: 0,
             waypoint_count: 0,
@@ -880,20 +799,20 @@ mod tests {
             .ask(0, request, true)
             .expect("connected")
             .expect("ready reply");
-        let generation = twin.client.as_ref().map(local::Client::generation);
+        let generation = twin.generation();
         assert_eq!(startup.answer(0, generation, Some(&first)), 1.);
         assert!(matches!(
             twin.ask(1, request, true),
             Some(Err(LocalError::TimedOut))
         ));
-        assert!(twin.client.is_some());
+        assert!(twin.generation().is_some());
         assert_eq!(startup.answer(1, generation, None), 0.);
         release.send(()).expect("release server gate");
         let next = twin
             .ask(2, request, true)
             .expect("still connected")
             .expect("new session reply");
-        let reconnected = twin.client.as_ref().map(local::Client::generation);
+        let reconnected = twin.generation();
         assert_ne!(generation, reconnected);
         assert_eq!(startup.answer(2, reconnected, Some(&next)), 0.);
         assert!(!startup.released);

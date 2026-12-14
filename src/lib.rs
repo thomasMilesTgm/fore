@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod cells;
 pub mod cli;
 pub mod clock;
+pub mod controller;
 pub mod dodge;
 pub mod environment;
 pub mod fore_scene;
