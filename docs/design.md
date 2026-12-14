@@ -705,9 +705,10 @@ with `{"error":"recorded run"}`. The viewer disables the delay slider.
 The page's `?replay=recordings/demo.jsonl.gz` fetches and decompresses the same file without a
 bridge, with pause, seek and 0.5×/1×/2× speed. Both readers require increasing timestamps and
 limit decoded files to 256 MiB. The committed demo should stay below about 6 MB gzip.
-The committed demo has 20 ms daemon views and 3,109 recording frames at 20 Hz, spanning
-155.4 seconds. Its gzip file is 5,404,297 bytes (5.40 MB); decoded, it is 63,897,977 bytes
-and 3,110 lines including the hello.
+The default jobs demo has 3,130 frames at 20 Hz, spanning 156.437 seconds from the first
+frame: 3,555,450 bytes gzip and 65,269,607 bytes decoded, with 3,131 lines including hello.
+The retained figure-eight recording (`?recording=figure8`) has 3,109 frames over 155.4 seconds:
+5,404,297 bytes gzip and 63,897,977 bytes decoded, with 3,110 lines including hello.
 An optional sidecar replaces `.jsonl.gz` with `.captions.json` beside the recording. It is an
 array of `{ "t": 0, "text": "…" }` entries with increasing times in seconds from the first frame.
 Captions follow playback time, including pause, speed, seek and loop. Each lasts at most 12 s,
@@ -1363,8 +1364,9 @@ Final verification: fmt; clippy with `--all-targets -- -D warnings`, with and
 without `bridge`; tests with and without `bridge`; all 20 jobs seeds; the normal
 figure-eight profile and five stress seeds; 22 viewer unit tests; the viewer
 server tests; and the jobs browser regression (capsule fallback, no browser
-exceptions). No QNX run was performed. Hosted recordings and captions were left
-unchanged; jobs event times and caption intervals need re-recording for this fix.
+exceptions). That host verification did not include a QNX run. The subsequent
+[hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
+now captures the current code with updated event times and captions.
 
 ### Deadline-bounded retreat certification (14 December 2026)
 
@@ -1491,4 +1493,6 @@ Verification also passed `cargo fmt --check`, clippy `--all-targets -- -D warnin
 with and without `bridge`, `cargo test` with and without `bridge` (including the
 three-cycle jobs acceptance test), all 22 viewer unit tests, the two viewer-server
 tests and the jobs browser regression with capsule fallback and no browser
-exceptions. Existing ignored tests remain ignored. No QNX run was performed.
+exceptions. Existing ignored tests remain ignored. That host verification did not
+include a QNX run; the subsequent [hosted jobs recording](measurements.md#hosted-jobs-recording-14-december-2026)
+captures the deadline-bounded code on two QNX nodes.

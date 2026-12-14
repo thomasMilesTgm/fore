@@ -184,7 +184,8 @@ const handlers = {
   },
 };
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-const replayUrl = params.get("replay") ?? (!local && !params.has("live") && !params.has("ws")
+const replayUrl = params.get("replay") ?? (params.get("recording") === "figure8"
+  ? "recordings/figure8.jsonl.gz" : null) ?? (!local && !params.has("live") && !params.has("ws")
   ? "recordings/demo.jsonl.gz" : null);
 if (replayUrl) {
   playRecording(replayUrl, handlers).then(control => { replayControl = control; }).catch(replayError);

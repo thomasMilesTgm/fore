@@ -285,54 +285,80 @@ Formatting and both Clippy modes pass without warnings. Default tests pass 171 w
 bridge tests pass 225 with two ignored. The separate allocation test passes. Node passes six
 checks, including margin formatting, claim wording and the historical recording's captions.
 
+## Hosted jobs recording (14 December 2026)
+
+The default hosted `viewer/recordings/demo.jsonl.gz` was recorded on two QNX nodes with
+`scripts/demo start jobs` and `fore-bridge --layout jobs --record ... --record-hz 20`.
+All five robots own their twins and decide locally; the bridge records, not coordinates.
+The file is 3,555,450 bytes gzip, 65,269,607 decoded bytes: one hello and 3,130 frames.
+Raw frame time runs from 0.263 to 156.70 s (156.437 s playback). Caption times subtract
+0.263 s. The following table uses raw frame time, verified from the recording.
+
+| Receiver | Exact-pose stop | Arm 1 retreat begins | Placement (Pick event) | Arm pickup (HeldArm) | Transfer | Knock (Falling) | Tray | Human pickup |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A1, initial parcel | — | — | 0.30 (seed) | 4.95 | 9.50 | 11.85 | 12.70 | 19.05 |
+| B1 | 30.35–32.10 | 31.85 | 32.95 | 37.80 | 42.35 | 44.60 | 45.45 | 50.65 |
+| A1 | 65.85–67.70 | 67.45 | 68.55 | 73.45 | 78.00 | 80.35 | 81.20 | 86.45 |
+| B1 | 97.75–99.55 | 99.30 | 100.30 | 105.20 | 109.70 | 111.95 | 112.75 | 118.00 |
+| A1 | 133.30–135.15 | 134.90 | 136.00 | 140.90 | 145.45 | 147.80 | 148.65 | 153.90 |
+
+Stop intervals include the first pose that subsequent frames repeat exactly. Movement resumes
+at 32.15, 67.75, 99.60 and 135.20 s: 1.80, 1.90, 1.85 and 1.90 s after stopping.
+The first stop is at (1.85, -1.246), the second and fourth at (-2.55, -1.269),
+and the third at (1.85, -1.245) metres, reflecting the new hand-over stand-off.
+Retreat is the first recorded base-joint motion from REACH (-1.610 rad) toward READY (-0.950 rad).
+Each stop precedes retreat, placement and pickup, in that order. The humanoid also waits
+roughly 11 s at y = -1.6 for each tray delivery: these are job waits, not clearance holds.
+The `Pick` parcel phase marks placement; `HeldArm` marks the completed arm pickup.
+
+Every arm-a1 neighbor reports 120 ms injected delay from raw t = 30.70 until 61.25 s,
+then zero. The explanation appears later, at playback 46 s, to leave the hand-off readable.
+The sidecar has 12 captions spaced at least 3 s apart. `viewer/test/jobs-recording-captions.mjs`
+checks every caption's exact prose and event timing, all parcel transitions, exact-pose stops,
+retreat order, delay and metrics. Its optional `JOBS_RECORDING` and `JOBS_CAPTIONS` paths
+support mutation checks without changing the committed artifacts. Validation passed all 22
+`npm test --prefix viewer` tests and both `python3 scripts/test-viewer-server.py` tests.
+Separate mutated inputs changed caption text, removed the first hand-over's repeated pose, and replaced every
+B1 `HeldArm` phase with `Pick`; each invocation of the jobs caption test failed (exit 1).
+
+| Last-frame counter | Result |
+| --- | --- |
+| Claim checks | 2,714,396 |
+| Cap passed / uncertain | 2,708,210 / 6,186 |
+| Cap certificate failures / unchecked | 0 / 0 |
+| Belief passed / uncertain | 2,706,695 / 7,701 |
+| Belief certificate failures | 0 |
+| Worst cap margin | 0.00012111705820916363 mm |
+| Invalid / dropped | 0 / 0 |
+
+These are the last frame's values, including 2,714,396 checks, rather than the earlier
+final bridge status's 2,702,076 (also 0.00012111705820916363 mm worst margin).
+All recorded frames have zero cap and belief failures,
+unchecked, invalid and dropped inputs. These sampled checks depend on the geometry, speed
+and clock assumptions; they are not a continuous-motion proof.
+
+The operator-reported QNX controller logs show zero missed and zero unanswered queries
+for all five robots. The largest query round trip was 360.2 µs (humanoid), with
+per-robot means of 94–237 µs. These controller statistics are separate from the
+recording’s frame metrics.
+
 ## Hosted figure-eight recording (14 December 2026)
 
-The committed `viewer/recordings/demo.jsonl.gz` records the five-robot figure-eight layout on two
-QNX nodes with `golf_simulation` geometry and `golf_displacement` claim checks. There are 3,109
-frames at 20 Hz, spanning 155.4 seconds, plus one hello line: 3,110 lines. The gzip file is
-5,404,297 bytes (5.40 MB), decoding to 63,897,977 bytes. The host ran no other builds while it
-recorded. Every daemon and controller reported 0 missed periods afterwards.
+The previous demo is preserved as `viewer/recordings/figure8.jsonl.gz` with
+`figure8.captions.json`, accessible via `?recording=figure8`. It records five robots on
+two QNX nodes using `golf_displacement`: 3,109 frames at 20 Hz over 155.4 s, plus a hello.
+It is 5,404,297 bytes gzip and 63,897,977 bytes decoded. Daemons and controllers reported
+zero missed periods; no other host builds ran during capture.
 
-Arm-a1 (robot 1) holds incoming states for 120 ms from 39.45 to 72.95 seconds, while the humanoid
-walks cell B's lobe. Times below are seconds from the first frame. An arm counts as tucking once
-its base joint leaves the work cycle's 0 rad by more than 0.3 rad. The humanoid counts as stopped
-while its recorded pose repeats exactly.
+Arm-a1's 120 ms delay runs from playback 39.45 to 72.95 s. Cell A stops precede arm tucks
+and passage (first pass: stop 19.30–21.55, tucks 21.80/22.00, passage 22.70); cell B's
+arms tuck early and the humanoid passes without slowing (51.95 and 118.00).
+The retained caption test checks both laps against the renamed recording.
 
-| Pass | Humanoid | Arms | Humanoid through the gap |
-| --- | --- | --- | --- |
-| Cell A, lap 1 | stopped 19.30–21.55 (2.25 s) | tuck from 21.80 and 22.00 | 22.70 |
-| Cell B, lap 1 | never slowed | tuck from 48.00 and 48.10 | 51.95 |
-| Cell A, lap 2 | stopped 85.65–87.10, 87.25–87.65 and 87.80–87.90 | tuck from 87.70 and 87.90 | 88.75 |
-| Cell B, lap 2 | never slowed | tuck from 114.10 and 114.10 | 118.00 |
-| Cell A, lap 3 | stopped 151.40–153.65 | tuck from 153.75 and 154.00 | 154.90 |
-
-Each arm's membership stayed its home cell throughout; the humanoid joined both cells once and
-never left either (0 LEAVE messages).
-
-| Final counter | Result |
-| --- | --- |
-| Claim checks | 2,695,886 |
-| Cap passed | 2,687,600 |
-| Certificate failures | 0 |
-| Unchecked | 0 |
-| Cap uncertain | 8,286 |
-| Belief passed | 2,687,408 |
-| Belief violations | 0 |
-| Belief uncertain | 8,478 |
-| Worst cap margin | 0.00012620963554199616 mm |
-| Invalid or dropped inputs | 0 |
-
-These are the recording's sampled checks under the geometry, speed and clock assumptions,
-not a continuous-motion proof. The closing caption states zero certificate failures in
-2,695,886 claim checks.
-
-An earlier take put the same 120 ms delay on arm-a1 while the humanoid waited at cell A. Arm-a1's
-cone for the humanoid then grew by about 1.2 m (the humanoid's speed bound times the extra age),
-so arm-a1's planned tuck had no clearance and it held; the humanoid kept waiting for the arms.
-It stood for 19.4 s, until the delay was removed, with 0 certificate and 0 belief failures. That
-is the conservative behaviour the rules ask for, but it is why the hosted take injects delay while
-the humanoid is elsewhere. A loaded-host trial earlier the same morning, with a build running,
-had 2 belief failures in about 2.9 million checks; its cap checks had none.
+The final frame reports 2,695,886 checks, 2,687,600 cap passes, 8,286 cap-uncertain,
+2,687,408 belief passes and 8,478 belief-uncertain checks. Cap and belief failures,
+unchecked, invalid and dropped inputs are zero; worst cap margin is
+0.00012620963554199616 mm. These remain sampled checks under the stated assumptions.
 
 ## Hosted golf demo recording (13 December 2026)
 
