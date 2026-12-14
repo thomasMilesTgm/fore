@@ -284,6 +284,7 @@ try {
     await evaluate(`document.querySelector('#replay-time').value=6;
       document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
     assert.equal(await evaluate('app.robots.byId.get(21).marker.visible'), true, 'visible ball marker');
+    assert.equal(await evaluate('app.robots.list.every(r=>!r.capsuleOnly)'), true, 'recorded end poses retain meshes');
     const target = await evaluate('app.robots.byId.get(22).current');
     if (layout === 'fore') {
       assert.ok(Math.abs(target.pose.y) > 0.3, 'rendered dodge');

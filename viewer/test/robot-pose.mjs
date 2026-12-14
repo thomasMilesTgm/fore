@@ -32,3 +32,14 @@ test('a failed import or pose hides assemblies and reports the capsule fallback 
   assert.equal(robot.collision.hidden, true);
   assert.deepEqual(reports, ['joint elbow is outside limits']);
 });
+
+test('rounded fall stop remains at 90 degrees without hiding larger errors', () => {
+  const frame = { joints: { fall: 1.571 }, pose: { x: 0, y: 0, z: 0, yaw: 0 } };
+  const positions = new Float64Array(1), base = new Float64Array(4);
+  const joints = [{ name: 'fall', kind: 'revolute' }];
+  poseInputs(joints, frame, frame, 1, positions, base);
+  assert.equal(positions[0], 90);
+  frame.joints.fall = 1.58;
+  poseInputs(joints, frame, frame, 1, positions, base);
+  assert.ok(positions[0] > 90, 'out-of-range input remains visible to kernel validation');
+});
