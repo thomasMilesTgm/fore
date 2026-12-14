@@ -68,8 +68,67 @@ pub struct Pose {
 
 pub type ModelId = [u8; 32];
 
+/// Demo cargo only: excluded from collision geometry, claims and cones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "bridge", derive(serde::Serialize))]
+pub struct BoxEvent {
+    /// Monotonic cargo event number, independent of a robot's STATE sequence.
+    pub seq: u64,
+    /// Holder, or robot that last put the box down. Only this robot publishes the event.
+    pub owner: u32,
+    pub phase: BoxPhase,
+    /// Source/home cell; retained during a carry to identify the destination.
+    pub cell: u8,
+    pub position: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "bridge", derive(serde::Serialize))]
+#[repr(u8)]
+pub enum BoxPhase {
+    Pick = 0,
+    Transfer = 1,
+    Tray = 2,
+    HeldArm = 3,
+    HeldHuman = 4,
+    Falling = 5,
+}
+
+impl BoxPhase {
+    fn from_byte(value: u8) -> Result<Self, WireError> {
+        match value {
+            0 => Ok(Self::Pick),
+            1 => Ok(Self::Transfer),
+            2 => Ok(Self::Tray),
+            3 => Ok(Self::HeldArm),
+            4 => Ok(Self::HeldHuman),
+            5 => Ok(Self::Falling),
+            _ => Err(WireError::BadValue),
+        }
+    }
+}
+
+impl BoxEvent {
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.seq == 0
+            || ![1, 2, 3, 4, 10].contains(&self.owner)
+            || self.cell > 1
+            || !self.position.iter().all(|v| v.is_finite())
+        {
+            return Err(WireError::BadValue);
+        }
+        Ok(())
+    }
+
+    /// Older reports and repeated copies cannot undo a hand-off.
+    pub fn newer_than(&self, previous: Option<&Self>) -> bool {
+        previous.is_none_or(|old| self.seq > old.seq)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    pub box_event: Option<BoxEvent>,
     pub model: Model,
     pub model_id: ModelId,
     pub cell: u8,
@@ -84,6 +143,9 @@ pub struct State {
 
 impl State {
     fn check(&self) -> Result<(), WireError> {
+        if let Some(event) = self.box_event {
+            event.check()?;
+        }
         if self.joints.len() > MAX_JOINTS {
             return Err(WireError::BadCount);
         }
@@ -201,7 +263,10 @@ impl Message {
             Body::State(state) => {
                 state.check()?;
                 let floats = 8 * state.joints.len();
-                (KIND_STATE, STATE_FIXED_LEN + floats)
+                (
+                    KIND_STATE,
+                    STATE_FIXED_LEN + floats + if state.box_event.is_some() { 32 } else { 0 },
+                )
             }
             Body::Leave { .. } => (KIND_LEAVE, LEAVE_LEN),
             Body::Ping => (KIND_PING, 0),
@@ -227,7 +292,7 @@ impl Message {
                     state.model as u8,
                     state.cell,
                     count(state.joints.len())?,
-                    0,
+                    u8::from(state.box_event.is_some()),
                 ]);
                 out.extend_from_slice(&state.model_id);
                 let pose = [state.pose.x, state.pose.y, state.pose.yaw];
@@ -241,6 +306,13 @@ impl Message {
                         .chain(&state.plan)
                         .flat_map(|v| v.to_le_bytes()),
                 );
+                if let Some(event) = state.box_event {
+                    out.extend_from_slice(b"BOX1");
+                    out.extend_from_slice(&event.seq.to_le_bytes());
+                    out.extend_from_slice(&event.owner.to_le_bytes());
+                    out.extend_from_slice(&[event.phase as u8, event.cell, 0, 0]);
+                    out.extend(event.position.iter().flat_map(|v| v.to_le_bytes()));
+                }
             }
             Body::Leave { cell } => out.extend_from_slice(&[*cell, 0, 0, 0]),
             Body::Ping => {}
@@ -291,7 +363,7 @@ impl Message {
                 let model = Model::from_byte(r.u8()?)?;
                 let cell = r.u8()?;
                 let joints = usize::from(r.u8()?);
-                r.u8()?;
+                let has_box = r.u8()? & 1 != 0;
                 let model_id = r.take::<32>()?;
                 if joints > MAX_JOINTS {
                     return Err(WireError::BadCount);
@@ -305,7 +377,27 @@ impl Message {
                 r.take::<2>()?;
                 let joints = r.f32s(joints)?;
                 let plan = r.f32s(joints.len())?;
+                let box_event = if has_box {
+                    if r.take::<4>()? != *b"BOX1" {
+                        return Err(WireError::BadValue);
+                    }
+                    let seq = u64::from_le_bytes(r.take()?);
+                    let owner = u32::from_le_bytes(r.take()?);
+                    let phase = BoxPhase::from_byte(r.u8()?)?;
+                    let cell = r.u8()?;
+                    r.take::<2>()?;
+                    Some(BoxEvent {
+                        seq,
+                        owner,
+                        phase,
+                        cell,
+                        position: [r.f32()?, r.f32()?, r.f32()?],
+                    })
+                } else {
+                    None
+                };
                 let state = State {
+                    box_event,
                     model,
                     cell,
                     pose,
@@ -411,6 +503,7 @@ mod tests {
 
     fn arm_state() -> State {
         State {
+            box_event: None,
             model: Model::RebotArm,
             cell: 1,
             pose: Pose {
@@ -623,6 +716,7 @@ mod tests {
             seq: 2,
             sent_ns: 3,
             body: Body::State(State {
+                box_event: None,
                 model: Model::Rpo,
                 cell: 2,
                 pose: Pose {
@@ -638,6 +732,56 @@ mod tests {
         };
         assert_eq!(state.encode().expect("a valid state encodes"), STATE_BYTES);
         assert_eq!(Message::decode(&STATE_BYTES), Ok(state));
+    }
+
+    #[test]
+    fn box_extension_has_exact_bytes_and_rejects_partial_or_invalid_events() {
+        let mut state = arm_state();
+        let event = BoxEvent {
+            seq: 0x0807060504030201,
+            owner: 10,
+            phase: BoxPhase::HeldHuman,
+            cell: 1,
+            position: [1., -2., 0.5],
+        };
+        state.box_event = Some(event);
+        let msg = message(state);
+        let bytes = msg.encode().expect("box event encodes");
+        assert_eq!(bytes[27], 1);
+        assert_eq!(
+            &bytes[140..],
+            &[
+                66, 79, 88, 49, 1, 2, 3, 4, 5, 6, 7, 8, 10, 0, 0, 0, 4, 1, 0, 0, 0, 0, 128, 63, 0,
+                0, 0, 192, 0, 0, 0, 63,
+            ]
+        );
+        assert_eq!(Message::decode(&bytes), Ok(msg));
+        for end in 140..bytes.len() {
+            assert_eq!(Message::decode(&bytes[..end]), Err(WireError::Truncated));
+        }
+        for (offset, value) in [(140, 0), (156, 6), (157, 2), (152, 11)] {
+            let mut bad = bytes.clone();
+            bad[offset] = value;
+            assert_eq!(Message::decode(&bad), Err(WireError::BadValue));
+        }
+        let mut bad = bytes.clone();
+        bad[160..164].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(Message::decode(&bad), Err(WireError::BadValue));
+        assert!(!event.newer_than(Some(&event)));
+        assert!(
+            BoxEvent {
+                seq: event.seq + 1,
+                ..event
+            }
+            .newer_than(Some(&event))
+        );
+        assert!(
+            !BoxEvent {
+                seq: event.seq - 1,
+                ..event
+            }
+            .newer_than(Some(&event))
+        );
     }
 
     #[test]

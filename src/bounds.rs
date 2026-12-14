@@ -902,6 +902,7 @@ mod golf_tests {
         ] {
             for base in [false, true] {
                 let state = State {
+                    box_event: None,
                     model: Model::RebotArm,
                     model_id: shape.id(),
                     cell: 0,

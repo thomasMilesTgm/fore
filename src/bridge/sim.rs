@@ -559,6 +559,7 @@ impl Simulation {
             })
             .collect::<Vec<_>>();
         let state = |simulated: &Simulated, moment: &Moment| State {
+            box_event: None,
             model: scene.robots[simulated.scene_index].model,
             cell: moment.cell,
             pose: moment.pose,
@@ -1208,6 +1209,7 @@ mod tests {
                     seq,
                     sent_ns: 0,
                     state: State {
+                        box_event: None,
                         model: Model::RebotArm,
                         model_id,
                         cell: 0,
@@ -1256,6 +1258,7 @@ mod tests {
                 seq,
                 sent_ns: at_ns,
                 state: State {
+                    box_event: None,
                     model: Model::RebotArm,
                     model_id: two_spinners().models[0].model_id,
                     cell,

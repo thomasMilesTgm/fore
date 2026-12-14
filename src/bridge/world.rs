@@ -769,6 +769,7 @@ mod tests {
     /// A spinner's state with its base at `x` and `y` and its arm along X.
     fn state(x: f32, y: f32) -> State {
         State {
+            box_event: None,
             model: Model::RebotArm,
             cell: 0,
             pose: Pose { x, y, yaw: 0. },
@@ -1469,6 +1470,7 @@ mod tests {
             0,
         );
         let wrong_model = State {
+            box_event: None,
             model: Model::Rpo,
             ..state(3., 0.)
         };

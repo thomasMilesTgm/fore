@@ -1460,6 +1460,7 @@ mod tests {
             seq: 9,
             sent_ns: JOINT_STATE_NS,
             body: wire::Body::State(State {
+                box_event: None,
                 model,
                 cell: 0,
                 pose: Pose {

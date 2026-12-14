@@ -27,7 +27,7 @@ A robot's twin: where it is, where it plans to be, where it could be.
 | 24 | 1 | model | `0` reBot arm B601-DM, `1` roboto_origin humanoid |
 | 25 | 1 | cell | the cell being published to |
 | 26 | 1 | J | number of joints, at most 48 |
-| 27 | 1 | reserved | zero |
+| 27 | 1 | flags | bit 0: trailing box event; zero for ordinary states |
 | 28 | 32 | model_id | SHA-256 of the model; see design.md |
 | 60 | 12 | pose | base `x`, `y`, `yaw` |
 | 72 | 2 | horizon_ms | how far ahead the plan looks |
@@ -53,6 +53,36 @@ Pongs alone cannot recover it; legitimate departure removes the marker.
 
 The plan and horizon remain for the local controller bus. Neither the neighbour cone nor the
 bridge claim check uses the plan. `sent_ns` is the joint sample time, preserved across publishing.
+
+### Optional box event (32 bytes)
+
+With STATE flag bit 0 set, append this after the plan, at offset `76 + 8 × J`.
+Without the flag, the existing packet is byte-for-byte unchanged. Old version-2 readers
+ignore the extension; they cannot participate in jobs. All jobs peers need the new reader.
+A flagged extension that is truncated or invalid is refused.
+
+| Relative offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII `BOX1` |
+| 4 | 8 | cargo sequence, nonzero, unsigned; no wrap or restart during a run |
+| 12 | 4 | owner: holder or last robot that put it down (1, 2, 3, 4 or 10) |
+| 16 | 1 | phase: 0 pick spot, 1 transfer spot, 2 tray, 3 held by arm, 4 held by humanoid, 5 falling |
+| 17 | 1 | source/home cell, 0 or 1 |
+| 18 | 2 | reserved, zero |
+| 20 | 12 | finite world position x, y, z, metres |
+
+The holder or last depositor publishes the event in its STATE. A newer cargo sequence
+supersedes an older one; repeated and out-of-order copies do not undo a hand-off. Cargo
+sequence is independent of per-robot STATE sequence and clock timestamps. Position updates
+also advance cargo sequence. A restarted jobs run must restart the whole fleet.
+Phase 2 retains its numeric encoding and is named `Tray` in Rust and viewer JSON.
+The jobs parcel is a 0.16 m cube. Its reported position is its centre: at rest on
+0.75 m trays or the 1.10 m platform, and at the scripted FK contact while held.
+Each controller observes owner events on its existing cell STATE multicast;
+there is no coordinator, truth-channel input or new cargo wire message.
+
+The box is demo cargo and is **not included in robot geometry, claim checks or cones**.
+States carrying cargo are 172 bytes for an arm and 292 for the humanoid (maximum 492).
 
 ## Ping (kind 2) and pong (kind 3)
 

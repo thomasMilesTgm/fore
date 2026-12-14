@@ -1083,6 +1083,7 @@ mod handover_tests {
             seq: 10,
             sent_ns: 100,
             body: wire::Body::State(wire::State {
+                box_event: None,
                 model: Model::RebotArm,
                 cell: 0,
                 pose: wire::Pose {
@@ -1165,6 +1166,7 @@ mod handover_tests {
             ping_seq: AtomicU32::new(0),
         };
         let state = wire::State {
+            box_event: None,
             model: Model::RebotArm,
             cell: 0,
             pose: wire::Pose {

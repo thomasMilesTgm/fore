@@ -808,3 +808,16 @@ A moving-capable link with identical inputs at zero elapsed time has an exact ze
 A stationary link is excluded from the worst margin unless its margin is negative. `belief_passed`,
 `belief_violations` and `belief_uncertain` count the separate belief results. These are
 observations of this sampled run, not a proof that the claim always holds.
+
+## Jobs implementation foundations
+
+The jobs mounting variant uses `model::JOBS_PLATFORM_HEIGHT` (0.8 m). Its model hash
+includes the mounting height, so floor-mounted and elevated arms cannot be confused.
+Golf placements, reconstructed capsules and claim checks use the loaded shape's height;
+horizontal cell reach and all speed caps are unchanged. Existing layouts keep their original
+models. No wire Pose change is needed for mounting fixed arms.
+
+The optional STATE cargo extension is specified in [wire.md](wire.md#optional-box-event-32-bytes).
+It describes a single box, separately from robot geometry. The box is excluded from claims
+and cones. The bridge is an observer, never an authority for robot job decisions.
+These are foundations only; they do not yet constitute an accepted jobs demo.

@@ -295,6 +295,7 @@ fn main() -> anyhow::Result<()> {
             .map_or(0, |before| now_ns - before);
         let plan = startup.sample(&mut motion, elapsed_ns, speed_scale, ignore_twin);
         let state = State {
+            box_event: None,
             model,
             cell,
             pose: motion.pose(),
