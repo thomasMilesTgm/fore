@@ -852,6 +852,16 @@ pub fn file_model_id_with_sizes(
 ) -> Result<wire::ModelId, TwinError> {
     use sha2::Digest;
     let xml = std::fs::read_to_string(path)?;
+    if model == Model::GolfBall {
+        if xml != crate::ballistic::URDF || sizes != &crate::model::GOLF_BALL {
+            return Err(TwinError::ModelMismatch);
+        }
+        return Ok(crate::ballistic::identity(model_id(
+            &xml,
+            sizes,
+            &Limits::of(model),
+        )));
+    }
     let document = roxmltree::Document::parse(&xml)?;
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut hash = sha2::Sha256::new();

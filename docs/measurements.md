@@ -365,3 +365,57 @@ unchecked, invalid and dropped inputs are zero; worst cap margin is
 The previous committed recording, of the straight-line walk: 116.75 seconds, 2,598,978 claim
 checks, 0 certificate failures, 0 belief violations, 2,323 cap-uncertain checks and 24
 unchecked samples. Earlier measurements above describe separate runs.
+
+## Ballistic trajectory cones, round 1 (14 December 2026)
+
+Host x86_64; existing pinned golf revision; no QNX timing claim. The ball is a golf-generated
+42.67 mm sphere. Model constants, the containment proof, contact-free validity contract and
+Rust controller API are in [design.md](design.md#ballistic-cones-round-1). Local IPC remains v8;
+projection is an in-process snapshot query. The existing five, arms and jobs layouts and both
+proof source files are unchanged.
+
+Validation commands and final results:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --check` | Pass |
+| `cargo clippy --all-targets -- -D warnings` | Pass |
+| `cargo clippy --all-targets --features bridge -- -D warnings` | Pass |
+| `cargo test` | 209 passed, 1 existing ignored test |
+| `cargo test --features bridge` | 285 passed, 2 existing ignored tests |
+| `cargo test --features bridge --test ballistic -- --nocapture` | 12 passed |
+| `npm ci --prefix viewer`, then `npm test --prefix viewer` | 22 passed |
+| `cargo run --release --features bridge --example figure8_proof` | Normal run plus stress seeds 1–5; three laps each; pass |
+| `cargo run --release --features bridge --example jobs_proof` | Seeds 1–20; three complete cycles each; pass |
+
+The ballistic suite checks 500 reproducible random trajectories, each with 150 varying-acceleration
+steps and three age intervals per step (225,000 analytic containment comparisons). It also
+checks exact v3 bytes and hash, truncation/invalid fields, unchanged v2 fixtures in the existing
+suite, file/embedded identity agreement, ordinary ingestion and late contact sequences, unknown
+model trust, expiry fallback, a stationary humanoid in an aimed or wide flight, a collision
+between clear endpoints, shared work exhaustion and unbounded age. Actual golf_simulation
+physics truth stays contained under 0.25 m/s² extra acceleration; 5 m/s² produces a cap failure.
+A separate World fixture records the failure through the real bridge path. Unbounded belief
+age does not disable the cap check.
+
+| Timed workload | Requests | Worst wall time | 5 ms misses |
+| --- | ---: | ---: | ---: |
+| Projected humanoid clearance, 1.5 s, 75 continuous segments, one ball | 200 | 1.009038 ms | 0 |
+| Figure-eight normal plus five stress runs | 1,200,860 | 1.908818 ms | 0 |
+| Jobs, all twenty stress seeds | 6,343,245 | 2.166075 ms | 0 |
+
+Projection timing excludes waypoint construction and transport. Two neighbours with 75 segments
+each exceed the shared 128-query budget and return Untrusted exactly at 128, without partial
+permission. The 4 ms compute guard is fail-closed; the controller still needs its end-to-end
+5 ms timeout. These host observations are not a hard scheduling guarantee.
+
+All serial proof runs have zero cap/belief violations, deadlocks, invalid or unchecked samples,
+and full 12/12 directed-pair coverage. Jobs retains minimum humanoid/environment clearance
+9.344515 mm and arm/environment clearance 29.343565 mm, with environment checks every 10 ms.
+The total timed proof workload is 7,544,105 requests.
+
+An initial figure-eight invocation overlapped compilation and test execution. It completed its
+normal-run safety, liveness and coverage assertions but failed the timing assertion: seven
+misses, worst 13.475517 ms. It is not counted as a timing pass. After compilation/tests completed,
+the entire unchanged figure-eight proof was run serially, followed by the entire jobs proof;
+those are the zero-miss results above. No proof threshold was relaxed.

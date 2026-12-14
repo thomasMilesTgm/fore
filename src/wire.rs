@@ -400,7 +400,11 @@ impl Message {
                 let model = Model::from_byte(r.u8()?)?;
                 let cell = r.u8()?;
                 let joints = usize::from(r.u8()?);
-                let has_box = r.u8()? & 1 != 0;
+                let state_flags = r.u8()?;
+                let has_box = state_flags & 1 != 0;
+                if model == Model::GolfBall && state_flags != 0 {
+                    return Err(WireError::BadValue);
+                }
                 let model_id = r.take::<32>()?;
                 if joints > MAX_JOINTS {
                     return Err(WireError::BadCount);

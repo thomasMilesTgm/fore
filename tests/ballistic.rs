@@ -1,0 +1,565 @@
+use std::sync::Arc;
+
+use fore::ballistic::*;
+use fore::bounds::Shape;
+use fore::local::Answer;
+use fore::twin::ProjectedWork;
+use fore::twin::Seen;
+use fore::twin::Snapshot;
+use fore::twin::TimedPose;
+use fore::wire::Body;
+use fore::wire::Message;
+use fore::wire::Model;
+use fore::wire::Pose;
+
+fn sample(y: f32) -> Sample {
+    Sample {
+        position: [-10., y, 1.],
+        velocity: [20., 0., 2.4516625],
+        free_until: 2.,
+        contact: false,
+    }
+}
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+#[test]
+fn analytic_containment_random_acceleration_histories_and_uncertain_ages() {
+    let mut seed = 7_u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 11) as f64 / ((1_u64 << 53) as f64) * 2. - 1.
+    };
+    for _ in 0..500 {
+        let ball = sample(random() as f32);
+        let mut direction = || {
+            let v = [random(), random(), random()];
+            let n = v[0].hypot(v[1]).hypot(v[2]).max(1.);
+            v.map(|x| x / n)
+        };
+        let dp = direction().map(|x| x * SIGMA_P);
+        let dv = direction().map(|x| x * SIGMA_V);
+        let mut p: [f64; 3] = std::array::from_fn(|i| f64::from(ball.position[i]) + dp[i]);
+        let mut v: [f64; 3] = std::array::from_fn(|i| f64::from(ball.velocity[i]) + dv[i]);
+        for k in 1..=150 {
+            let a = direction().map(|x| x * A_MAX);
+            for i in 0..3 {
+                p[i] += v[i] * 0.01 + (GRAVITY[i] + a[i]) * 0.00005;
+                v[i] += (GRAVITY[i] + a[i]) * 0.01;
+            }
+            let t = k as f64 * 0.01;
+            for (lo, hi) in [(t, t), (0., t + 0.02), ((t - 0.01).max(0.), t + 0.02)] {
+                let s = ball.sphere(lo, hi).unwrap();
+                assert!(distance(p, s.centre) + RADIUS <= s.radius);
+            }
+        }
+    }
+}
+
+#[test]
+fn wire_v3_exact_bytes_and_refusals() {
+    let shape = shape().unwrap();
+    assert_eq!(
+        shape.id(),
+        [
+            198, 65, 38, 179, 4, 126, 239, 101, 226, 196, 107, 151, 234, 122, 124, 3, 70, 15, 109,
+            156, 10, 104, 121, 57, 211, 71, 110, 207, 120, 200, 121, 127
+        ]
+    );
+    let ball = Sample {
+        position: [1., 2., 3.],
+        velocity: [4., 5., 6.],
+        free_until: 1.5,
+        contact: true,
+    };
+    let msg = Message {
+        robot: 42,
+        seq: 7,
+        sent_ns: 123,
+        body: Body::State(ball.state(&shape, 1)),
+    };
+    let bytes = msg.encode().unwrap();
+    let mut expected = b"FORE\x03\x01\x00\x00".to_vec();
+    expected.extend(42_u32.to_le_bytes());
+    expected.extend(7_u32.to_le_bytes());
+    expected.extend(123_u64.to_le_bytes());
+    expected.extend([2, 1, 0, 0]);
+    expected.extend(shape.id());
+    for x in [1_f32, 2., 0.] {
+        expected.extend(x.to_le_bytes());
+    }
+    expected.extend([0; 4]);
+    for x in [1_f32, 2., 3., 4., 5., 6., 1.5] {
+        expected.extend(x.to_le_bytes());
+    }
+    expected.extend([1, 0, 0, 0]);
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 108);
+    assert_eq!(Message::decode(&bytes).unwrap(), msg);
+    for n in 0..bytes.len() {
+        assert!(Message::decode(&bytes[..n]).is_err(), "{n}");
+    }
+    for (index, value) in [(4, 2), (104, 2), (105, 1), (26, 1), (27, 2)] {
+        let mut bad = bytes.clone();
+        bad[index] = value;
+        assert!(Message::decode(&bad).is_err());
+    }
+    let mut bad = bytes.clone();
+    bad[88..92].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(Message::decode(&bad).is_err());
+}
+
+fn snapshot(ball: Sample) -> Snapshot {
+    let shape = shape().unwrap();
+    Snapshot {
+        at_ns: 0,
+        hold_ns: 0,
+        unlisted: None,
+        seen: [Seen {
+            robot: 42,
+            seq: 1,
+            state: Some(1),
+            age_ns: Some(0),
+            delay_ns: Some(0),
+            geometry: Some(Arc::new(
+                shape.positioned_state(&ball.state(&shape, 0)).unwrap(),
+            )),
+        }]
+        .into_iter()
+        .collect(),
+    }
+}
+fn human() -> fore::bounds::OwnedState {
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .unwrap();
+    let joints = shape
+        .tree()
+        .moving_joints()
+        .iter()
+        .map(|(_, m)| {
+            let (lo, hi) = m.limits_as_f32();
+            0_f32.clamp(lo, hi)
+        })
+        .collect::<Vec<_>>();
+    shape
+        .positioned(
+            Pose {
+                x: 0.,
+                y: 0.,
+                yaw: 0.,
+            },
+            &joints,
+        )
+        .unwrap()
+}
+fn gap(a: Answer) -> f32 {
+    match a {
+        Answer::Measured { gap_m, .. } => gap_m,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn projected_humanoid_impact_wide_flight_budget_and_deadline() {
+    let human = human();
+    let poses = (0..=75)
+        .map(|i| TimedPose {
+            offset_ns: i * 20_000_000,
+            geometry: &human,
+        })
+        .collect::<Vec<_>>();
+    let mut worst = std::time::Duration::ZERO;
+    for y in [0., 4.] {
+        let snap = snapshot(sample(y));
+        for _ in 0..100 {
+            let mut work = ProjectedWork::default();
+            let answer = snap.projected_clearance(10, &poses, &mut work);
+            assert_eq!(gap(answer) > 0., y != 0.);
+            assert_eq!(work.queries, 75);
+            assert!(!work.exhausted);
+            assert!(work.elapsed < fore::local::QUERY_TIMEOUT);
+            worst = worst.max(work.elapsed);
+        }
+    }
+    println!("projected clearance: 200 x 75 intervals, worst {worst:?}");
+    let mut snap = snapshot(sample(4.));
+    let mut second = snap.seen[0].clone();
+    second.robot = 43;
+    snap.seen.push(second);
+    let mut work = ProjectedWork::default();
+    assert!(matches!(
+        snap.projected_clearance(10, &poses, &mut work),
+        Answer::Untrusted { .. }
+    ));
+    assert_eq!(work.queries, 128);
+    assert!(work.exhausted);
+    snap.seen[0].age_ns = None;
+    assert!(matches!(
+        snap.projected_clearance(10, &poses, &mut work),
+        Answer::Untrusted { .. }
+    ));
+    assert!(matches!(
+        snap.projected_clearance(10, &[], &mut work),
+        Answer::Untrusted { .. }
+    ));
+}
+
+#[test]
+fn contact_and_expiry_keep_old_packets_conservative() {
+    let ball = sample(0.);
+    let expired = ball.sphere(2., 3.).unwrap();
+    assert_eq!(expired.centre, ball.position.map(f64::from));
+    assert!(expired.radius >= RADIUS + SIGMA_P + 3. * SPEED_CAP);
+    let contact = Sample {
+        contact: true,
+        ..ball
+    };
+    assert!(contact.sphere(0., 0.1).unwrap().radius >= RADIUS + SIGMA_P + 4.);
+    assert!(ball.sphere(0., f64::INFINITY).is_none());
+    assert!(ball.sphere(1., 0.).is_none());
+}
+
+#[cfg(feature = "bridge")]
+#[test]
+fn bridge_catches_extra_unmodelled_acceleration() {
+    let shape = shape().unwrap();
+    let ball = sample(0.);
+    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    for acceleration in [0., 0.25, 5.] {
+        let t = 0.5;
+        let position = std::array::from_fn(|i| {
+            (f64::from(ball.position[i])
+                + f64::from(ball.velocity[i]) * t
+                + (GRAVITY[i] + if i == 1 { acceleration } else { 0. }) * t * t / 2.)
+                as f32
+        });
+        let truth = Sample { position, ..ball };
+        let truth = shape.positioned_state(&truth.state(&shape, 0)).unwrap();
+        let claims = truth.claim(&held, 500_000_000, 0.5).unwrap();
+        assert_eq!(claims[0].cap.1.metres >= 0., acceleration < 1.);
+    }
+}
+
+#[cfg(feature = "bridge")]
+#[test]
+fn world_uses_receiver_cones_and_records_motion_model_failure() {
+    use fore::bridge::Event;
+    use fore::bridge::scene::Robot;
+    use fore::bridge::scene::Scene;
+    use fore::bridge::world::World;
+    use fore::wire::ViewEntry;
+    let shape = shape().unwrap();
+    let scene = Scene {
+        models: vec![shape.clone()],
+        cells: vec![],
+        robots: vec![
+            Robot {
+                id: 10,
+                name: "observer".into(),
+                model: Model::GolfBall,
+                cell: 0,
+            },
+            Robot {
+                id: 42,
+                name: "ball".into(),
+                model: Model::GolfBall,
+                cell: 0,
+            },
+        ],
+    };
+    let ball = sample(0.);
+    for (acceleration, violates) in [(0., false), (20., true)] {
+        let mut world = World::new(scene.clone(), 0, false);
+        world.apply(
+            Event::Published {
+                robot: 42,
+                seq: 1,
+                sent_ns: 0,
+                state: ball.state(&shape, 0),
+            },
+            0,
+        );
+        world.apply(
+            Event::View {
+                viewer: 10,
+                entries: vec![ViewEntry {
+                    robot: 42,
+                    seq: 1,
+                    age_ns: 500_000_000,
+                    delay_ns: 0,
+                    injected_ns: 0,
+                }],
+            },
+            500_000_000,
+        );
+        let position = std::array::from_fn(|i| {
+            (f64::from(ball.position[i])
+                + f64::from(ball.velocity[i]) * 0.5
+                + (GRAVITY[i] + if i == 1 { acceleration } else { 0. }) * 0.125) as f32
+        });
+        world.apply(
+            Event::Truth {
+                robot: 42,
+                sent_ns: 500_000_000,
+                state: Sample { position, ..ball }.state(&shape, 0),
+            },
+            500_000_000,
+        );
+        let metrics = world.frame(500_000_000).metrics;
+        assert_eq!(metrics.checked, 1);
+        assert_eq!(metrics.violations > 0, violates);
+        assert_eq!(metrics.invalid, 0);
+        assert_eq!(metrics.unchecked, 0);
+    }
+}
+
+#[test]
+fn corridor_cannot_skip_a_collision_between_clear_endpoints() {
+    let shape = Shape::load_urdf(
+        Model::Rpo,
+        std::path::Path::new(fore::bounds::HUMANOID_URDF_PATH),
+    )
+    .unwrap();
+    let joints = shape
+        .tree()
+        .moving_joints()
+        .iter()
+        .map(|(_, m)| {
+            let (lo, hi) = m.limits_as_f32();
+            0_f32.clamp(lo, hi)
+        })
+        .collect::<Vec<_>>();
+    let a = shape
+        .positioned(
+            Pose {
+                x: -3.,
+                y: 0.,
+                yaw: 0.,
+            },
+            &joints,
+        )
+        .unwrap();
+    let b = shape
+        .positioned(
+            Pose {
+                x: 3.,
+                y: 0.,
+                yaw: 0.,
+            },
+            &joints,
+        )
+        .unwrap();
+    let ball = Sample {
+        position: [0., 0., 1.],
+        velocity: [0., 0., 4.903325],
+        free_until: 2.,
+        contact: false,
+    };
+    let snap = snapshot(ball);
+    let other = snap.seen[0].geometry.as_deref().unwrap();
+    assert!(a.projected_gap(other, 0., 0.).unwrap() > 0.);
+    assert!(b.projected_gap(other, 1., 1.).unwrap() > 0.);
+    let poses = [
+        TimedPose {
+            offset_ns: 0,
+            geometry: &a,
+        },
+        TimedPose {
+            offset_ns: 1_000_000_000,
+            geometry: &b,
+        },
+    ];
+    assert!(gap(snap.projected_clearance(10, &poses, &mut ProjectedWork::default())) < 0.);
+}
+
+#[test]
+fn ballistic_geometry_cannot_be_relabelled_as_a_larger_sphere() {
+    assert!(Shape::from_urdf(Model::GolfBall, &URDF.replace("0.021335", "1.0")).is_err());
+}
+
+#[cfg(feature = "bridge")]
+#[test]
+fn golf_physics_truth_is_contained_and_excess_acceleration_fails() {
+    use golf::modelling_api::Location;
+    use golf_simulation::physics::Body as PhysicsBody;
+    use golf_simulation::physics::Settings;
+    use golf_simulation::physics::Simulation;
+    let shape = shape().unwrap();
+    let part = shape
+        .collision_parts()
+        .into_iter()
+        .next()
+        .unwrap()
+        .1
+        .into_iter()
+        .next()
+        .unwrap();
+    let ball = Sample {
+        position: [0., 0., 10.],
+        velocity: [0.; 3],
+        free_until: 2.,
+        contact: false,
+    };
+    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    for extra in [0.25, 5.] {
+        let mut sim = Simulation::new(Settings {
+            gravity_mm_s2: [extra * 1000., 0., GRAVITY[2] * 1000.],
+            ..Settings::default()
+        })
+        .unwrap();
+        sim.add_part(
+            "ball",
+            &part,
+            PhysicsBody::Dynamic { mass_kg: 0.046 },
+            Location::translation(0., 0., 10000.).unwrap(),
+        )
+        .unwrap();
+        let report = sim.run_for(1.5).unwrap();
+        let mut failed = false;
+        for frame in report.frames {
+            let p = frame.parts[0].location.position();
+            let sample = Sample {
+                position: [p.x as f32 / 1000., p.y as f32 / 1000., p.z as f32 / 1000.],
+                ..ball
+            };
+            let truth = shape.positioned_state(&sample.state(&shape, 0)).unwrap();
+            let claims = truth
+                .claim(
+                    &held,
+                    (frame.time_seconds * 1e9).round() as u64,
+                    frame.time_seconds as f32,
+                )
+                .unwrap();
+            failed |= claims[0].cap.1.metres < 0.;
+        }
+        assert_eq!(failed, extra > A_MAX);
+    }
+}
+
+#[cfg(feature = "bridge")]
+#[test]
+fn unbounded_belief_does_not_disable_the_ball_cap_check() {
+    let shape = shape().unwrap();
+    let ball = sample(0.);
+    let held = shape.positioned_state(&ball.state(&shape, 0)).unwrap();
+    let truth = shape
+        .positioned_state(
+            &Sample {
+                position: [100., 100., 100.],
+                ..ball
+            }
+            .state(&shape, 0),
+        )
+        .unwrap();
+    let claims = truth.claim(&held, 500_000_000, f32::INFINITY).unwrap();
+    assert!(claims[0].cap.1.metres < 0.);
+    assert_eq!(claims[0].belief.metres, f64::INFINITY);
+}
+
+#[test]
+fn wire_ingest_preserves_flight_and_contact_sequence() {
+    use fore::bounds::Models;
+    use fore::bounds::Workspace;
+    use fore::clock::Exchange;
+    use fore::twin::Heard;
+    use fore::twin::Neighbours;
+    use fore::twin::ingest;
+    let shape = shape().unwrap();
+    let models = Models::new([shape.clone()]);
+    let mut table = Neighbours::new(10);
+    let mut workspace = Workspace::default();
+    let mut message = Message {
+        robot: 42,
+        seq: 1,
+        sent_ns: 0,
+        body: Body::State(sample(0.).state(&shape, 0)),
+    };
+    let decoded = Message::decode(&message.encode().unwrap()).unwrap();
+    assert_eq!(
+        ingest(&mut table, &mut workspace, &models, &decoded, 0).unwrap(),
+        Heard::Kept
+    );
+    table.ping(42, 0);
+    table.pong(
+        42,
+        Exchange {
+            ping_sent_ns: 0,
+            ping_received_ns: 0,
+            pong_sent_ns: 0,
+            pong_received_ns: 0,
+        },
+    );
+    let snap = table.snapshot(0);
+    let human = human();
+    assert!(
+        human
+            .projected_gap(snap.seen[0].geometry.as_deref().unwrap(), 0.5, 0.5)
+            .unwrap()
+            < 0.
+    );
+    message.seq = 2;
+    message.body = Body::State(
+        Sample {
+            contact: true,
+            ..sample(0.)
+        }
+        .state(&shape, 0),
+    );
+    assert_eq!(
+        ingest(&mut table, &mut workspace, &models, &message, 0).unwrap(),
+        Heard::Kept
+    );
+    assert_eq!(
+        ingest(&mut table, &mut workspace, &models, &decoded, 0).unwrap(),
+        Heard::Late
+    );
+    let snap = table.snapshot(100_000_000);
+    assert!(
+        snap.seen[0]
+            .geometry
+            .as_deref()
+            .unwrap()
+            .capsules(0.1)
+            .unwrap()[0]
+            .radius
+            > 4.
+    );
+    message.seq = 3;
+    if let Body::State(state) = &mut message.body {
+        state.model_id[0] ^= 1;
+    }
+    assert_eq!(
+        ingest(&mut table, &mut workspace, &models, &message, 100_000_000).unwrap(),
+        Heard::UnknownModel
+    );
+    assert!(matches!(
+        table
+            .snapshot(100_000_000)
+            .robot_clearance(10, Some(&human)),
+        Answer::Untrusted { .. }
+    ));
+}
+
+#[test]
+fn file_and_embedded_ball_identity_agree() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("fore-ball-{}-{stamp}.urdf", std::process::id()));
+    std::fs::write(&path, URDF).unwrap();
+    let embedded = shape().unwrap();
+    assert_eq!(
+        fore::bounds::file_model_id(&path, Model::GolfBall).unwrap(),
+        embedded.id()
+    );
+    assert_eq!(
+        Shape::load_urdf(Model::GolfBall, &path).unwrap().id(),
+        embedded.id()
+    );
+    std::fs::remove_file(path).unwrap();
+}

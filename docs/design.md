@@ -1604,3 +1604,9 @@ A ball publisher can use `fored --model golf-ball` with the usual id, cell, flee
 options; omit `--urdf` for its embedded model. The existing `fore-robot` script runner explicitly
 refuses this family: the round-2 ball controller must publish `Sample::state` on the bus with
 position and velocity sampled together. It cannot reuse an arm/walker motion script.
+
+Projection certifies clearance, not actuator feasibility: each controller still enforces its
+own model's rate caps. Waypoint offsets refer to `Snapshot::at_ns`, not to reply receipt.
+Include an initial hold covering computation/dispatch latency, follow the certified absolute
+timetable and reject an answer received too late; shifting the whole plan later needs a new
+query. The query timing excludes waypoint reconstruction and IPC transport.
