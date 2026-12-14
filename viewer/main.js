@@ -78,7 +78,7 @@ let framesSeen = 0;
 let selected = null;
 let everClosed = false;
 let following = params.has("follow");
-const geometryMode = params.get("geometry") ?? "overlay";
+const geometryMode = params.get("geometry") ?? (["fore", "fore-deaf"].includes(params.get("recording")) ? "meshes" : "overlay");
 robots.mode = ["meshes", "overlay", "collision", "capsules"].includes(geometryMode) ? geometryMode : "meshes";
 let delayPending = params.has("delay") ? Number(params.get("delay")) : null;
 document.getElementById("follow").checked = following;
@@ -86,6 +86,7 @@ document.getElementById("geometry-mode").value = robots.mode;
 
 let recorded = false;
 let replayAlpha = 0;
+let ballHistory = [];
 let replayControl = null;
 let replayFailed = false;
 let link = { send: () => false };
@@ -104,6 +105,13 @@ function prepareFrame(frame) {
     }));
 }
 const handlers = {
+  onRecording(frames) {
+    const ball = hello.robots.find(robot => robot.model === "golf-ball");
+    ballHistory = ball ? frames.flatMap(frame => {
+      const pose = frame.truth.find(robot => robot.id === ball.id)?.pose;
+      return pose ? [{ t: frame.t, point: [pose.x, pose.y, pose.z] }] : [];
+    }) : [];
+  },
   onPosition(alpha) { replayAlpha = alpha; },
   onReplayError: replayError,
   onSeek() { from = to = null; framesSeen = 0; },
@@ -184,8 +192,8 @@ const handlers = {
   },
 };
 const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-const replayUrl = params.get("replay") ?? (params.get("recording") === "figure8"
-  ? "recordings/figure8.jsonl.gz" : null) ?? (!local && !params.has("live") && !params.has("ws")
+const replayUrl = params.get("replay") ?? (["demo", "figure8", "fore", "fore-deaf"].includes(params.get("recording"))
+  ? `recordings/${params.get("recording")}.jsonl.gz` : null) ?? (!local && !params.has("live") && !params.has("ws")
   ? "recordings/demo.jsonl.gz" : null);
 if (replayUrl) {
   playRecording(replayUrl, handlers).then(control => { replayControl = control; }).catch(replayError);
@@ -309,6 +317,11 @@ function draw(now, dt) {
     const t = replayUrl ? replayAlpha : Math.min(1, Math.max(0, (now - to.at) * (hello.rate_hz ?? 20) / 1000));
     robots.pose(from, to, t);
     stage.setBox(from?.box_event, to.box_event, t);
+    const time = from.t + (to.t - from.t) * t;
+    const ball = robots.list.find(robot => robot.model === "golf-ball");
+    const recent = selected === null ? ballHistory.filter(p => p.t <= time && p.t >= time - 2).map(p => p.point) : [];
+    if (recent.length && ball?.heard) recent.push(ball.marker.position.toArray());
+    stage.setBallTrail(recent);
     const view = selected === null ? undefined : to.viewsByViewer.get(selected);
     const viewBefore = selected === null ? undefined : from.viewsByViewer.get(selected);
     stage.setAdvisoryArc(selected === 22 && params.get("arc") === "1" ? view?.byId.get(21)?.advisory_arc : null);

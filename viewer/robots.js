@@ -92,7 +92,7 @@ export class Robots {
       this.world.add(root, handle, shadowProxy);
       const marker = info.model === 'golf-ball' ? new THREE.Mesh(
         new THREE.SphereGeometry(0.07, 16, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffff55, transparent: true, opacity: 0.25, wireframe: true, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ color: 0xffff55, transparent: true, opacity: 0.9, fog: false, wireframe: true, depthWrite: false }),
       ) : null;
       if (marker) { marker.visible = false; this.world.add(marker); }
       const robot = {

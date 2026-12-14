@@ -9,6 +9,8 @@ const ACCENT = 0x6fcf9b;
 const HOME = { position: [0, 2.8, 5.0], target: [0, 0.55, 0.1] };
 // How quickly the camera closes on a robot it follows, per second.
 const FOLLOW_RATE = 4;
+// Side-on, with +X (the flight) running left to right. Values use the legacy Y-up camera input.
+const GOLF_HOME = { position: [8.25, 7, 20], target: [8.25, 1.2, 0] };
 const JOBS_HOME = { position: [0, 3.8, 7.5], target: [0, 0.8, 0.1] };
 
 export function createStage() {
@@ -95,6 +97,10 @@ export function createStage() {
   const millimetres = v => [v[0] * 1000, -v[2] * 1000, v[1] * 1000];
   const arc = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf3d36b, transparent: true, opacity: 0.35 }));
   world.add(arc);
+  const trail = new THREE.Line(new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0xffff55, fog: false }));
+  trail.name = "ball-trail";
+  world.add(trail);
   let home = HOME;
   function resetView(view = home) {
     cinema.camera.set({ projection: "perspective", fov: 40, up: [0, 0, 1],
@@ -136,6 +142,11 @@ export function createStage() {
         arc.geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
       }
     },
+    setBallTrail(points) {
+      trail.visible = points.length > 1;
+      trail.geometry.dispose();
+      trail.geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
+    },
     setFixtures(list) {
       home = list.length ? JOBS_HOME : HOME;
       clearMeshes(fixtures);
@@ -147,7 +158,9 @@ export function createStage() {
     async setCells(list) {
       const fore = list.some(cell => cell.name === "FORE");
       floor.position.x = grid.position.x = fore ? 10000 : 0;
-      if (fore) home = { position: [8, 10, 24], target: [8, 0.8, 0] };
+      if (fore) home = GOLF_HOME;
+      scene.fog.near = fore ? 35000 : 10000;
+      scene.fog.far = fore ? 65000 : 24000;
       // The names are painted to a canvas, which needs the font first. A blocked font host must
       // not stop the page.
       await document.fonts.load("600 56px 'IBM Plex Sans Condensed'").catch(() => {});

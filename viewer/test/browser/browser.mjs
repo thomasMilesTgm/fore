@@ -237,13 +237,8 @@ try {
     assert.deepEqual(errors, []);
   }
   for (const layout of ['fore', 'fore-deaf']) {
-    if (bridge) {
-      bridge.kill('SIGTERM');
-      await new Promise(r => bridge.exitCode === null && bridge.signalCode === null ? bridge.once('exit', r) : r());
-    }
-    bridge = spawn(resolve('target/debug/fore-bridge'), ['--simulate', '--layout', layout, '--port', '18553'], { stdio: 'ignore' });
     const started = Date.now();
-    await call('Page.navigate', { url: `http://127.0.0.1:${port}/?ws=ws://127.0.0.1:18553&select=22&arc=1` });
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/?recording=${layout}` });
     while (!await evaluate('document.documentElement.dataset.state === "live" && document.documentElement.dataset.meshes === "ready"')) {
       assert.ok(Date.now() - started < 300000, `${layout} loads`);
       await sleep(100);
@@ -258,14 +253,36 @@ try {
       });
     })()`), true, 'default golf framing contains golfer and target');
     assert.equal(await evaluate('["club", "tee"].every(name => app.robots.byId.get(20).links.some(link => link.name === name))'), true, 'club and tee assembly');
-    const animationStart = Date.now();
-    const complete = layout === 'fore'
-      ? 'Math.abs(app.robots.byId.get(22).current?.pose.y ?? 0) > 0.3'
-      : '(app.robots.byId.get(22).current?.joints.fall ?? 0) > 1.5';
-    while (!await evaluate(complete)) {
-      assert.ok(Date.now() - animationStart < 20000, `${layout} animation completes`);
-      await sleep(100);
+    const twoFrames = 'await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
+    await evaluate(`document.querySelector('#replay-play').click();
+      document.querySelector('#replay-time').value=${layout === 'fore' ? 4.8 : 5.2};
+      document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+    assert.match(await evaluate('document.querySelector("#caption").textContent'),
+      layout === 'fore' ? /misses/ : /hit/);
+    await evaluate(`window.golfCamera = app.stage.cinema.camera.toJSON();
+      app.stage.resetView({ position: [16.5, 2, 4], target: [16.5, 0.7, 0] });
+      document.querySelector('#reset-view').click();${twoFrames}`);
+    assert.deepEqual(await evaluate('app.stage.cinema.camera.toJSON()'), await evaluate('golfCamera'), 'reset restores golf camera');
+    const positions = await evaluate(`await (async () => {
+      const { THREE } = await import('./runtime.js');
+      return [20, 21, 22].map(id => app.robots.byId.get(id).handle.getWorldPosition(new THREE.Vector3()).project(app.stage.camera).toArray());
+    })()`);
+    assert.ok(positions.every(p => Math.abs(p[0]) < 0.9 && Math.abs(p[1]) < 0.9), 'golfer, ball and target in frame');
+    assert.ok(positions[2][0] - positions[0][0] > 0.8, 'flight reads left to right');
+    assert.equal(await evaluate('app.stage.world.getObjectByName("ball-trail").visible'), true, 'ground truth ball trail survives seeking');
+    await screenshot(`${layout}-key`);
+    for (const time of [3.2, 4.2, 1]) {
+      await evaluate(`document.querySelector('#replay-time').value=${time};
+        document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
+      assert.equal(await evaluate(`await (async () => {
+        const { THREE } = await import('./runtime.js');
+        const points = app.stage.world.getObjectByName('ball-trail').geometry.attributes.position;
+        return Array.from({length: points.count}, (_, i) => new THREE.Vector3().fromBufferAttribute(points, i)
+          .multiplyScalar(1000).project(app.stage.camera)).every(p => Math.abs(p.x) < 0.9 && Math.abs(p.y) < 0.9);
+      })()`), true, 'flight path stays framed through swing, apex and backward seek');
     }
+    await evaluate(`document.querySelector('#replay-time').value=6;
+      document.querySelector('#replay-time').dispatchEvent(new Event('input'));${twoFrames}`);
     assert.equal(await evaluate('app.robots.byId.get(21).marker.visible'), true, 'visible ball marker');
     const target = await evaluate('app.robots.byId.get(22).current');
     if (layout === 'fore') {
@@ -278,7 +295,7 @@ try {
     await screenshot(layout);
     assert.deepEqual(errors, []);
   }
-  console.log(process.env.FORE_TEST_GOLF_ONLY ? 'browser: both golf takes passed' : 'browser: assemblies, tree selection, 9 capsule assertions, 19 lifecycle assertions, controls, captions, corrupt STL, mesh/kernel fallback live local meshes and both golf takes passed');
+  console.log(process.env.FORE_TEST_GOLF_ONLY ? 'browser: both recorded golf takes passed' : 'browser: assemblies, tree selection, 9 capsule assertions, 19 lifecycle assertions, controls, captions, corrupt STL, mesh/kernel fallback live local meshes and both recorded golf takes passed');
 } finally {
   ws?.close();
   for (const process of [chrome, server, bridge].filter(Boolean)) {

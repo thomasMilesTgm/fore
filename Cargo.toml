@@ -63,3 +63,7 @@ debug-assertions = true
 name = "fore_proof"
 test = true
 required-features = ["bridge"]
+
+[[example]]
+name = "recording_golf_gap"
+required-features = ["bridge"]
