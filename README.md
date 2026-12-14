@@ -110,6 +110,12 @@ and stays in both (2 joins, 0 leaves); arms hear only their cell partner and the
 LEAVE is sent when a robot moves beyond a cell's departure threshold, which this route never
 does. The two-arm layout remains available.
 
+The proposed `jobs` box-circulation layout is not runnable yet. For the currently drawn 0.12 m cube,
+floor pickup requires a humanoid crouch or a raised collection spot: the current fixed-height
+humanoid cannot reach that box on the floor. A taller parcel is another unverified option. `cargo run --example jobs_reach` reproduces the reach preflight;
+see [the design constraint](docs/design.md#jobs-floor-pickup-preflight). Continue using `five`
+for the demo and the figure-eight layout in Tutorial Part 2.
+
 For live viewing, `scripts/viewer` fetches models and builds the host bridge with
 `cargo build --features bridge --bin fore-bridge` before starting it. The first build takes
 a few minutes; `FORE_BRIDGE_BIN` can select an already-built host binary.

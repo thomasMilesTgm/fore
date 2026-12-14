@@ -214,6 +214,45 @@ impl Tree {
         joints
     }
 
+    /// Forward kinematics in metres, in link order. Used to verify scripted contact points.
+    /// This does not replace golf's collision geometry or clearance checks.
+    pub fn placements(
+        &self,
+        base: Isometry3,
+        positions: &[f32],
+    ) -> Result<Vec<Isometry3>, KinematicsError> {
+        self.check_positions(positions)?;
+        if !base.translation.is_finite() || !base.rotation.is_finite() {
+            return Err(KinematicsError::NotFinite);
+        }
+        let mut placed = Vec::with_capacity(self.links.len());
+        for link in &self.links {
+            let at = match &link.joint {
+                None => base,
+                Some(joint) => {
+                    let relative = match &joint.motion {
+                        None => Isometry3::IDENTITY,
+                        Some(motion) => {
+                            let value = f64::from(positions[motion.index]);
+                            match motion.kind {
+                                MotionKind::Prismatic => {
+                                    Isometry3::from_parts(motion.axis * value, Rotation3::IDENTITY)
+                                }
+                                _ => Isometry3::from_parts(
+                                    Vector3::ZERO,
+                                    Rotation3::from_axis_angle(motion.axis, value),
+                                ),
+                            }
+                        }
+                    };
+                    placed[joint.parent] * joint.origin * relative
+                }
+            };
+            placed.push(at);
+        }
+        Ok(placed)
+    }
+
     /// Refuses `positions` unless there is one finite position for each moving joint, within
     /// [`Motion::limits_as_f32`].
     pub fn check_positions(&self, positions: &[f32]) -> Result<(), KinematicsError> {

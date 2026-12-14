@@ -821,3 +821,23 @@ The optional STATE cargo extension is specified in [wire.md](wire.md#optional-bo
 It describes a single box, separately from robot geometry. The box is excluded from claims
 and cones. The bridge is an observer, never an authority for robot job decisions.
 These are foundations only; they do not yet constitute an accepted jobs demo.
+
+### Jobs floor-pickup preflight
+
+`cargo run --example jobs_reach` checks the loaded humanoid's reach. At the existing
+fixed pelvis height, both shoulders are 1.027376 m high. The chain below each shoulder
+has total joint-origin length 0.356974 m, and the terminal hand-link extent is 0.141 m.
+Even allowing every segment to point straight down, every hand point therefore remains
+at least 0.529402 m above the floor. Joint limits can only reduce this reach. The torso
+joint rotates about Z; changing leg joints does not lower the fixed-height base.
+A 0.12 m box resting on the floor cannot be picked by the requested scripted arm pose.
+
+For the chosen 0.12 m cube, resolving this requires represented vertical base motion for
+crouching, or a raised collection spot instead of a floor pickup. A taller parcel with a high
+grasp point is another possible design; its complete pickup/place reach and clearance have not
+been verified. Box dimensions were not specified in the request. Vertical motion must be included in the controller's
+translation budget, local queries, model placements and claim checks; changing a viewer pose
+alone would be incorrect. This choice is pending. The preflight is not `jobs_proof` and provides
+no cycle, deadlock or clearance acceptance result. `five` remains the demo and `arms` is unchanged.
+The new FK helper is compared with golf world placements for both loaded models across five
+joint configurations; scripts still must verify their actual contact waypoints.

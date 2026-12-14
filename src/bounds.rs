@@ -783,6 +783,65 @@ mod model_tests {
     };
 
     #[test]
+    fn scripted_fk_matches_golf_world_placements() {
+        use golf::spaces::Isometry3;
+        use golf::spaces::Rotation3;
+        use golf::spaces::Vector3;
+        for (model, path) in [
+            (Model::RebotArm, ARM_URDF_PATH),
+            (Model::Rpo, HUMANOID_URDF_PATH),
+        ] {
+            let shape = Shape::load_urdf(model, Path::new(path)).expect("loaded model");
+            for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                let mut joints: Vec<f32> = shape
+                    .tree()
+                    .moving_joints()
+                    .iter()
+                    .map(|(_, m)| {
+                        let (lo, hi) = m.limits_as_f32();
+                        lo + (hi - lo) * fraction
+                    })
+                    .collect();
+                if model == Model::RebotArm {
+                    joints[7] = -joints[6];
+                }
+                let pose = Pose {
+                    x: 1.2,
+                    y: -0.4,
+                    yaw: 0.7,
+                };
+                let base = Isometry3::from_parts(
+                    Vector3::new(
+                        f64::from(pose.x),
+                        f64::from(pose.y),
+                        f64::from(shape.base_height),
+                    ),
+                    Rotation3::from_rotation_z(f64::from(pose.yaw)),
+                );
+                let fk = shape.tree().placements(base, &joints).expect("valid FK");
+                let geometry = shape.positioned(pose, &joints).expect("valid golf state");
+                let golf = geometry
+                    .borrow_dependent()
+                    .placements()
+                    .expect("golf placements");
+                for (link, at) in shape.tree().links().iter().zip(fk) {
+                    let index = shape
+                        .robot
+                        .as_ref()
+                        .unwrap()
+                        .robot
+                        .links()
+                        .iter()
+                        .position(|candidate| candidate.name() == link.name)
+                        .unwrap();
+                    let p = golf[index].position();
+                    assert!((at.translation - Vector3::new(p.x, p.y, p.z) / 1000.).length() < 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn elevated_mount_changes_identity_and_geometry_but_not_reach_or_caps() {
         let path = Path::new(ARM_URDF_PATH);
         let floor = Shape::load_urdf(Model::RebotArm, path).expect("arm model");
