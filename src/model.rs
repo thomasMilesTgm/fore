@@ -49,6 +49,13 @@ impl Sizes {
     }
 }
 
+/// Fixed mounting height used only by the jobs layout, in metres.
+pub const JOBS_PLATFORM_HEIGHT: f32 = 1.1;
+pub const JOBS_ARM: Sizes = Sizes {
+    base_height: JOBS_PLATFORM_HEIGHT,
+    ..REBOT_ARM
+};
+
 pub const REBOT_ARM: Sizes = Sizes {
     base_height: 0.,
     links: &[

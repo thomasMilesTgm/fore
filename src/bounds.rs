@@ -96,14 +96,23 @@ impl Shape {
     }
 
     pub fn load_urdf(model: Model, path: &Path) -> Result<Self, TwinError> {
+        Self::load_urdf_with_sizes(model, path, Sizes::of(model))
+    }
+
+    /// Load a mounting variant. Height participates in identity and all world placements.
+    pub fn load_urdf_with_sizes(
+        model: Model,
+        path: &Path,
+        sizes: &Sizes,
+    ) -> Result<Self, TwinError> {
         let xml = std::fs::read_to_string(path)?;
         Self::with_robot(
             model,
             &xml,
-            Sizes::of(model),
+            sizes,
             &Limits::of(model),
             Robot::load_urdf(path)?,
-            file_model_id(path, model)?,
+            file_model_id_with_sizes(path, model, sizes)?,
         )
     }
 
@@ -558,13 +567,21 @@ impl OwnedState {
 }
 
 pub fn file_model_id(path: &Path, model: Model) -> Result<wire::ModelId, TwinError> {
+    file_model_id_with_sizes(path, model, Sizes::of(model))
+}
+
+pub fn file_model_id_with_sizes(
+    path: &Path,
+    model: Model,
+    sizes: &Sizes,
+) -> Result<wire::ModelId, TwinError> {
     use sha2::Digest;
     let xml = std::fs::read_to_string(path)?;
     let document = roxmltree::Document::parse(&xml)?;
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut hash = sha2::Sha256::new();
     hash.update(b"fore-golf-model-v2\0");
-    hash.update(model_id(&xml, Sizes::of(model), &Limits::of(model)));
+    hash.update(model_id(&xml, sizes, &Limits::of(model)));
     hash.update(SIMULATION_REVISION.as_bytes());
     let manifest = std::fs::read_to_string(path.with_extension("mesh-digests")).ok();
     for mesh in document
@@ -764,6 +781,31 @@ mod model_tests {
         base_turn_rate: 0.,
         joint_turn_rate: 1.,
     };
+
+    #[test]
+    fn elevated_mount_changes_identity_and_geometry_but_not_reach_or_caps() {
+        let path = Path::new(ARM_URDF_PATH);
+        let floor = Shape::load_urdf(Model::RebotArm, path).expect("arm model");
+        let raised = Shape::load_urdf_with_sizes(Model::RebotArm, path, &crate::model::JOBS_ARM)
+            .expect("elevated arm model");
+        assert_ne!(floor.id(), raised.id());
+        assert_eq!(floor.reach(), raised.reach());
+        let pose = Pose {
+            x: 0.,
+            y: 0.,
+            yaw: 0.,
+        };
+        let joints = vec![0.; floor.tree().joint_count()];
+        let a = floor.capsules(pose, &joints).expect("floor pose");
+        let b = raised.capsules(pose, &joints).expect("raised pose");
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.speed, b.speed);
+            for (a, b) in [(a.a, b.a), (a.b, b.b)] {
+                assert_eq!([a[0], a[1]], [b[0], b[1]]);
+                assert!((b[2] - a[2] - crate::model::JOBS_PLATFORM_HEIGHT).abs() < 1e-6);
+            }
+        }
+    }
 
     #[test]
     fn identity_covers_exact_urdf_geometry_and_speed_limits() {
