@@ -4,6 +4,7 @@
 //! where it could be. Neighbors turn that into a cone: every place the robot could have reached
 //! since the update was sent.
 
+extern crate self as fore;
 pub mod ballistic;
 pub mod bounds;
 #[cfg(feature = "bridge")]
@@ -11,13 +12,15 @@ pub mod bridge;
 pub mod cells;
 pub mod cli;
 pub mod clock;
+pub mod control;
+pub mod controller;
 pub mod dodge;
 pub mod environment;
-pub mod fore_scene;
-pub mod jobs;
 pub mod joints;
 pub mod local;
 pub mod model;
+#[cfg(test)]
+#[path = "../demos/figure8/src/motion.rs"]
 pub mod motion;
 pub mod net;
 pub mod os;
@@ -27,3 +30,5 @@ pub mod rt;
 pub mod time;
 pub mod twin;
 pub mod wire;
+
+pub mod config;

@@ -11,13 +11,11 @@ use crate::wire::Body;
 use crate::wire::Message;
 use crate::wire::State;
 use crate::wire::ViewEntry;
-pub mod fore_sim;
 pub mod frame;
 pub mod live;
 pub mod recording;
 pub mod scene;
 pub mod server;
-pub mod sim;
 pub mod world;
 
 /// One thing the bridge heard.
@@ -133,3 +131,7 @@ impl Inputs {
         }
     }
 }
+
+pub mod runner;
+pub use runner::Demo;
+pub use runner::Simulation;

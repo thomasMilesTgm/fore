@@ -8,7 +8,7 @@ Dated runs, methods and sizing results are in [measurements.md](measurements.md)
 
 | Program | Runs on | Job |
 | --- | --- | --- |
-| `fore-robot` | each QNX node | Simulates motion, publishes joints, queries clearance. |
+| the demo controller | each QNX node | Simulates motion, publishes joints, queries clearance. |
 | `fored` | each QNX node | Publishes joints, reconstructs bounds, answers queries. |
 | `fore-bridge` | Linux host | Checks the claim and feeds the viewer. |
 | `viewer/` | browser | Shows ground truth and what any one robot believes. |
@@ -17,7 +17,8 @@ One node is one robot: the node plays the companion computer in the robot's cabi
 
 ## Crate layout
 
-One crate, `fore`. Library modules, each with its own unit tests:
+The root `fore` library has the modules below. Demo and launcher crates are described in
+[adding a demo](#crate-layout-and-adding-a-demo).
 
 | Module | Holds |
 | --- | --- |
@@ -31,14 +32,16 @@ One crate, `fore`. Library modules, each with its own unit tests:
 | `os` | The error type for a failed system call. |
 | `bounds` | Model identity, registry, pose bounds, clearance and containment. |
 | `twin` | Cached neighbour bounds, their ages and controller answers. |
-| `motion` | Motion scripts, rate limiter and controller speed rule. |
-| `cli` | The command-line options `fored` and `fore-robot` share. |
+| `control` | Generic clearance scaling and retreat time bounds. |
+| `controller` | Connection/reconnect, sample publication and control ticker API. |
+| `config` | Model, mounting, cell and ground-contract startup data. |
+| `cli` | The command-line options `fored` and the demo controller share. |
 | `rt` | Fixed-priority loops: QNX timer pulses, or portable sleeps. |
 | `local` | Controller queries: QNX messages, or Unix sockets. |
 | `bridge` | Scene, claim checks, viewer frames and sources; behind the bridge feature. |
 
-Binaries are in `src/bin/`. `fored` and `fore-robot` build for QNX and for Linux. `fore-bridge` is
-host only and sits behind the `bridge` cargo feature, so its dependencies never reach the QNX build.
+`src/bin/fored.rs` and demo controllers build for QNX and Linux. Demo bridges and the root
+replay binary are host tools behind the `bridge` feature.
 
 Everything specific to QNX is behind `cfg(target_os = "qnx")` in `rt` and `local`, with the kernel
 declarations the `libc` crate lacks or gets wrong in the private `qnx_sys`. The rest is
@@ -55,8 +58,8 @@ All robot traffic is UDP on the nodes' shared network.
 | States for cell *n* | `239.70.82.(1+n):7400` multicast | `fored` | state | 50 Hz |
 | Ping and pong | unicast to a robot's ping port | `fored` | ping, pong | 1 Hz per neighbor |
 | Injected delay | unicast to a robot's ping port | `fore-bridge` | set-delay | on change |
-| Joint states | `127.0.0.1:7401` | `fore-robot` | state with joints and model id | 100 Hz |
-| Ground truth | `239.70.82.250:7402` multicast | `fore-robot` | joint state | 100 Hz |
+| Joint states | `127.0.0.1:7401` | the demo controller | state with joints and model id | 100 Hz |
+| Ground truth | `239.70.82.250:7402` multicast | the demo controller | joint state | 100 Hz |
 | Views | `239.70.82.251:7403` multicast | `fored` | view | 50 Hz |
 
 Every message is in [`wire.md`](wire.md). Cell A is 0 and cell B is 1.
@@ -75,7 +78,7 @@ instrumentation too: each lists the neighbor states the robot holds and the age 
 Each view is one datagram: at most 16 entries, 412 bytes including the header, below the
 1,400-byte limit. Five robots send 250 view datagrams/s at 50 Hz (150 more than at 20 Hz).
 
-`fore-robot` and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
+the demo controller and `fored` share the node's clock, so `fored` publishes a state with the `sent_ns` of
 the joint state it was computed from. Age then counts from when the joints were sampled.
 
 Fixed robots (base speed cap zero) publish and listen only in their home cell. Mobile robots
@@ -139,7 +142,7 @@ is only a label and never establishes identity.
 Every daemon loads both demo models at startup into a registry keyed by this hash. `--urdf` supplies
 its own model; `--arm-urdf` and `--humanoid-urdf` supply the other models. Defaults are the fetched
 files under `models/` on the host, with the same relative paths under `/data/models/` on QNX.
-The bridge loads the same files through its existing two URDF options. `scripts/demo` deploys both
+The bridge loads the same files through its existing two URDF options. `fore-launch` deploys both
 URDFs and exactly the meshes golf loads: collision elements, or visuals for a link with no
 collisions. An adjacent `.mesh-digests` file records each omitted visual's filename, byte length
 and SHA-256 hex digest, separated by tabs. The deployment script computes these from the source
@@ -290,7 +293,7 @@ This argument depends on all of the following, in addition to the cone and clock
 - Startup uses an explicit fleet barrier. Every daemon receives repeated
   `--expect id@model@x,y,yaw` options describing the initial fleet, including itself. Each daemon
   computes initial shared cells from those bases and models with the publisher's reach rule.
-  `scripts/demo` fills these from the layout and starts all daemons before controllers. Each
+  `fore-launch` fills these from the layout and starts all daemons before controllers. Each
   controller publishes its current pose and prospective motion plan while holding still until its
   daemon has a committed usable state and a usable clock bound for every expected other robot in a
   cell it listens to. An unheard controller cannot be replaced by a measured answer about just one
@@ -446,7 +449,7 @@ no timing promise there, and a ticker's priority is ignored.
 
 ## Queries
 
-`fore-robot` asks `fored` one thing: is my planned motion clear of every neighbor's cone?
+the demo controller asks `fored` one thing: is my planned motion clear of every neighbor's cone?
 
 - Request: the model id, sample sequence, sample time, base pose, joint count, joints and plan.
   The model id is the same hash as on the wire and must match the daemon's own robot model.
@@ -547,8 +550,8 @@ With fetched models, run:
 
 ```bash
 cargo run --features bridge --example gap_probe
-cargo run --features bridge --example figure8_proof
-scripts/viewer --simulate
+cargo run -p fore-figure8 --features bridge --example figure8_proof
+cargo run -p fore-launch -- five viewer --simulate
 ```
 
 `gap_probe` scans the humanoid's full gait through the gap against the actual tucked geometry
@@ -831,8 +834,8 @@ observations of this sampled run, not a proof that the claim always holds.
 
 ## Jobs parcel demo
 
-Run `scripts/demo start jobs` on the QNX fleet and `scripts/viewer --layout jobs` on
-its host, or `scripts/viewer --simulate --layout jobs` without QNX. `five` remains
+Run `cargo run -p fore-launch -- jobs start` on the QNX fleet and `cargo run -p fore-launch -- jobs viewer` on
+its host, or `cargo run -p fore-launch -- jobs viewer --simulate` without QNX. `five` remains
 unchanged for Tutorial Part 2, as does the two-arm `arms` layout.
 
 Each cell has two fixed arms on a 1.10 m platform. The parcel is a 0.16 m cube.
@@ -871,7 +874,7 @@ thick tabletop on a 100 mm square pedestal, leaving room for the feet. These
 features replace the old solid viewer boxes. The jobs-only PARK pose is upright:
 the former folded pose crossed the platform.
 
-`cargo test --release --features bridge --test jobs_environment -- --nocapture`
+`cargo test -p fore-jobs --release --features bridge --test jobs_environment -- --nocapture`
 queries the loaded robot collision CAD against these parts with `golf::clearance`.
 It verifies every scripted arm waypoint, including REACH and READY, against its
 own platform, ledge and tray,
@@ -887,7 +890,7 @@ Both humanoid stances and **every 10 ms control step of all three cycles** are
 checked against every fixture. This includes turns, walking gait, approaches,
 lifting, placement and retreat. The required margin is **5 mm**; the measured
 minimum is **9.344515 mm**, at the left distal arm and pick ledge. The full route
-check also runs as a host test in `examples/jobs_proof.rs`. CAD bounds reject far
+check also runs as a host test in `demos/jobs/examples/jobs_proof.rs`. CAD bounds reject far
 pairs; near pairs and reported minima use golf clearance queries in world space.
 No manually placed viewer bounds serve as contact evidence.
 
@@ -898,7 +901,7 @@ horizontal opposing faces. The maximum measured resting gap is 0.000045 mm and
 intersection depth is 0.000034 mm, both below that tolerance.
 This is kinematic contact verification, not a grasp-force or stability simulation.
 
-`cargo run --example jobs_reach` remains a supplementary check of the job's FK
+`cargo run -p fore-jobs --example jobs_reach` remains a supplementary check of the job's FK
 attachment point and joint limits. Its tolerance is 0.001 m. The arm
 contact is `end_link`'s gripper origin; the humanoid contact is the distal tip
 (0.138, -0.005, 0.025) in `left_elbow_yaw_link`, from the model's hand segment.
@@ -992,7 +995,7 @@ mesh query avoids that false witness without exempting any robot surface.
 
 ### Jobs host acceptance
 
-`cargo run --release --features bridge --example jobs_proof` advances deterministic
+`cargo run -p fore-jobs --release --features bridge --example jobs_proof` advances deterministic
 10 ms ticks with the real job controllers, Motion limiters and twin answers; no
 sleeps. It requires three complete ordered cycles, all twelve phase transitions
 per cycle, zero claim/belief violations and zero invalid/unchecked samples.
@@ -1177,10 +1180,9 @@ fresh samples; a permanently overlapping or stale cone can correctly keep motion
 stopped. The ordinary planned-clearance policy is unchanged and is not a swept
 collision certificate. Independent cap/containment and environment checks remain.
 
-The live bridge now refuses startup without `--layout five` or `--layout jobs`,
-with an explanation that model identities differ. Simulation retains its default
-`five` layout; replay needs no layout. This prevents an apparently healthy live
-bridge silently discarding all four elevated-arm models as unknown.
+The selected demo bridge loads that demo’s geometry; the launcher picks its binary from the
+manifest. Figure8 defaults to `five`; jobs always loads elevated-arm models. Replay needs no
+layout or geometry. This prevents a bridge silently discarding elevated-arm states as unknown.
 
 
 ### Historical early-yield acceptance (14 December 2026)
@@ -1250,8 +1252,8 @@ Verification passed:
 - `npm test --prefix viewer` (19 passed) and `python3 scripts/test-viewer-server.py`.
 
 Reproduce the full suites with
-`cargo run --release --features bridge --example jobs_proof -- 20` and
-`cargo run --release --features bridge --example figure8_proof -- 5`.
+`cargo run -p fore-jobs --release --features bridge --example jobs_proof -- 20` and
+`cargo run -p fore-figure8 --release --features bridge --example figure8_proof -- 5`.
 For independent jobs batches, an optional second argument is the first seed:
 `jobs_proof 5 6` runs seeds 6–10. `figure8_proof` accepts the same optional
 first-seed argument; the batch starting at seed 1 also runs the normal profile. The recorded jobs suite used batches 1–5,
@@ -1616,8 +1618,7 @@ its snapshot. Expired holds fail closed. The controller must reject a late reply
 and enforce its own gait and joint limits; a projected answer never bypasses them.
 
 A ball publisher can use `fored --model golf-ball` with the usual id, cell, fleet and socket
-options; omit `--urdf` for its embedded model. The existing `fore-robot` script runner explicitly
-refuses this family: the round-2 ball controller must publish `Sample::state` on the bus with
+options and a `--config` containing the intrinsic ball model. The golf controller publishes `Sample::state` on the bus with
 position and velocity sampled together. It cannot reuse an arm/walker motion script.
 
 Projection certifies clearance, not actuator feasibility: each controller still enforces its
@@ -1938,7 +1939,7 @@ received physical sample even when several arrive in one batch.
 The simulator and the distributed plant both publish the conservative passive
 promise above. Host proof timing does not establish a QNX scheduling bound.
 
-`examples/fore_proof.rs` runs 20 seeds per take and is an ordinary bridge-feature
+`demos/golf/examples/fore_proof.rs` runs 20 seeds per take and is an ordinary bridge-feature
 cargo test. Delivery delays are 0–20 ms with occasional extra 60 ms packets;
 older packets cannot replace newer held states. It requires a strike, response
 within 100 ms of the first in-flight sample, no dodge contact, all listening
@@ -1952,3 +1953,47 @@ After building the bridge-feature binaries, `node scripts/test-fore-live.mjs`
 runs both takes with three separate daemons and three separate controllers,
 checking the live bridge for the dodge, fall and zero claim/belief violations.
 Its logs are kept under `target/fore-live-*`.
+
+## Crate layout and adding a demo
+
+The root package remains `fore`. It owns the twin, bounds, wire protocol, clocks, cells and
+membership, local IPC, networking, real-time ticker, generic geometry and clearance policy.
+`fore::controller::{Twin, Publisher, Ticker}` is the robot-facing API: publish the sampled
+state, ask the daemon about the plan, and hold when an answer is missing or untrusted.
+`fore::dodge::Portion` retains absolute expiry and connection-generation checks; golf owns the
+ball-arc advisory and escape-distance calculation.
+
+`fored --config FILE --model-root DIRECTORY` reads a small serde JSON file. Each model entry
+names its wire model and URDF, with optional mounting height or humanoid XML extension. Those
+inputs participate in the same identity hashing as before. Cell rectangles and the optional
+trusted ground contract are data. Fleet identities and base poses remain repeatable `--expect`
+arguments; `--ignore ID` applies to the selected daemon, with no special target ID in fored.
+The deaf take sets this option only for robot 22 in its manifest.
+
+`demos/figure8`, `demos/jobs` and `demos/golf` own scenes, motion scripts, controller executables,
+simulations, proofs and deployment manifests. Jobs reuses figure8's motion and delayed-network
+simulator through a task interface. Generic fixture storage and tessellation remain in fore;
+jobs constructs its platforms, ledges and parcel. The model assets stay in `models/`, preserving
+viewer and Pages paths. Existing wire model variants and physical bounds remain in fore because
+they are part of its unchanged protocol.
+
+Each demo ships a thin bridge main calling `fore::bridge::runner::main(Some(&Demo))`. The
+`Demo` trait supplies geometry, fixtures and an event source implementing `Simulation`; fore
+owns the world, claim checks, WebSocket server, recording and replay. The root `fore-bridge`
+binary is the generic replay tool. WebSocket/compression dependencies remain behind `bridge`;
+controller and daemon cross-builds do not enable it.
+
+Add a new workspace member, its `daemon.json` and `deployment.json`, and implement those bridge
+traits. Use the existing config tests to compare daemon identities and cells with the scene.
+The launcher discovers manifests from demo directories. It never dispatches a motion script.
+Its command planning is separate from execution: `--dry-run` reads only local manifest data,
+prints commands, and performs no node discovery or network operation. Legacy argument fixtures
+check every deployed robot's bases, peers, ports, CPUs and motion options.
+
+For node discovery, the launcher reads only `vms/<node>/output/options`, extracts
+`OPT_MACADDR`, and selects the matching MAC's latest-expiring DHCP lease from
+`FORE_LEASES` (default `/var/lib/misc/dnsmasq.leases`). `--node NAME=IP` overrides
+lookup for that node. `--key` or `FORE_SSH_KEY` overrides the default SSH key path.
+Normal execution reports short progress messages; `--verbose` shows full commands
+and output. Failures always show the command and its output; `status` and `logs`
+always display their results.

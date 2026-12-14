@@ -1,0 +1,29 @@
+[package]
+name = "fore-jobs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+fore = { path = "../.." }
+anyhow = "1"
+thiserror = "2"
+golf = { git = "https://github.com/thomasMilesTgm/DesignOnce", rev = "9798e36b8a101e2a6dfa9b11adf74aa9f1098850" }
+fore-figure8 = { path = "../figure8" }
+
+[features]
+bridge = ["fore/bridge", "fore-figure8/bridge"]
+
+[[bin]]
+name = "fore-jobs-robot"
+path = "src/main.rs"
+
+[[bin]]
+name = "fore-jobs-bridge"
+path = "src/bridge_main.rs"
+required-features = ["bridge"]
+
+[[example]]
+name = "jobs_proof"
+test = true
+required-features = ["bridge"]

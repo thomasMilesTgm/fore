@@ -35,7 +35,7 @@ const NS_PER_MS: u64 = 1_000_000;
 // One interval to consume the reply and one to execute it. Include the clock
 // offset's possible drift during that span and conversion to the slower clock.
 const RETREAT_FUTURE_NS: u64 =
-    (2 * crate::motion::MAX_STEP_NS * (1_000_000 + clock::MAX_DRIFT_PPM))
+    (2 * crate::control::MAX_STEP_NS * (1_000_000 + clock::MAX_DRIFT_PPM))
         .div_ceil(1_000_000 - clock::MAX_DRIFT_PPM);
 
 pub use crate::bounds::Shape;
@@ -683,7 +683,7 @@ impl Snapshot {
                         neighbour: seen.robot,
                     };
                 }
-                if before.min(after) <= crate::motion::SLOW_DOWN_M {
+                if before.min(after) <= crate::control::SLOW_DOWN_M {
                     gain = gain.min(after - before);
                 }
             }

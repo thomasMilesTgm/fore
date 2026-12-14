@@ -126,7 +126,7 @@ const handlers = {
       ui.setNotice({
         title: "Not connected to fore-bridge",
         lines: [`Connection to ${url} failed or closed. The browser cannot distinguish a stopped bridge from an Origin refusal (403). Open this page through localhost or 127.0.0.1. Last poses are stale. Start locally with:`],
-        commands: ["scripts/viewer --simulate    # simulated robots, no other setup", "scripts/viewer               # the robots on the QNX nodes"],
+        commands: ["cargo run -p fore-launch -- five viewer --simulate    # simulated robots, no other setup", "cargo run -p fore-launch -- five viewer               # the robots on the QNX nodes"],
         after: ["This page reconnects by itself."],
       });
     } else if (state === "connecting" && !everClosed) {
@@ -270,7 +270,7 @@ function readouts(frame) {
     ui.setNotice(quiet ? {
       title: "Connected, but no robot has been heard",
       lines: ["The bridge is listening on the nodes' network and nothing is publishing ground truth. Start the robots on the QNX nodes (SETUP.md), or see the whole thing with simulated robots:"],
-      commands: ["scripts/viewer --simulate"],
+      commands: ["cargo run -p fore-launch -- five viewer --simulate"],
     } : null);
   }
   const view = selected === null ? null : frame.viewsByViewer.get(selected);

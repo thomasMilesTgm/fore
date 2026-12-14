@@ -18,7 +18,7 @@ Linux host.
 - **QEMU** (`qemu-system-x86_64`) with KVM access, plus `brctl` (`bridge-utils`), `ifconfig`
   (`net-tools`) and `dnsmasq`, which the SDP's VM scripts call.
 - **bash**, **OpenSSH** (`ssh`, `scp`, `ssh-keygen`), **git** and **python3**, which the scripts in
-  `scripts/` call: `scripts/vm` uses OpenSSH, `scripts/fetch-models` uses git and `scripts/viewer`
+  `scripts/` call: `scripts/vm` uses OpenSSH, `scripts/fetch-models` uses git and `cargo run -p fore-launch -- five viewer`
   uses python3 to serve the page. Nothing else has to be installed.
 
 ## 2. Build
@@ -129,22 +129,22 @@ It should print `tcp ok` and `udp ok`.
 
 ## 7. Run the robots
 
-Each node runs a twin daemon (`fored`) and a stand-in robot (`fore-robot`) for every robot it
+Each node runs a twin daemon (`fored`) and a stand-in robot (the demo controller) for every robot it
 hosts.
 
 ```bash
 scripts/fetch-models      # once: the robots' URDFs go to the nodes
-scripts/demo build        # fored and fore-robot for QNX
-scripts/demo push
-scripts/demo start        # one arm on each node (or: scripts/demo start five)
-scripts/demo status       # threads with their priorities, and each log's last line
-scripts/demo logs node1
-scripts/demo stop
+cargo run -p fore-launch -- arms build        # fored and fore-figure8-robot for QNX
+cargo run -p fore-launch -- arms push
+cargo run -p fore-launch -- arms start        # one arm on each node (or: cargo run -p fore-launch -- five start)
+cargo run -p fore-launch -- arms status       # threads with their priorities, and each log's last line
+cargo run -p fore-launch -- arms logs node1
+cargo run -p fore-launch -- arms stop
 ```
 
-`scripts/demo start` stops any robots already running first, and checks that each robot it
+`cargo run -p fore-launch -- arms start` stops any robots already running first, and checks that each robot it
 starts is still running a second later. `FORE_ROBOT_ARGS` passes more options to every
-`fore-robot`: `FORE_ROBOT_ARGS=--ignore-twin scripts/demo start five` shows what the twin
+the demo controller: `FORE_ROBOT_ARGS=--ignore-twin cargo run -p fore-launch -- five start` shows what the twin
 prevents. The logs in `/data/log` grow by about 40 MB a day for each robot.
 
 In layout `five`, robots compute membership from reach. The middle arms span both cells;
@@ -165,21 +165,21 @@ checks the claim and serves what it hears over a WebSocket. One command builds a
 bridge and serves the page:
 
 ```bash
-scripts/viewer --simulate     # robots simulated inside the bridge: no nodes needed
-scripts/viewer --layout five  # the robots on the QNX nodes, heard on 172.31.1.1
+cargo run -p fore-launch -- five viewer --simulate     # robots simulated inside the bridge: no nodes needed
+cargo run -p fore-launch -- five viewer  # the robots on the QNX nodes, heard on 172.31.1.1
 ```
 
 Open the address it prints (`http://localhost:8123/`). Ctrl-C stops both. The page does not work
 when opened as a file.
 
 - Live mode fetches the robot models, which are downloaded from their own projects and are not part of
-  this repository. `scripts/viewer` fetches them on its first run (about 74 MB into `models/`,
+  this repository. `cargo run -p fore-launch -- five viewer` fetches them on its first run (about 74 MB into `models/`,
   with `scripts/fetch-models`).
 - The first run also builds the bridge, which takes a few minutes.
 - The page includes its 3D libraries locally and uses system fonts; replay needs no CDN.
 - `--port` and `--ws-port` move the page and the WebSocket off 8123 and 8124, `--interface` names
   another host address on the robots' network, and `--fault 2` with `--simulate` makes robot 2
-  break its speed cap, so that the claim check can be seen to fail. `scripts/viewer --help` lists
+  break its speed cap, so that the claim check can be seen to fail. `cargo run -p fore-launch -- five viewer --help` lists
   everything.
 
 In the page, click a robot (or press `1` to `5`) to see the world as that robot does: its
@@ -187,7 +187,7 @@ neighbors as cones coloured by age, the robots it has not heard as fog. The slid
 robot's injected delay. `0` returns to ground truth. The address takes `?select=arm-a1`,
 `&delay=120`, `&twins`, `&follow` and `&cam=x,y,z,tx,ty,tz` to start in a given view.
 
-The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- --help`.
+The bridge runs on its own as `cargo run -p fore-figure8 --features bridge --bin fore-figure8-bridge -- --help`.
 
 
 ### Record and replay
@@ -195,7 +195,7 @@ The bridge runs on its own as `cargo run --features bridge --bin fore-bridge -- 
 Record on the host while the robots run on the two QNX VMs:
 
 ```bash
-cargo run --features bridge --bin fore-bridge -- --layout five --record /tmp/demo.jsonl.gz --record-hz 10
+cargo run -p fore-figure8 --features bridge --bin fore-figure8-bridge -- --layout five --record /tmp/demo.jsonl.gz --record-hz 10
 ```
 
 Ctrl-C finishes the gzip file. For testing add `--simulate`; do not commit that as the live demo.
@@ -206,7 +206,7 @@ hello and exact served frame text for each retained timestamp. Display rounding 
 Play without building a bridge, fetching models or contacting the VMs (Python 3 only):
 
 ```bash
-scripts/viewer --replay /tmp/demo.jsonl.gz
+cargo run -p fore-launch -- five viewer --replay /tmp/demo.jsonl.gz
 ```
 
 Open the printed address. The launcher serves that one file without copying it into the repository.
@@ -227,3 +227,31 @@ symlink. Once Pages is enabled, a push to main publishes it. Hosted pages defaul
 `recordings/demo.jsonl.gz`; local pages default to the bridge. Asset paths work under `/fore/`.
 An explicit `?replay=recordings/other.jsonl.gz` selects another recording. Model files are never served by Pages: the viewer tries `models/` first, then fetches them from the
 upstream repositories at the commits pinned in `viewer/model-sources.js`.
+
+## Rust launcher and node addresses
+
+Use `cargo run -p fore-launch -- <demo> <action>` with `figure8`, `jobs` or `golf`, or a layout
+alias (`arms`, `five`, `fore`, `fore-deaf`). `--dry-run` works for every action, including the
+viewer. For example:
+
+```sh
+cargo run -p fore-launch -- fore-deaf start --dry-run --node node1=172.31.1.101 --node node2=172.31.1.102
+```
+
+Without overrides, remote actions read `OPT_MACADDR` from each node's
+`vms/<node>/output/options` and select that MAC's latest-expiring DHCP lease from
+`FORE_LEASES` (default `/var/lib/misc/dnsmasq.leases`), just as `scripts/vm` does.
+`--node NAME=IP` bypasses lookup for that node. Normal execution prints short step
+summaries; `--verbose` prints full commands and output. Failed commands and their
+output are always shown, as are the results of `status` and `logs`.
+The SSH key defaults to `vms/id_ed25519`; `--key` or `FORE_SSH_KEY` overrides it.
+`QNX_SDP` selects the SDP (default `~/qnx800`). Build uses nightly, `-Zbuild-std`,
+release and the workspace's stripped release profile.
+
+The launcher pushes the daemon, the selected demo controller, model archive and JSON config.
+Start stops all old/demo controllers, starts every daemon and waits for its ready log, then
+starts controllers. Log names remain `/data/log/fored-ID.log` and `fore-robot-ID.log`.
+`FORE_ROBOT_ARGS` is parsed as shell words and passed as arguments, preserving quoted values.
+
+The viewer subcommand accepts `--record FILE`, `--record-hz N`, `--replay FILE`, `--port N`
+and `--ws-port N`. Ctrl-C terminates and reaps both its bridge and page server.

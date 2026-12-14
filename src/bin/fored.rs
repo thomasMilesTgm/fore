@@ -71,10 +71,9 @@ const INGEST_POLL_MS: libc::c_int = 20;
 const PROGRAM: &str = "fored";
 const USAGE: &str = "\
 fored --id <n> --model rebot-arm|rpo|golf-ball|golfer|target --cell <n>
-      [--urdf <file>]                 required for arms/walkers; omitted for embedded golf-ball
-      [--layout jobs|five|arms|fore|fore-deaf]        mounting layout (default five)
-      [--arm-urdf <file>]              other arm model (default models/ or /data on QNX)
-      [--humanoid-urdf <file>]         other humanoid model
+      --config <file>                  JSON models, mounting, cells and ground contract
+      [--model-root <directory>]       root for model paths in the config (default .)
+      [--ignore <id>]                  ignore this robot's messages and readiness
       [--listen-cell <n>]...           another cell whose states to hear
       [--expect <id>@<model>@<x>,<y>,<yaw>]...  initial fleet required before motion
       [--peer <id>@<address>[:<port>]]...  a robot to ping before it is heard
@@ -276,28 +275,13 @@ fn main() -> anyhow::Result<()> {
         ground_z.is_none_or(f64::is_finite),
         "ground height must be finite"
     );
-    let layout = args
-        .optional::<String>("--layout")?
-        .unwrap_or_else(|| "five".into());
-    anyhow::ensure!(
-        ["five", "arms", "jobs", "fore", "fore-deaf"].contains(&layout.as_str()),
-        "unknown layout {layout}"
-    );
-    let jobs = layout == "jobs";
-    let fore_scene = layout.starts_with("fore");
-    let deaf_to = args
-        .optional::<u32>("--deaf-to")?
-        .or(if layout == "fore-deaf" {
-            Some(21)
-        } else {
-            None
-        });
+    let config_path: String = args.required("--config")?;
+    let config = fore::config::Config::read(std::path::Path::new(&config_path))?;
+    let model_root: String = args.optional("--model-root")?.unwrap_or_else(|| ".".into());
+    let deaf_to = args.optional::<u32>("--ignore")?;
     let robot: u32 = args.required("--id")?;
     let model: Model = args.required("--model")?;
     let cell: u8 = args.required("--cell")?;
-    let urdf_path: Option<String> = args.optional("--urdf")?;
-    let arm_urdf: Option<String> = args.optional("--arm-urdf")?;
-    let humanoid_urdf: Option<String> = args.optional("--humanoid-urdf")?;
     let listen_cells: Vec<u8> = args.all("--listen-cell")?;
     let peers: Vec<Peer> = args.all("--peer")?;
     let expected: Vec<cli::Expected> = args.all("--expect")?;
@@ -336,74 +320,16 @@ fn main() -> anyhow::Result<()> {
         cpus - 1
     );
 
-    let shape = if matches!(model, Model::Golfer | Model::Target) {
-        fore::fore_scene::humanoid(model)?
-    } else if model == Model::GolfBall {
-        anyhow::ensure!(
-            urdf_path.is_none() || fore_scene,
-            "golf-ball uses its embedded model; omit --urdf"
-        );
-        fore::ballistic::shape()?
-    } else {
-        let urdf_path = urdf_path
-            .as_deref()
-            .context("--urdf is required for articulated models")?;
-        Shape::load_urdf_with_sizes(
-            model,
-            std::path::Path::new(urdf_path),
-            if jobs && model == Model::RebotArm {
-                &fore::model::JOBS_ARM
-            } else {
-                fore::model::Sizes::of(model)
-            },
-        )
-        .with_context(|| format!("in {urdf_path}"))?
-    };
-    let urdf_path = urdf_path.as_deref().unwrap_or("embedded golf-ball");
-    let kinds = if fore_scene {
-        vec![Model::Golfer, Model::GolfBall, Model::Target]
-    } else {
-        vec![Model::RebotArm, Model::Rpo, Model::GolfBall]
-    };
-    let models = kinds
-        .into_iter()
-        .map(|kind| {
-            if matches!(kind, Model::Golfer | Model::Target) {
-                return fore::fore_scene::humanoid(kind).context("golf humanoid");
-            }
-            if kind == model {
-                return Ok(shape.clone());
-            }
-            let path = match kind {
-                Model::RebotArm => arm_urdf.as_deref().unwrap_or(fore::bounds::ARM_URDF_PATH),
-                Model::GolfBall => return fore::ballistic::shape().context("golf-ball model"),
-                Model::Golfer => "models/rpo/urdf/golfer.urdf",
-                Model::Target => "models/rpo/urdf/target.urdf",
-                Model::Rpo => humanoid_urdf
-                    .as_deref()
-                    .unwrap_or(fore::bounds::HUMANOID_URDF_PATH),
-            };
-            Shape::load_urdf_with_sizes(
-                kind,
-                std::path::Path::new(path),
-                if jobs && kind == Model::RebotArm {
-                    &fore::model::JOBS_ARM
-                } else {
-                    fore::model::Sizes::of(kind)
-                },
-            )
-            .with_context(|| format!("in {path}"))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let regions = if fore_scene {
-        fore::fore_scene::cells()
-    } else if jobs {
-        cells::jobs()?
-    } else {
-        cells::demo()?
-    };
+    let models = config.load_models(std::path::Path::new(&model_root))?;
+    let shape = models
+        .iter()
+        .find(|shape| shape.model() == model)
+        .context("own model absent from config")?
+        .clone();
+    let regions = config.cells;
+    let ground_z = ground_z.or(config.ground_z);
+    let urdf_path = config_path.as_str();
     let mut expected = expected_neighbours(robot, &expected, &models, &regions, &listen_cells)?;
-    let deaf_to = deaf_to.filter(|_| robot == 22);
     expected.retain(|id| Some(*id) != deaf_to);
     let models = fore::bounds::Models::new(models);
     let group = net::cell_group(cell)?;
@@ -441,7 +367,7 @@ fn main() -> anyhow::Result<()> {
     let state_socket = states.as_ref().unwrap_or(&unicast).try_clone()?;
     let daemon = Arc::new(Daemon {
         deaf_to,
-        ground_z: if fore_scene { Some(0.) } else { ground_z },
+        ground_z,
         robot,
         expected,
         cell,
@@ -1621,7 +1547,24 @@ mod handover_tests {
         .into_iter()
         .map(|text| text.parse().expect("layout robot"))
         .collect::<Vec<cli::Expected>>();
-        let regions = cells::demo().expect("regions");
+        let regions = vec![
+            fore::cells::Cell {
+                id: 0,
+                name: "A".into(),
+                x: -2.2,
+                y: 0.,
+                w: 6.4,
+                d: 3.5,
+            },
+            fore::cells::Cell {
+                id: 1,
+                name: "B".into(),
+                x: 2.2,
+                y: 0.,
+                w: 6.4,
+                d: 3.5,
+            },
+        ];
         for (id, expected) in [
             (1, vec![2, 10]),
             (2, vec![1, 10]),

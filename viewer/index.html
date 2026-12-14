@@ -22,7 +22,7 @@
     const notice = document.getElementById("notice");
     notice.hidden = false;
     notice.textContent = location.protocol === "file:"
-      ? "This page does not work when opened as a file. Run scripts/viewer --simulate from the repository root and open the address it prints."
+      ? "This page does not work when opened as a file. Run cargo run -p fore-launch -- five viewer --simulate from the repository root and open the address it prints."
       : "The viewer could not start: its local 3D libraries did not load. Check the server files, then reload.";
   }
 </script>

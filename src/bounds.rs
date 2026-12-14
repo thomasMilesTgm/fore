@@ -69,11 +69,11 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub fn humanoid_variant(model: Model, path: &Path) -> Result<Self, TwinError> {
+    pub fn humanoid_variant(model: Model, path: &Path, fragment: &str) -> Result<Self, TwinError> {
         use sha2::Digest;
         use sha2::Sha256;
         let base = std::fs::read_to_string(path)?;
-        let xml = crate::fore_scene::variant_xml(&base, model);
+        let xml = base.replace("</robot>", &format!("{fragment}</robot>"));
         let directory = path.parent().unwrap_or(Path::new("."));
         let robot = Robot::from_urdf(&xml, |name| std::fs::read(directory.join(name)))?;
         let sizes = Sizes::of(model);
@@ -524,6 +524,12 @@ pub struct OwnedState {
 }
 
 impl OwnedState {
+    /// Retain physical placement while removing the ballistic prediction envelope.
+    pub fn physical_only(mut self) -> Self {
+        self.ballistic = None;
+        self
+    }
+
     pub(crate) fn conditional_ball(&self, ball: crate::ballistic::Sample) -> Option<Self> {
         self.ballistic?;
         let p = ball.position.map(|v| f64::from(v) * MM_PER_METRE);
@@ -805,7 +811,7 @@ impl OwnedState {
             work.overlapping = true;
             return None;
         }
-        let before = current_gap.min(crate::motion::SLOW_DOWN_M);
+        let before = current_gap.min(crate::control::SLOW_DOWN_M);
         let after = end.gap(other, age)?;
         if after < before || !bound.is_finite() {
             return None;
@@ -1075,9 +1081,13 @@ pub const ARM_URDF_PATH: &str = "/data/models/rebot_arm/urdf/ReBot_Arm_DM.urdf";
 #[cfg(target_os = "qnx")]
 pub const HUMANOID_URDF_PATH: &str = "/data/models/rpo/urdf/rpo.urdf";
 #[cfg(not(target_os = "qnx"))]
-pub const ARM_URDF_PATH: &str = "models/rebot_arm/urdf/ReBot_Arm_DM.urdf";
+pub const ARM_URDF_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/models/rebot_arm/urdf/ReBot_Arm_DM.urdf"
+);
 #[cfg(not(target_os = "qnx"))]
-pub const HUMANOID_URDF_PATH: &str = "models/rpo/urdf/rpo.urdf";
+pub const HUMANOID_URDF_PATH: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/models/rpo/urdf/rpo.urdf");
 
 /// A rounded cylinder around part of a robot: every point within `radius` of the segment from
 /// `a` to `b`, in the world frame.
@@ -1441,8 +1451,26 @@ mod golf_tests {
             0.,
             0.,
         ];
-        let current = arm.positioned(crate::jobs::base(3), &q).unwrap();
-        let end = arm.positioned(crate::jobs::base(3), &end_q).unwrap();
+        let current = arm
+            .positioned(
+                Pose {
+                    x: 1.7,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                &q,
+            )
+            .unwrap();
+        let end = arm
+            .positioned(
+                Pose {
+                    x: 1.7,
+                    y: 0.,
+                    yaw: 0.,
+                },
+                &end_q,
+            )
+            .unwrap();
         let other = human
             .positioned(
                 Pose {
