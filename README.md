@@ -11,11 +11,13 @@ certification or a proof of continuous containment.
 Select a robot to see its neighbors' possible positions. During the injected receive delay,
 older information grows larger cones and the controller slows or holds position.
 
-[![Arm-a1’s view at 35 seconds, with green neighbor cones and robot meshes](docs/images/viewer-neighbours.png)](https://thomasmilestgm.github.io/fore/)
+[![Arm-a2’s view at 21.9 seconds: the humanoid in cell A’s gap as both arms tuck, cell B’s arms in fog](docs/images/viewer-neighbours.png)](https://thomasmilestgm.github.io/fore/)
 
-Viewer capture at 35 s, before the injected delay, with arm-a1 selected and Visual + claim
-overlay. Green cones surround its neighbors. Robot models and renderer are credited below;
-this is a rendered still, not redistributed mesh data.
+Viewer capture at 21.9 s with arm-a2 selected and Visual + claim overlay. The humanoid has
+stopped short of cell A's gap, and both arms are tucking out of its way. Green cones surround the
+neighbors arm-a2 hears; cell B's arms are in fog, because an arm never hears the other cell.
+Robot models and renderer are credited below; this is a rendered still, not redistributed mesh
+data.
 
 ## How it works
 
